@@ -1,0 +1,27 @@
+join-setup.sh 应在哪一步调用 fleet-browser-template.sh
+====================================================
+
+调用位置：join-setup.sh 为新成员办入网的流程里，“分配成员编号之后、
+启动该成员浏览器之前”那一步调用本模板，且只调一次。
+
+建议的步骤顺序（新成员首次加入）：
+
+  1. 分配成员编号 NN（如 03），并在中转登记该成员。
+  2. 检查前置条件：确认 /home/radxa/fleet-browsers/worker-NN/profile
+     不存在（全新成员应如此；若已存在，说明编号重复或残留旧数据，
+     应先停下核对，不要直接 --force）。
+  3. 调用本模板启动浏览器（首次启动，Chrome 会自行创建 profile 目录）：
+         fleet-browser-template.sh NN
+     模板按编号推导显示 :97+NN、CDP 端口 9221+NN、profile 目录
+     worker-NN/profile，与蓝本（02 -> :99 / 9223 / worker-02）一致。
+  4. 之后同一成员重启浏览器（profile 已存在）时，改调：
+         fleet-browser-template.sh NN --force
+     或由 join-setup.sh 在确认是该成员自己的旧 profile 后再加 --force。
+
+调试 / 预演：任何一步想先看将执行什么而不真正启动，调用：
+         fleet-browser-template.sh NN --dry-run
+     只打印命令，不启动进程、不写文件。验收示例：--dry-run 03 应输出
+     显示 :100、端口 9224、profile worker-03。
+
+参数一览：第一个位置参数是成员编号（必填，如 03）；可选 --dry-run、
+--force；--help 打印用法。

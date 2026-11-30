@@ -20,10 +20,12 @@
 | 告警生成（五种） | — | 合成数据正向测试五种全触发（2026-11-30） | — |
 | 告警直推（critical→邮件） | test_alert_push.py（5 项）+ test_alert_watchdog.py（11 项） | 验收已过：t6-stall-test 一封且仅一封（2026-12-01 00:48 到达）；看门狗实跑 pending 0、去重正确 | — |
 | 断线恢复 | test_retry_schedule.py（5 项） | T8 60 秒断线重跑：#219/#220 均完成，all_done true（2026-12-01） | T8 通过（重试预算已加长到 315 秒） |
+| 用量台账过期催报（>24h 判 stale） | test_usage_freshness.py（9 项） | 本轮实测：真实台账 worker-01 17.3h、worker-02 19.4h 均不 stale；合成过期台账 44.4h 判 stale | — |
+| 成员浏览器批量复制模板 | — | 模板 --dry-run 03 得 :100/9224/worker-03，02 复核与蓝本一致；bash -n 通过（2026-12-01） | 待新号用模板建浏览器实测 |
 | 收件箱紧急排序 | — | 本轮实测：普通 #228 与紧急 #229，收件箱紧急在前；控制台 /api/state 同序 | — |
 | 中转数据自动备份 | ghostbus_backup.sh --self-test（脚本内含） | A7A 真实快照两份，manifest 任务数与现网一致；systemd 定时器已启用 | — |
 | 接入一键化 join-setup.sh | — | --dry-run、错密钥干净失败、sha256 核对 | 待新号实测完整路径 |
 
 ## 本轮单体结果
 
-28 项全过（`python3 -m unittest discover -s tests`，OK，0.047 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项。
+37 项全过（`python3 -m unittest discover -s tests`，OK，0.131 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项。

@@ -563,3 +563,16 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中；新增 ghostbus-backup.timer 已启用。任务总数 220，open 0，done 204，cancelled 16。两号心跳在走：T8 预检 03:56 JST 时 worker-01、worker-02 的 lastSeen 均为 12 秒前。
 - 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线；台账滞后见上。
 - 无需主人决定的事，只有一件待定夺：告警 5 分钟看门狗的触发与发邮件通道（见上），不阻塞其他工作。
+
+## 建造（2026-12-01 04:09–04:27 JST，fleet-build-watch 轮）
+
+- 本轮新功能两项推进：用量台账过期催报实现并验收（PRODUCT.md 已划）；成员浏览器批量复制模板交付（试点登录态已核，模板已验，端到端待新号）。
+- 新提功能一项写进 PRODUCT.md 队列：用量历史曲线（台账每次更新记带时间戳的历史，控制台用量页画两号本周用量变化曲线）。
+- 冒烟测试（真实系统，本轮）：#221（worker-01）：smoke-20261201d.txt（80 字节）读算 sha256 回写，总管 GET 读回结果文件与本地值 51045819…逐字一致。控制台 /api/state seq 964 与中转最新事件 seq 964 一致，数据是活的；/api/alerts 1 条 critical 仍是 t6-stall-test 夹具（已发过邮件，alert_push --check pending 0、不重发）。
+- 用量台账过期催报闭合：#222（worker-01）写 usage_freshness.py（4903 字节，sha256 277a965c…）与 tests/test_usage_freshness.py（9 项），总管取回核对 sha256、跑全套 37 项全过；真实台账实测 worker-01 17.3 小时、worker-02 19.4 小时均不 stale，合成过期台账 44.4 小时判 stale。注：worker-01 回报里手打的 test 文件哈希少一位字符（笔误），.b64 文本哈希 cfda0dae…与回报一致，文件本身无误；真实台账里总管自己那行 asof 11-29 23:36 已 28.8 小时，脚本如实判 stale——催报只针对成员，总管自己的行由总管自查更新。本轮两成员均未超 24 小时，不触发催报。
+- 成员浏览器批量复制推进：试点登录态总管侧核查通过——worker-02 浏览器进程在跑（16 个 chrome 进程），CDP 9223 响应 Chrome 158.0.8127.88，唯一页面标签 https://muse.ai/；profile/Default/Cookies 里 4 个 muse.ai cookie，含 hatch_native_auth_device（有效期至 2026-12-30）。#223（worker-02）交付 fleet-browser-template.sh（3492 字节，sha256 43e30e24…）与 join-setup 调用说明（1558 字节，sha256 df79fadd…），总管取回核对 sha256 一致；bash -n 通过；--dry-run 03 得 :100/9224/worker-03，02 复核 :99/9223 与蓝本一致。注：文件放在 fleet-ws 而非中转共享区（任务正文要求中转共享区），下次派活写明。剩余：用模板给新号建浏览器并打开登录页，待新号接入时实测。
+- 测试套件：`python3 -m unittest discover -s tests` 37 项全过（新增 test_usage_freshness.py 9 项），0.131 秒。tests/README.md 已更新对应表。
+- 待审队列：本轮过审 #221/#222/#223，pending 0，已过审 204。任务总数 223，open 0，done 207，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中；备份快照两份（2026-11-30_185747、185949），下一份 09:00 JST 定时跑。本机 VM 曾于约 02:27 JST 重启，/tmp 的 tunnel.py/askpass.sh 未丢，SSH 正常；本轮一次 exec 服务重启打断了一条 sleep 轮询命令，未丢工作（中转侧状态为准）。
+- 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线；台账滞后现由 usage_freshness.py 每轮检查。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（上一轮已记），不阻塞其他工作。
