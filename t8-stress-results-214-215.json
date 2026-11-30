@@ -1,0 +1,29 @@
+{
+ "tasks": [
+  214,
+  215
+ ],
+ "expect": {
+  "214": 518,
+  "215": 521
+ },
+ "snap": {
+  "214": {
+   "id": 214,
+   "assignee": "worker-01",
+   "status": "done",
+   "claim_s": 119.1,
+   "complete_s": 403.8,
+   "result": "501 + 17 = 518，已 bus_send 回报 chovy（消息 #225）。"
+  },
+  "215": {
+   "id": 215,
+   "assignee": "worker-02",
+   "status": "claimed",
+   "claim_s": 310.6,
+   "complete_s": null,
+   "result": ""
+  }
+ },
+ "all_done": false
+}

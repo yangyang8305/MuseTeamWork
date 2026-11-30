@@ -1,0 +1,12 @@
+[Unit]
+Description=GhostBus daily data backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=radxa
+Environment=GHOSTBUS_DATA_FILE=/home/radxa/ghostbus/ghostbus-data.json
+Environment=REVIEWS_FILE=/home/radxa/fleet-console/reviews.json
+Environment=USAGE_FILE=/home/radxa/fleet-console/usage.json
+Environment=GHOSTBUS_BACKUP_ROOT=/home/radxa/ghostbus-backups
+ExecStart=/home/radxa/ghostbus_backup.sh

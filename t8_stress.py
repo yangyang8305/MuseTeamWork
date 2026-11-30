@@ -9,13 +9,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = open(os.path.join(HERE, "stress_test.py")).read()
-CUT = SRC.index("\nresults = {}")
+CUT = SRC.index("\ndef main():\n")  # def block only; main() + self-tests stay out
 NS = {"__file__": os.path.join(HERE, "stress_test.py")}
 exec(compile(SRC[:CUT], "stress_test_defs", "exec"), NS)
 mcp = NS["mcp"]
 wait_done = NS["wait_done"]
 create = NS["create"]
-TOK = NS["TOK"]
+_, TOK = NS["_creds"]()  # new stress_test.py reads creds lazily; no module-level TOK
 ts = NS["ts"]
 
 

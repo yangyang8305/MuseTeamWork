@@ -49,9 +49,10 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 grep -q "T8_CREATED" "$DIR/t8-stress.log" || { echo "tasks not created in time"; cat "$DIR/t8-stress.log"; exit 1; }
-echo "tasks created at $(date +%H:%M:%S); cutting relay for 25 s"
+CUT_S="${T8_CUT_S:-25}"
+echo "tasks created at $(date +%H:%M:%S); cutting relay for ${CUT_S} s"
 kill "$FWD_PID"
-sleep 25
+sleep "$CUT_S"
 echo "restarting relay at $(date +%H:%M:%S)"
 start_fwd || exit 1
 wait "$HARNESS_PID"

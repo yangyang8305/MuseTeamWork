@@ -7,21 +7,23 @@
 
 | 功能点 | 单体 | 结合（真实系统冒烟，每轮跑） | 系统 |
 |---|---|---|---|
-| 中转任务派发/领取/完成 | — | 冒烟任务 #204：派发→1.8 秒领取→完成，消息回报 | 压力 P1/P2/P3 第三轮全过（2026-11-30） |
+| 中转任务派发/领取/完成 | — | 冒烟任务 #216：派发→领取→完成，消息回报 | 压力 P1/P2/P3 第三轮全过（2026-11-30） |
 | 派发前用量守门（≥80% 停派） | — | 临时用量文件实测拒绝 exit 3（2026-11-30） | T6 改派实测通过 |
-| 派发前在岗预检（30 分钟） | test_liveness_gate.py（7 项） | 死号 t6-stall-test 拒绝 exit 4；在岗 worker-01 放行建 #204 | — |
-| 领取上限 MAX_HELD=3 | — | 第二轮 P1/P2 事件核对，两号峰值 ≤2 | T2 通过 |
+| 派发前在岗预检（30 分钟） | test_liveness_gate.py（7 项） | 死号 t6-stall-test 拒绝 exit 4；在岗 worker-01 放行建 #216/#217/#218 | — |
+| 领取上限 MAX_HELD=3 | — | 第二轮 P1/P2 事件核对，两号峰值 ≤2；本轮 worker-01 同时持有 #216/#217/#218 共 3 件 | T2 通过 |
 | 守听心跳落盘 | — | worker-01/02 无事件窗口 lastSeen 推进 | T1 通过 |
-| 文件引用通道（sha256） | — | 冒烟 #204：83 字节文件双向 sha256 对齐 | T3 通过 |
-| 共享工作区读写 | — | 同上（fleet-ws PUT/GET） | T4 通过 |
+| 文件引用通道（sha256） | — | 冒烟 #216：150 字节文件双向 sha256 对齐（d551ad10…） | T3 通过 |
+| 共享工作区读写 | — | 同上（fleet-ws PUT/GET）；视频 mp4 34525 字节 PUT 后 GET sha 一致 | T4 通过 |
 | 协同演示集成运行 | — | demo2 mean 25.0/total 75（2026-11-30） | T5 通过 |
 | 改派（死成员） | — | t6_reassign.py 实测：取消 #202→#203 完成 42 | T6 通过 |
-| 控制台数据与中转一致 | — | 每轮核对 /api/state seq 与中转最新事件 seq（本轮 846=846） | T7 通过 |
+| 控制台数据与中转一致 | — | 每轮核对 /api/state seq 与中转最新事件 seq（本轮 947 快照时 tasks=220） | T7 通过 |
 | 告警生成（五种） | — | 合成数据正向测试五种全触发（2026-11-30） | — |
-| 告警直推（critical→邮件） | test_alert_push.py（5 项） | 验收待邮箱核实：t6-stall-test 一封且仅一封 | — |
-| 断线恢复 | — | T8：断网 25 秒任务仍完成 | T8 通过（37 秒重试预算是已知局限） |
+| 告警直推（critical→邮件） | test_alert_push.py（5 项）+ test_alert_watchdog.py（11 项） | 验收已过：t6-stall-test 一封且仅一封（2026-12-01 00:48 到达）；看门狗实跑 pending 0、去重正确 | — |
+| 断线恢复 | test_retry_schedule.py（5 项） | T8 60 秒断线重跑：#219/#220 均完成，all_done true（2026-12-01） | T8 通过（重试预算已加长到 315 秒） |
+| 收件箱紧急排序 | — | 本轮实测：普通 #228 与紧急 #229，收件箱紧急在前；控制台 /api/state 同序 | — |
+| 中转数据自动备份 | ghostbus_backup.sh --self-test（脚本内含） | A7A 真实快照两份，manifest 任务数与现网一致；systemd 定时器已启用 | — |
 | 接入一键化 join-setup.sh | — | --dry-run、错密钥干净失败、sha256 核对 | 待新号实测完整路径 |
 
 ## 本轮单体结果
 
-12 项全过（`python3 -m unittest discover -s tests`，OK）。
+28 项全过（`python3 -m unittest discover -s tests`，OK，0.047 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项。

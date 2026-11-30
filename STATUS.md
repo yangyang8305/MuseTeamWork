@@ -547,3 +547,19 @@
 - 主人 2026-12-01 新定分工规矩：开发轮次不由总管独自做完，每轮工作拆任务派给两号，总管只做成员做不了的事（总管侧凭证、自身配置与记忆、向主人汇报）。已写进 PRODUCT.md「分工规矩」一节。
 - 本轮的实现（告警直推、在岗预检、tests/）是规矩到达之前总管直接做的，已如实记录；从本轮末起按规矩派活：#205（worker-01，T8 重试预算加长到约 5 分钟，改 stress_test.py 的 open_retry 并写单体测试）与 #206（worker-02，收件箱紧急排序设计稿，只写设计不改代码），均 01:00 JST 派发，验收标准在任务正文里，下轮核对产出。
 - 待审队列：本轮复查 pending 0；#204 已由总管在 00:52 JST 批量补审过审（凭本轮 sha256 实测记录），无积压。
+
+## 建造（2026-12-01 03:12–04:05 JST，fleet-build-watch 轮）
+
+- 本轮初查：01:00–03:12 间并行轮次已派 #205–#215 并大部完成，但 STATUS.md/PRODUCT.md 与 Git 均未更新。本轮先核对实际产出再写回：#205/#206/#207/#208/#209/#210/#213/#214 完成，#211/#212/#215 在 worker-02 手里 claimed。
+- 收件箱紧急排序闭合（PRODUCT.md 已划）：中转侧 core-urgency2.mjs + tools-urgency.mjs 经核对已部署在 A7A（live md5 与回传一致，node --check 通过）；本轮实测发普通 #228 与紧急 #229，bus_inbox 返回紧急在前（229/227/223 urgent 置顶）；控制台 urgency2（#208 + 去 dispatch 的 #211）已部署，POST /api/dispatch 实测 404，/api/state 收件箱同序。注：消息 #218（16:58）入库 normal，系部署窗口内旧代码处理，非现网缺陷。#210 的成员降级分支按 live 代码核对（非 chovy 的 urgent 降级 normal）。
+- T8 重试预算加长闭合（PRODUCT.md 已划）：#205 改 open_retry 为 0/5/10/20/40/80/160 秒、7 次、315 秒（本地 stress_test.py sha256 与中转回传一致）；本轮总管跑 T8_CUT_S=60：中继断 60 秒，harness 存活 exit 0，#219（worker-01，518，领取 1.8 秒、完成 37.4 秒）、#220（worker-02，521，领取 1.7 秒、完成 110.6 秒），t8-stress-results.json all_done true。注：#214/#215 是上一轮 harness 的算术任务（其结果文件 all_done false，因快照时 #215 仍 claimed），不作为 60 秒验收证据。
+- 控制台视频预览真文件验证闭合（PRODUCT.md 已划）：#212 的 mp4（worker-02 生成，5 秒 640x360，34525 字节）误放中转共享区，总管取回核对 sha256 一致后 PUT 进 fleet-ws demo/test-video.mp4；/api/outputs?kind=video 列出，/api/ws/file 返回 200、ftypisom 魔数、sha256 一致。
+- 新功能中转数据自动备份闭合（本轮新提，PRODUCT.md 已划）：#218（worker-01）写 ghostbus_backup.sh（10875 字节，--self-test 含损坏 JSON 拒绝与保留期用例），总管取回核对 sha256、实跑自测通过；已部署 A7A，手动跑出快照 2026-11-30_185747（manifest tasks=220、headSeq=947，与现网一致），systemd 定时器 ghostbus-backup.timer 已启用（每天 00:00 UTC），手动触发 service 成功又出一份快照 2026-11-30_185949。单元文件已进仓库。
+- 告警推送独立 5 分钟看门狗未闭合：脚本 alert_watchdog.py（#213）与单体测试 tests/test_alert_watchdog.py（#217，11 项）已进仓库，全套 28 项全过；总管实跑 --dry-run 与真实周期，pending 0（t6 critical 已发过邮件，去重正确）、trigger needs_mail false。部署卡住：5 分钟触发器没有不烧额度的执行路径——本系统 cron 每次触发都是一轮 agent 运行，每 5 分钟一轮会烧总管额度；待主人定夺是否接受 5 分钟 agent 轮次或另给自动发邮件通道。未定之前维持每 30 分钟轮次里跑 alert_push.py。
+- 冒烟测试（真实系统，本轮）：#216（worker-01）：smoke-20261201c.txt（150 字节）读算 sha256 回写，总管 GET 读回与本地值 d551ad10…逐字一致。worker-01 一度卡住：本地没有 fleet-ws 令牌（入网早于共享工作区上线，#204 时的令牌未存文件）；总管经消息 #233 补发令牌，它存 600 文件后完成。接入文件已记“轻测试通过后总管下发共享工作区令牌”一步，worker-01 属同类遗漏已补。
+- 测试套件：`python3 -m unittest discover -s tests` 28 项全过（alert_push 5、liveness 7、retry 5、watchdog 11），0.047 秒。tests/README.md 已更新对应表。
+- 待审队列：本轮复查并过审 11 项（#210/#211/#212/#213/#214/#215/#216/#217/#218/#219/#220），pending 0，已过审 201。#217 补测试时曾报全套 1 个错误：test_alert_watchdog.py import alert_watchdog 失败——脚本本体只在中转共享区、仓库里没有；总管补放 alert_watchdog.py 进仓库后 28 项全过。
+- 用量台账过期（新提队列项）：台账 asof 仍是 11-30 11:07（worker-01）/08:59（worker-02），已滞后约 17 小时；用量守门与告警都以它为准。已在 PRODUCT.md 新提“用量台账过期催报”一项：asof 超 24 小时未更新就派轻任务催成员自报。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中；新增 ghostbus-backup.timer 已启用。任务总数 220，open 0，done 204，cancelled 16。两号心跳在走：T8 预检 03:56 JST 时 worker-01、worker-02 的 lastSeen 均为 12 秒前。
+- 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线；台账滞后见上。
+- 无需主人决定的事，只有一件待定夺：告警 5 分钟看门狗的触发与发邮件通道（见上），不阻塞其他工作。

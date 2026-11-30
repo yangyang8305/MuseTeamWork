@@ -1,6 +1,9 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
+// 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
+// 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
+// 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -71,6 +74,18 @@ function readData() {
 function readUsage() {
   try { return JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")); }
   catch { return { members: [], alert_at_pct: 80 }; }
+}
+// 紧急度：老消息无 urgency 字段一律按 normal 处理（设计稿第 5 节）。
+function urgencyOf(m) {
+  return m && m.urgency === "urgent" ? "urgent" : "normal";
+}
+// 收件箱排序：urgent 在前，组内按时间倒序（设计稿第 3/4 节）。
+function sortMessages(list) {
+  return list.slice().sort((a, b) => {
+    const ua = urgencyOf(a), ub = urgencyOf(b);
+    if (ua !== ub) return ua === "urgent" ? -1 : 1;
+    return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
+  });
 }
 function resolveSafe(rel) {
   const p = path.resolve(WS_ROOT, "." + path.sep + (rel || ""));
@@ -153,7 +168,7 @@ function projectDetail(name) {
     status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt,
     result: (t.result || "").slice(0, 200) }));
   const messages = (d.messages || []).filter((m) => hit(m.body || m.text || "")).slice(-10)
-    .map((m) => ({ id: m.id, from: m.from, at: m.createdAt, body: (m.body || m.text || "").slice(0, 300) }));
+    .map((m) => ({ id: m.id, from: m.from, at: m.createdAt, body: (m.body || m.text || "").slice(0, 300), urgency: urgencyOf(m) }));
   return { name, files, tasks, messages };
 }
 // 产出库：全工作区按类型汇总（默认图片+视频+文档）
@@ -164,7 +179,7 @@ function listOutputs(kind) {
   return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc");
 }
 
-function buildState() {
+function buildState(urgencyFilter) {
   const d = readData();
   const now = Date.now();
   const claimAt = {};
@@ -206,8 +221,10 @@ function buildState() {
       .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy,
         createdAt: t.createdAt, claimedAt: claimAt[t.id] || t.updatedAt, claimExpiresAt: t.claimExpiresAt || null })),
     done, relayFiles,
-    messages: (d.messages || []).slice(-10).map((m) => ({ id: m.id, from: m.from, at: m.createdAt,
-      body: (m.body || m.text || "").slice(0, 200) })),
+    messages: sortMessages((d.messages || [])
+      .filter((m) => !urgencyFilter || urgencyOf(m) === urgencyFilter))
+      .slice(0, 10).map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt,
+        body: (m.body || m.text || "").slice(0, 200), urgency: urgencyOf(m) })),
     events: (d.events || []).slice(-25).map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary })),
     usage: readUsage(),
     wsRoot: wsList("") || [] };
@@ -291,7 +308,7 @@ function taskTimeline(id) {
   const events = (d.events || []).filter((e) => typeof e.summary === "string" && re.test(e.summary))
     .map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary }));
   const messages = (d.messages || []).filter((m) => re.test(m.body || m.text || ""))
-    .map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt, body: (m.body || m.text || "").slice(0, 500) }));
+    .map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt, body: (m.body || m.text || "").slice(0, 500), urgency: urgencyOf(m) }));
   return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
     status: t.status, createdAt: t.createdAt, claimedAt, updatedAt: t.updatedAt,
     completedAt: t.status === "done" ? t.updatedAt : null,
@@ -337,8 +354,9 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(buildReview()));
   }
   if (url.pathname === "/api/state") {
+    const uf = url.searchParams.get("urgency");
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(buildState()));
+    return res.end(JSON.stringify(buildState(uf === "urgent" ? "urgent" : null)));
   }
   if (url.pathname === "/api/alerts") {
     res.writeHead(200, { "Content-Type": "application/json" });

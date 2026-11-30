@@ -1,28 +1,28 @@
 {
  "tasks": [
-  200,
-  201
+  219,
+  220
  ],
  "expect": {
-  "200": 518,
-  "201": 521
+  "219": 518,
+  "220": 521
  },
  "snap": {
-  "200": {
-   "id": 200,
+  "219": {
+   "id": 219,
    "assignee": "worker-01",
    "status": "done",
-   "claim_s": 1.9,
-   "complete_s": 33.0,
-   "result": "518"
+   "claim_s": 1.8,
+   "complete_s": 37.4,
+   "result": "501 + 17 = 518，已 bus_send 回报 chovy（消息 #239）。"
   },
-  "201": {
-   "id": 201,
+  "220": {
+   "id": 220,
    "assignee": "worker-02",
    "status": "done",
-   "claim_s": 1.8,
-   "complete_s": 38.3,
-   "result": "521"
+   "claim_s": 1.7,
+   "complete_s": 110.6,
+   "result": "#220 完成：502 + 19 = 521，已用 bus_send 回 chovy 答案。"
   }
  },
  "all_done": true

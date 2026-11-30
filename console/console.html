@@ -48,6 +48,10 @@
   .agent { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); }
   .agent .name { font-size:15px; font-weight:600; }
   .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11px; background:#241a3d; color:var(--accent); margin-left:6px; vertical-align:1px; }
+  .badge-urgent { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11px; background:#3a1515; color:var(--red); border:1px solid #6b2323; margin-left:6px; vertical-align:1px; font-weight:700; }
+  .ev.urgent { border-left:3px solid var(--red); padding-left:8px; background:rgba(255,154,154,.05); }
+  .ev.msg { cursor:pointer; } .ev.msg:hover { background:var(--panel2); }
+  .ev .unread-dot { color:var(--red); margin-right:4px; font-size:10px; }
   .pill.green { background:#123524; color:var(--green); } .pill.amber { background:#3a2c10; color:var(--amber); } .pill.red { background:#3a1515; color:var(--red); }
   .muted { color:var(--muted); font-size:12px; }
   .bar { height:6px; background:#241a3d; border-radius:99px; margin-top:6px; overflow:hidden; }
@@ -164,7 +168,12 @@
   </div>
 
   <div class="pane" data-pane="inbox">
-    <section><h2>收件箱（成员发来的消息，最新在前）</h2><div class="scrollbox" id="inbox" style="max-height:calc(100vh - 220px)">—</div></section>
+    <section><h2>收件箱（紧急在前，同组按时间倒序）</h2>
+      <div class="toolbar"><span id="inbox-counts" class="muted">—</span>
+        <span class="pager"><button class="fbtn on" data-inbfilter="">全部</button><button class="fbtn" data-inbfilter="urgent">仅紧急</button><button class="pbtn" id="inbox-readall">全部标为已读</button></span>
+      </div>
+      <div class="scrollbox" id="inbox" style="max-height:calc(100vh - 360px)">—</div>
+    </section>
   </div>
 
   <div class="pane" data-pane="project">
@@ -216,6 +225,13 @@ let reviewData = null;
 let reviewPage = 0;
 const RV_SIZE = 15;
 let activeTab = 'overview';
+let inboxFilter = '';
+const READ_KEY = 'fleet-console-read-v1';
+function readSet(){ try { return new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]')); } catch { return new Set(); } }
+function markRead(id){ const s = readSet(); s.add(Number(id)); try { localStorage.setItem(READ_KEY, JSON.stringify([...s])); } catch {} }
+// 紧急度：老消息无 urgency 字段按 normal 处理（设计稿第 5 节）。
+const urgencyOf = m => (m && m.urgency === 'urgent') ? 'urgent' : 'normal';
+const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge-urgent">紧急</span>' : '';
 
 /* ---------- tabs ---------- */
 function switchTab(name){
@@ -307,7 +323,7 @@ async function showTask(id){
       ['结果', t.result ? esc(t.result) : '—'],
     ];
     const evHtml = t.events.length ? t.events.map(e => `<div class="ev"><span class="muted">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`).join('') : '<span class="muted">无事件</span>';
-    const msgHtml = t.messages.length ? t.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
+    const msgHtml = t.messages.length ? t.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
     $('drawer-body').innerHTML = `<table>${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table>
       <h3 class="sub">事件时间线（${t.events.length} 条）</h3>${evHtml}
       <h3 class="sub">相关消息（${t.messages.length} 条）</h3>${msgHtml}`;
@@ -315,11 +331,34 @@ async function showTask(id){
 }
 
 /* ---------- inbox ---------- */
+// 服务端已按“紧急在前、同组时间倒序”排好，前端不再二次排序（设计稿第 4 节第 1 条）。
 function renderInbox(){
-  const list = (state.messages || []).slice().reverse();
-  $('inbox').innerHTML = (list.length ? `<div class="muted" style="margin-bottom:6px">共 ${list.length} 条，显示最近 60 条</div>` : '') +
-    list.slice(0, 60).map((m, i) => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>：<span class="body" id="inb-${i}">${esc(m.body)}</span> ${String(m.body).length > 140 ? `<a class="xlink" data-expand="inb-${i}">展开</a>` : ''}</div>`).join('') || '<span class="muted">空</span>';
+  const list = state.messages || [];
+  const read = readSet();
+  const unread = list.filter(m => !read.has(Number(m.id)));
+  const unreadUrgent = unread.filter(m => urgencyOf(m) === 'urgent');
+  $('inbox-counts').textContent = `共 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}`;
+  $('inbox').innerHTML = list.length ? list.map((m, i) => {
+    const u = urgencyOf(m), isUnread = !read.has(Number(m.id));
+    return `<div class="ev msg${u === 'urgent' ? ' urgent' : ''}${isUnread ? ' unread' : ''}" data-msg="${m.id}"><span class="muted">${jst(m.at)}</span>${isUnread ? '<span class="unread-dot">●</span>' : ''} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：<span class="body" id="inb-${i}">${esc(m.body)}</span> ${String(m.body).length > 140 ? `<a class="xlink" data-expand="inb-${i}">展开</a>` : ''}</div>`;
+  }).join('') : '<span class="muted">空</span>';
+  document.querySelectorAll('#inbox .ev[data-msg]').forEach(el => el.onclick = ev => {
+    if (ev.target.dataset.expand) return;
+    showMessage(Number(el.dataset.msg));
+  });
   bindExpand();
+}
+function showMessage(id){
+  const m = (state.messages || []).find(x => Number(x.id) === id);
+  if (!m) return;
+  markRead(id);
+  openDrawer('消息 #' + m.id, `<table>
+    <tr><th style="width:80px">发件人</th><td>${esc(m.from)}</td></tr>
+    <tr><th>收件人</th><td>${m.to ? esc(m.to) : '全体'}</td></tr>
+    <tr><th>时间</th><td>${jst(m.at)}</td></tr>
+    <tr><th>紧急度</th><td>${urgencyOf(m) === 'urgent' ? '<span class="badge-urgent">紧急</span>' : '普通'}</td></tr>
+    </table><h3 class="sub">内容</h3><pre>${esc(m.body || '')}</pre>`);
+  renderInbox();
 }
 function bindExpand(){
   document.querySelectorAll('[data-expand]').forEach(a => a.onclick = ev => {
@@ -390,7 +429,7 @@ async function loadProject(name){
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
     const filesHtml = p.files.length ? p.files.map(f => `<div class="file" data-file="${esc(f.path)}" data-name="${esc(f.name)}">📄 ${esc(f.path)} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="muted">无文件</span>';
     const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task" data-task="${t.id}"><div class="ttl">#${t.id} ${esc(t.title)} <span class="pill">${statusMap[t.status] || t.status}</span></div><div class="meta">${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</div>${t.result ? `<div class="res">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="muted">无相关任务</span>';
-    const msgHtml = p.messages.length ? p.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
+    const msgHtml = p.messages.length ? p.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub" style="margin-top:0">文件（${p.files.length}）</h3>${filesHtml}
       <h3 class="sub">相关任务（${p.tasks.length}）</h3>${tasksHtml}
       <h3 class="sub">相关消息（${p.messages.length}）</h3>${msgHtml}`;
@@ -504,7 +543,7 @@ async function loadAlerts(){
 /* ---------- main refresh ---------- */
 async function refresh(){
   try {
-    const r = await fetch('/api/state');
+    const r = await fetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
     const keepDir = state ? state.wsCurrent : null;
     state = await r.json();
     if (keepDir) state.wsCurrent = keepDir;
@@ -516,6 +555,12 @@ async function refresh(){
     loadAlerts(); loadReview(false);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
 }
+/* ---------- inbox filter ---------- */
+document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-inbfilter]').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); inboxFilter = b.dataset.inbfilter; refresh();
+});
+$('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRead(m.id)); renderInbox(); };
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false);
