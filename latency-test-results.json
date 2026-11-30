@@ -1,0 +1,107 @@
+{
+ "A_burst_w01": [
+  {
+   "id": 33,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:21:56.254Z",
+   "claim_s": 1.5,
+   "complete_s": 68.4,
+   "result": "延迟测试：40 + 17 = 57，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 34,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:21:56.825Z",
+   "claim_s": 49.1,
+   "complete_s": 68.4,
+   "result": "延迟测试：43 + 18 = 61，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 35,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:21:57.380Z",
+   "claim_s": 49.1,
+   "complete_s": 68.4,
+   "result": "延迟测试：46 + 19 = 65，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 36,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:21:57.844Z",
+   "claim_s": 49.2,
+   "complete_s": 68.5,
+   "result": "延迟测试：49 + 20 = 69，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 37,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:21:58.314Z",
+   "claim_s": 49.3,
+   "complete_s": 68.6,
+   "result": "延迟测试：52 + 21 = 73，已 bus_send 回报 chovy。"
+  }
+ ],
+ "B_spaced_w01": [
+  {
+   "id": 38,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:23:09.759Z",
+   "claim_s": 15.3,
+   "complete_s": 16.3,
+   "result": "延迟测试：60 + 22 = 82，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 39,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:23:55.229Z",
+   "claim_s": 1.5,
+   "complete_s": 17.4,
+   "result": "延迟测试：65 + 23 = 88，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 40,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:24:40.702Z",
+   "claim_s": 1.5,
+   "complete_s": 19.1,
+   "result": "延迟测试：70 + 24 = 94，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 41,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:25:26.179Z",
+   "claim_s": 1.6,
+   "complete_s": 20.5,
+   "result": "延迟测试：75 + 25 = 100，已 bus_send 回报 chovy。"
+  }
+ ],
+ "C_dual": [
+  {
+   "id": 42,
+   "assignee": "worker-01",
+   "status": "done",
+   "created": "2026-11-30T04:25:51.373Z",
+   "claim_s": 17.0,
+   "complete_s": 18.1,
+   "result": "延迟测试：88 + 9 = 97，已 bus_send 回报 chovy。"
+  },
+  {
+   "id": 43,
+   "assignee": "worker-02",
+   "status": "queued",
+   "created": "2026-11-30T04:25:51.838Z",
+   "claim_s": null,
+   "complete_s": null,
+   "result": null
+  }
+ ]
+}

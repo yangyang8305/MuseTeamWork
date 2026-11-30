@@ -1,0 +1,17 @@
+# 密钥与凭证（绝不入库）
+relay-key.txt
+chovy-agent-token.txt
+fleet-ws-token.txt
+askpass.sh
+a7a.sh
+
+# 内嵌中转密钥的工作文件（保留在本地磁盘，不入库）
+join-instruction-template.md
+watch-template.sh
+
+# 运行时状态与杂项
+__pycache__/
+*.log
+*.pid
+chovy-seq.txt
+chovy-last-event.json

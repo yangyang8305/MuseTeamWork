@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Fleet state check: tasks, inbox, events, heartbeats. Usage: fleet_state.py [since_seq]"""
+import json
+import os
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+BASE = "http://100.126.115.63:8377"
+HERE = os.path.dirname(os.path.abspath(__file__))
+KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
+TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
+hp = os.environ.get("HTTPS_PROXY", "")
+PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
+
+
+def mcp(name, args, timeout=30):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}}).encode()
+    req = urllib.request.Request(BASE + "/mcp", data=body, headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "x-bus-key": KEY, "x-agent-token": TOK})
+    with OPENER.open(req, timeout=timeout) as r:
+        d = json.loads(r.read().decode())
+    return json.loads(d["result"]["content"][0]["text"])
+
+
+def get(path, timeout=30):
+    req = urllib.request.Request(BASE + path, headers={"x-bus-key": KEY, "x-agent-token": TOK})
+    with OPENER.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def jst(s):
+    try:
+        dt = datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        dt = datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%H:%M:%S") + "Z"
+
+
+since = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+tasks = mcp("bus_list_tasks", {"agent": "chovy", "token": TOK})["tasks"]
+print(f"== tasks: {len(tasks)} total")
+open_tasks = [t for t in tasks if t["status"] in ("queued", "claimed")]
+print(f"== open: {len(open_tasks)} (queued/claimed)")
+for t in sorted(open_tasks, key=lambda x: x["id"]):
+    print(f"  #{t['id']} [{t['status']}] {t['assignee']} created {jst(t['createdAt'])}"
+          f" updated {jst(t['updatedAt'])} :: {t['title'][:60]}")
+done = [t for t in tasks if t["status"] == "done"]
+print(f"== done: {len(done)}, cancelled: {len([t for t in tasks if t['status']=='cancelled'])}")
+inbox = mcp("bus_inbox", {"agent": "chovy", "token": TOK})
+msgs = inbox.get("messages", inbox if isinstance(inbox, list) else [])
+print(f"== inbox latest 5:")
+for m in msgs[-5:]:
+    print(f"  #{m.get('id')} from {m.get('from')} at {jst(m.get('createdAt',''))} :: {(m.get('body') or '')[:120]}")
+try:
+    ev = get(f"/api/events?limit=100")
+    events = ev.get("events", [])
+    print(f"== headSeq {ev.get('headSeq')}, events returned {len(events)}")
+    for e in events:
+        if e.get("seq", 0) > since:
+            print(f"  seq {e.get('seq')} {e.get('type')} {e.get('actor')} :: {str(e.get('summary',''))[:100]}")
+except Exception as ex:
+    print("events error:", ex)
+try:
+    agents = mcp("bus_agents", {"agent": "chovy", "token": TOK})
+    print("== agents:", json.dumps(agents, ensure_ascii=False)[:800])
+except Exception as ex:
+    print("agents error:", ex)

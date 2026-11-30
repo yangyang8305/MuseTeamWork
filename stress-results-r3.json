@@ -1,0 +1,80 @@
+{
+  "round": 3,
+  "date": "2026-11-30",
+  "tz": "JST",
+  "method": "foreground segmented: dispatch batch, wait, verify; both members in岗 at dispatch (lastSeen within seconds)",
+  "P1": {
+    "tasks": "#156-175",
+    "worker-01": "10/10 correct",
+    "worker-02": "10/10 correct",
+    "claim_s": {
+      "worker-01": {
+        "min": 1.8,
+        "median": 67.6,
+        "max": 83.4
+      },
+      "worker-02": {
+        "min": 3.7,
+        "median": 43.1,
+        "max": 53.1
+      }
+    },
+    "note": "max claim delay is cap-3 queue draining (members hold max 3, claim next after completing), not stalling; first claims 1.8s/4.2s"
+  },
+  "P2": {
+    "tasks": "#176-195",
+    "worker-01": "10/10 correct",
+    "worker-02": "10/10 correct",
+    "claim_s": {
+      "worker-01": {
+        "min": 1.9,
+        "median": 18.7,
+        "max": 47.9
+      },
+      "worker-02": {
+        "min": 2.6,
+        "median": 25.2,
+        "max": 36.3
+      }
+    },
+    "note": "first claims 1.9s/2.6s; all 20 answers verified against expected set"
+  },
+  "P3": {
+    "tasks": "#196-199",
+    "files": {
+      "stress-r3-p3-1.txt": 276,
+      "stress-r3-p3-2.txt": 253,
+      "stress-r3-p3-3.txt": 277,
+      "stress-r3-p3-4.txt": 250
+    },
+    "target": "250-300 chars, theme 冬日山间小屋午后",
+    "claim_s": {
+      "199": {
+        "assignee": "worker-02",
+        "claim_s": 7.0,
+        "complete_s": 67.3,
+        "status": "done"
+      },
+      "198": {
+        "assignee": "worker-01",
+        "claim_s": 2.4,
+        "complete_s": 120.1,
+        "status": "done"
+      },
+      "197": {
+        "assignee": "worker-02",
+        "claim_s": 5.2,
+        "complete_s": 68.7,
+        "status": "done"
+      },
+      "196": {
+        "assignee": "worker-01",
+        "claim_s": 1.8,
+        "complete_s": 122.9,
+        "status": "done"
+      }
+    },
+    "note": "worker-02 first reported #197/#199 done at 193/181 chars but the first save had failed (wrong param); it self-corrected within ~1 min and re-saved at 253/250 chars (msg #204). Final files read back and verified."
+  },
+  "verdict": "PASS: P1 20/20, P2 20/20, P3 4/4; no stalls; first-claim latency ~2s both members; claim distribution within cap-3 draining range (max 83.4s P1, 47.9s P2, P3 seconds). Third clean round fully passed."
+}

@@ -1,0 +1,16 @@
+[Unit]
+Description=Fleet console (GhostBus members, tasks, workspace, usage)
+After=network.target ghostbus.service fleet-ws.service
+Wants=ghostbus.service fleet-ws.service
+
+[Service]
+Type=simple
+User=radxa
+WorkingDirectory=/home/radxa/fleet-console
+ExecStart=/usr/bin/node /home/radxa/fleet-console/server.mjs
+Restart=always
+RestartSec=5
+Environment=FLEET_CONSOLE_PORT=8380
+
+[Install]
+WantedBy=multi-user.target
