@@ -358,6 +358,11 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(buildState(uf === "urgent" ? "urgent" : null)));
   }
+  if (url.pathname === "/api/usage/history") {
+    const u = readUsage();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(Array.isArray(u.history) ? u.history : []));
+  }
   if (url.pathname === "/api/alerts") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(buildAlerts()));

@@ -203,6 +203,7 @@
 
   <div class="pane" data-pane="usage">
     <section><h2>用量台账</h2><div id="usage">—</div></section>
+    <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas></section>
     <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 320px)">—</div></section>
   </div>
 </main>
@@ -238,6 +239,7 @@ function switchTab(name){
   activeTab = name;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
+  if (name === 'usage') loadUsageHistory(); // 切到用量页时重画（画布在隐藏面板里量不到宽）
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
@@ -407,6 +409,112 @@ function renderUsage(){
     (u.members || []).map(m => `<tr><td>${esc(m.name)}</td><td>${m.week_pct}%</td><td>${esc(m.extra)}</td><td>${esc(m.reset)}</td><td>${esc(m.asof)}</td></tr>`).join('') + `</table><div class="muted" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
 }
 
+/* ---------- usage history chart ---------- */
+// 折线图：worker-01 与 worker-02 的 week_pct 随时间变化，不引外部库，纯 canvas。
+const CHART_COLORS = { 'worker-01': '#c9b8ff', 'worker-02': '#7fe6ae' };
+const CHART_FALLBACK = ['#ffd97a', '#ff9a9a', '#8ecbff'];
+function historySeries(h){
+  // 归一化 history 数组为 {name: [{t, v}]}；兼容三种形态：
+  // 快照 {at|asof, members:[{name, week_pct}]}、快照 {at, "worker-01": n, ...}、扁平点 {at, name, week_pct}
+  const series = {};
+  const push = (name, t, v) => {
+    if (!name || typeof v !== 'number' || !isFinite(t)) return;
+    (series[name] = series[name] || []).push({ t, v });
+  };
+  for (const e of (Array.isArray(h) ? h : [])) {
+    if (!e || typeof e !== 'object') continue;
+    const t = Date.parse(e.at || e.asof || e.time || 0);
+    if (Array.isArray(e.members)) {
+      for (const m of e.members) push(m.name, t, m.week_pct);
+    } else if (e.name) {
+      push(e.name, t, e.week_pct);
+    } else {
+      for (const [k, v] of Object.entries(e)) {
+        if (k === 'at' || k === 'asof' || k === 'time') continue;
+        if (typeof v === 'number') push(k, t, v);
+      }
+    }
+  }
+  for (const k of Object.keys(series)) series[k].sort((a, b) => a.t - b.t);
+  return series;
+}
+function colorFor(name, i){
+  return CHART_COLORS[name] || CHART_FALLBACK[i % CHART_FALLBACK.length];
+}
+function drawUsageChart(series){
+  const cv = $('usage-chart');
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth || 600, H = 220;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, W, H);
+  const names = Object.keys(series).filter(n => series[n].length);
+  const padL = 40, padR = 10, padT = 10, padB = 24;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = '#9b8fb5';
+  ctx.strokeStyle = '#2a2138';
+  ctx.lineWidth = 1;
+  for (const p of [0, 25, 50, 75, 100]) {
+    const y = padT + plotH * (1 - p / 100);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(p + '%', 4, y + 4);
+  }
+  if (!names.length) {
+    ctx.fillStyle = '#9b8fb5';
+    ctx.fillText('暂无历史数据', padL + 8, padT + plotH / 2);
+    return;
+  }
+  let t0 = Infinity, t1 = -Infinity;
+  for (const n of names) for (const pt of series[n]) { t0 = Math.min(t0, pt.t); t1 = Math.max(t1, pt.t); }
+  if (t1 <= t0) t1 = t0 + 1;
+  const X = t => padL + plotW * (t - t0) / (t1 - t0);
+  const Y = v => padT + plotH * (1 - Math.min(100, Math.max(0, v)) / 100);
+  ctx.fillStyle = '#9b8fb5';
+  const fmt = t => new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const ticks = 5;
+  for (let i = 0; i < ticks; i++) {
+    const t = t0 + (t1 - t0) * i / (ticks - 1);
+    ctx.fillText(fmt(t), Math.min(Math.max(X(t) - 30, padL), W - padR - 70), H - 6);
+  }
+  names.forEach((n, i) => {
+    const pts = series[n];
+    ctx.strokeStyle = colorFor(n, i);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach((pt, j) => { const x = X(pt.t), y = Y(pt.v); j ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke();
+    ctx.fillStyle = colorFor(n, i);
+    for (const pt of pts) { ctx.beginPath(); ctx.arc(X(pt.t), Y(pt.v), 2.5, 0, Math.PI * 2); ctx.fill(); }
+  });
+  let lx = padL;
+  ctx.font = '12px system-ui, sans-serif';
+  names.forEach((n, i) => {
+    ctx.fillStyle = colorFor(n, i);
+    ctx.fillRect(lx, padT - 2, 10, 3);
+    ctx.fillStyle = '#ece8f5';
+    ctx.fillText(n, lx + 14, padT + 4);
+    lx += 14 + ctx.measureText(n).width + 18;
+  });
+}
+async function loadUsageHistory(){
+  try {
+    const r = await fetch('/api/usage/history');
+    const h = await r.json();
+    const series = historySeries(h);
+    const names = Object.keys(series).filter(n => series[n].length);
+    const total = names.reduce((s, n) => s + series[n].length, 0);
+    $('usage-chart-note').textContent = total
+      ? `共 ${total} 个采样点（${names.join('、')}）· 最近采样 ${new Date(Math.max(...names.flatMap(n => series[n].map(p => p.t)))).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false })}`
+      : '暂无历史数据（usage.json 尚无 history 数组）';
+    drawUsageChart(series);
+  } catch (e) {
+    $('usage-chart-note').textContent = '历史曲线读取失败：' + e.message;
+  }
+}
+
 /* ---------- projects & outputs ---------- */
 let outKind = '';
 async function loadProjects(){
@@ -550,7 +658,7 @@ async function refresh(){
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
-    renderKpis(); renderAgents(); renderBoard(); renderUsage(); renderEvents(); renderInbox();
+    renderKpis(); renderAgents(); renderBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox();
     if (!state.wsCurrent) loadWs(); else renderWs();
     loadAlerts(); loadReview(false);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }

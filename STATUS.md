@@ -576,3 +576,15 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中；备份快照两份（2026-11-30_185747、185949），下一份 09:00 JST 定时跑。本机 VM 曾于约 02:27 JST 重启，/tmp 的 tunnel.py/askpass.sh 未丢，SSH 正常；本轮一次 exec 服务重启打断了一条 sleep 轮询命令，未丢工作（中转侧状态为准）。
 - 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线；台账滞后现由 usage_freshness.py 每轮检查。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（上一轮已记），不阻塞其他工作。
+
+## 建造（2026-12-01 04:27–04:45 JST，fleet-build-watch 轮）
+
+- 本轮新功能：用量历史曲线实现并部署验证（PRODUCT.md 已划）；新提一项写进队列：备份恢复演练（快照从未验证真能恢复，下轮做）。
+- 派活与验收（分工规矩）：#224（worker-01，用量历史后端：usage_history.py + tests/test_usage_history.py 11 项）与 #226（worker-01，冒烟）均派发后数秒被领取并完成；#225（worker-02，控制台接口与曲线图）同样数秒领取、约 8 分钟完成。全部按实际产出核对，非只看回报文字。
+- 用量历史曲线闭合：#224 产出 usage_history.py（4269 字节，sha256 2e53b5f5…）与 test_usage_history.py（5948 字节，sha256 d44ad18d…），总管取回核对 sha256、独立跑 record 追加 1 条、重复记录去重跳过；#225 产出 server-history.mjs 与 console-history.html，server 端 diff 只加 5 行 GET /api/usage/history，node --check 通过，总管核对 .b64 文本 sha256 与回报一致；已部署 A7A（server.mjs、console.html、usage.json 三文件 md5 与本地一致，fleet-console 重启后 active），/api/usage/history 实测返回已种的 2 条历史点（worker-01 4%、worker-02 1%），用量页 canvas 曲线已上线。注：成员报的字节数与 sha256 是 .b64 文本的，不是解码后文件的——总管核对时按 .b64 文本重算才对上；历史种子只有当前值这一笔，曲线随后续台账更新自然长出来。
+- 冒烟测试（真实系统，本轮）：#226（worker-01）：smoke-20261201e.txt（67 字节）读算 sha256 回写，总管 GET 读回回写文件与本地值 b9610da4…逐字一致。控制台 /api/state seq 982 与中转 headSeq 982 一致，数据是活的；/api/alerts 1 条 critical 仍是 t6-stall-test 夹具（已发过邮件，alert_push --check pending 0、不重发）。
+- 测试套件：`python3 -m unittest discover -s tests` 48 项全过（新增 test_usage_history.py 11 项），0.364 秒。tests/README.md 已更新对应表。
+- 待审队列：本轮过审 #224/#225/#226，pending 0，已过审 207。任务总数 226，open 0，done 210，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 需 700 权限，600 会报 Permission denied），SSH 恢复。
+- 用量：worker-01 4%（asof 11-30 11:07，17.3 小时）、worker-02 1%（asof 11-30 08:59，19.5 小时），均未超 24 小时，不触发催报；usage_freshness.py 每轮检查不变。总管自己那行 asof 11-29 23:36 已超 28 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
