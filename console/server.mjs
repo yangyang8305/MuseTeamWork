@@ -16,6 +16,40 @@ const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
 const REVIEWS_FILE = path.join(DIR, "reviews.json");
 const HTML_FILE = path.join(DIR, "console.html");
+// 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
+// relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
+// 都是 600 权限；读文件时 trim，只用于请求头/参数，绝不回传、不写进任何回报。
+const BUS_URL = process.env.GHOSTBUS_MCP_URL || "http://100.126.115.63:8377/mcp";
+const BUS_KEY_FILE = process.env.RELAY_KEY_FILE || path.join(DIR, "relay-key.txt");
+const BUS_TOKEN_FILE = process.env.CONSOLE_AGENT_TOKEN_FILE || path.join(DIR, "console-agent-token.txt");
+const CONSOLE_AGENT = "console";
+const HEARTBEAT_MS = 4 * 60 * 1000;
+function readSecret(file) {
+  try { return fs.readFileSync(file, "utf8").trim() || null; }
+  catch { return null; }
+}
+async function busCall(tool, args) {
+  const key = readSecret(BUS_KEY_FILE);
+  const token = readSecret(BUS_TOKEN_FILE);
+  if (!key || !token) throw new Error("missing console bus credentials");
+  const res = await fetch(BUS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-bus-key": key, "x-agent-token": token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: tool, arguments: { ...args, token } } }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`bus ${tool} HTTP ${res.status}`);
+  const d = await res.json();
+  const text = d?.result?.content?.[0]?.text;
+  if (d?.result?.isError) throw new Error(`bus ${tool}: ${String(text || "").slice(0, 300)}`);
+  if (typeof text !== "string") throw new Error(`bus ${tool}: empty result`);
+  try { return JSON.parse(text); } catch { return text; }
+}
+async function sendHeartbeat() {
+  try { await busCall("bus_heartbeat", { agent: CONSOLE_AGENT }); }
+  catch (e) { console.error("console heartbeat failed:", e.message); }
+}
 
 // 审批与质量门：已完成任务先进待审区，主人或总管过审才算完成。
 // 评审记录只存在控制台自己的 reviews.json 里，不写中转数据文件；
@@ -74,6 +108,12 @@ function readData() {
 function readUsage() {
   try { return JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")); }
   catch { return { members: [], alert_at_pct: 80 }; }
+}
+// 成员归档：成员记录 archived 为 true 即已归档。归档只隐藏不删除：
+// 1）/api/state 成员墙不再列出；2）/api/alerts 不再为它触发 member-silent；
+// 任务与消息历史仍可查（/api/task 不受影响）。老记录无 archived 字段按未归档处理。
+function isArchived(a) {
+  return !!(a && a.archived);
 }
 // 紧急度：老消息无 urgency 字段一律按 normal 处理（设计稿第 5 节）。
 function urgencyOf(m) {
@@ -190,7 +230,7 @@ function buildState(urgencyFilter) {
     }
   }
   const tasks = d.tasks || [];
-  const agents = (d.agents || []).map((a) => {
+  const agents = (d.agents || []).filter((a) => !isArchived(a)).map((a) => {
     const last = Date.parse(a.lastSeenAt || 0);
     const current = tasks.filter((t) => t.status === "claimed" && t.claimedBy === a.name)
       .map((t) => ({ id: t.id, title: t.title, claimedAt: claimAt[t.id] || t.updatedAt }));
@@ -251,7 +291,7 @@ function buildAlerts() {
     }
   }
   for (const a of d.agents || []) {
-    if (a.role !== "worker") continue;
+    if (a.role !== "worker" || isArchived(a)) continue;
     const last = Date.parse(a.lastSeenAt || 0);
     if (!last || now - last > SILENT_MS)
       alerts.push({ level: "critical", kind: "member-silent", agent: a.name,
@@ -315,7 +355,8 @@ function taskTimeline(id) {
     claimExpiresAt: t.claimExpiresAt || null, result: t.result || null,
     claimSecs: claimedAt ? Math.round((Date.parse(claimedAt) - Date.parse(t.createdAt)) / 1000) : null,
     workSecs: (claimedAt && t.status === "done") ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimedAt)) / 1000) : null,
-    events, messages };
+    events, messages,
+    comments: (t.comments || []).map((c) => ({ by: c.by ?? null, body: c.body ?? "", at: c.at ?? null })) };
 }
 
 const server = http.createServer((req, res) => {
@@ -324,7 +365,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/review" && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on("end", () => {
+    req.on("end", async () => {
       let input = {};
       try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
       const id = Number(input.id);
@@ -332,15 +373,31 @@ const server = http.createServer((req, res) => {
       if (!id || (decision !== "approved" && decision !== "rejected")) {
         res.writeHead(400); return res.end('{"error":"need id and decision approved|rejected"}');
       }
+      const by = String(input.by || "总管").slice(0, 20);
+      const note = String(input.note || "").slice(0, 500);
+      if (decision === "rejected" && !note.trim()) {
+        res.writeHead(400); return res.end('{"error":"rejected needs a reason"}');
+      }
       const d = readData();
       const t = (d.tasks || []).find((x) => x.id === id);
       if (!t || t.status !== "done") {
         res.writeHead(400); return res.end('{"error":"task not done"}');
       }
+      // 先把 verdict 写回中转任务记录，再写本地 reviews.json；写回失败则
+      // 整个请求返回 502 且不写本地，避免两处不一致。
+      const at = new Date().toISOString();
+      const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
+      let comment = `${verdictLine}\n${by} ${at}`;
+      if (decision === "rejected") comment += `\n原因：${note}`;
+      try {
+        await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
+      } catch (e) {
+        console.error("review write-back failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "review write-back failed" }));
+      }
       const reviews = readReviews();
       const prev = reviews[String(id)];
-      const rec = { status: decision, by: String(input.by || "总管").slice(0, 20),
-        at: new Date().toISOString(), note: String(input.note || "").slice(0, 500),
+      const rec = { status: decision, by, at, note,
         history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
       reviews[String(id)] = rec;
       writeReviews(reviews);
@@ -409,3 +466,8 @@ const server = http.createServer((req, res) => {
   res.end('{"error":"no route"}');
 });
 server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
+// 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
+// 失败只记日志，不影响控制台本身。
+sendHeartbeat();
+const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
+hbTimer.unref();

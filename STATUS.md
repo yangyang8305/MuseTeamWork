@@ -613,3 +613,16 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常。
 - 用量：worker-01 4%（asof 11-30 11:07，约 18.6 小时）、worker-02 12%（asof 12-01 04:56，约 0.8 小时），均未超 24 小时，不触发催报；usage_freshness.py 实测两成员均不 stale。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。两号均远低于 80% 线。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
+
+## 建造（2026-12-01 05:42–06:05 JST，fleet-build-watch 轮）
+
+- 本轮新功能：队列首项「评审记录写回中转」实现、部署并现网验证通过（PRODUCT.md 已划）；新提一项写进队列：控制台任务搜索与筛选（/api/tasks?agent=&q=，按成员筛与关键词搜）。
+- 派活与验收（分工规矩）：#234（worker-01，中转侧核查与单体测试）05:47 派发、数秒领取，约 9 分钟完成；#235（worker-02，控制台侧实现）同批派发、约 9 分钟完成；#236（worker-01，冒烟）约 5 分钟完成。全部按实际产出核对（取回文件 sha256 与回报逐字一致、单体测试独立复跑全过），非只看回报文字。
+- 评审写回中转闭合：总管先在 #233 上实测 bus_comment_task 写回一条评审留言，任务记录 comments 数组与 history commented 如实落盘，留言格式由此定下；控制台专用号 console 已注册（总管侧操作），令牌与工作区密钥已放 A7A 控制台目录（600 权限，不进仓库、不进回报）。#234 交付 tests/test_review_writeback.py（解码 8609 字节，12 项：过审格式、驳回带原因、重复追加不覆盖、读回解析，含 #233 真实留言解析），总管独立复跑 12/12 通过。#235 交付 server-review.mjs（解码 24438 字节，sha256 9ceb5644…）与 test_console_review_writeback.mjs（9623 字节），总管核对：.b64 文本与解码后两组 sha256 均与回报一致（此前轮次已记：成员报的是 .b64 文本哈希，取回须按解码后哈希）、node --check 通过、diff 只含三处改动（busCall 写回+心跳、POST /api/review 先写回后写本地、写回失败 502 不写本地、驳回无原因 400、/api/task 带 comments），假中转实测 11 项总管独立复跑全过。部署：A7A 上 server.mjs 先备份 .bak-review，新文件推上后 md5 一致、node --check 通过，fleet-console 重启后 active；部署中发现本地 console/server.mjs 是旧版（与 A7A md5 不一致），已先取回现网版再作基线，本地已同步。现网验收：控制台过审 #236/#234/#235 后，中转三任务记录里均有 console 号留言「评审：过审／总管／时间」，/api/task?id=236 同样带 comments；console 号心跳已走（lastSeen 推到 20:59:15Z），成员墙 4 人、告警 0，无误报。局限：驳回带原因的写回路径只验了假中转，未验现网（现网驳回会污染真实任务评审，留待下次真实驳回时核对）。
+- 冒烟测试（真实系统，本轮）：#236（worker-01）：smoke-20261201h.txt（86 字节）读算 sha256 回写，总管 fleet-ws GET 读回结果文件与本地值 18aa36ed…逐字一致。控制台 /api/state seq 1053 与中转一致，数据是活的；/api/alerts 0 告警；/api/usage/history 返回 4 条历史点。
+- 测试套件：Python 全套 104 项全过（新增 test_review_writeback.py 12 项），0.360 秒；node 层 verify/test_archive.mjs 16 项、verify/test_console_archive.mjs 5 项、verify/test_console_review_writeback.mjs 11 项，仓库内复跑全过。tests/README.md 对应表已更新。
+- 待审队列：本轮过审 #234/#235/#236（经控制台新写回路径过审，中转同步有 verdict 留言），pending 0，已过审 217。任务总数 236，open 0，done 220，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常。
+- 用量：worker-01 自报（任务 236）本周已用 10%（11-30 11:07 时为 4%，约 19 小时涨了 6 个百分点，达 5 个百分点回报线），额外池 0% 已用剩 1B，重置 2026-12-06 23:09 JST；已记进 usage.json（本地与 A7A md5 一致）与 usage-ledger.md，历史曲线第 4 个点已种。worker-02 仍为 12%（asof 12-01 04:56）。两号均远低于 80% 线；usage_freshness.py 实测两成员均不 stale（worker-01 18.68 小时、worker-02 0.87 小时）。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- alert_push --check：pending 0，已发 0 清除 0——t6 critical 已随归档清除且发过邮件，不重发。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。

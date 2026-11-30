@@ -27,8 +27,9 @@
 | 中转数据自动备份 | ghostbus_backup.sh --self-test（脚本内含） | A7A 真实快照两份，manifest 任务数与现网一致；systemd 定时器已启用 | — |
 | 备份恢复演练（快照恢复进隔离实例核对） | test_restore_drill.py（13 项：manifest 校验、快照选择、结果 JSON、清理守卫、抽查比对）+ test_verify_restore.py（26 项：比对逻辑、headSeq 来源、输出字段） | 本轮：两脚本与两测试取回核对 sha256 一致、13+26 项独立复跑全过；A7A 真实演练首跑失败：真实 manifest 的 sha256 在 files 数组条目里，脚本只读顶层——已派修复任务 #230，修完重跑 | 待演练跑通后记结果 |
 | 中转成员归档（bus_archive_agent + bus_agents 默认隐藏 + 控制台成员墙/告警跳过） | verify/test_archive.mjs（16 项：注册、归档、落盘重读、默认隐藏、includeArchived、非总管被拒、解归档、重注册不解归档）+ verify/test_console_archive.mjs（5 项：成员墙排除、告警排除、对照仍告警、历史任务可查、done 计数不动）——node 测试，跑在 verify/ 里（与归档版源码同目录） | 本轮：两测试取回核对 sha256 一致、独立复跑 16/16 与 5/5 通过；A7A 现网归档 t6-stall-test：默认名单剩 3 人、控制台告警归零、任务 #202/#203 历史可查 | — |
+| 评审记录写回中转（控制台过审/驳回 → 中转任务留言 verdict，失败 502 不写本地） | tests/test_review_writeback.py（12 项：过审格式、驳回带原因、重复追加不覆盖、读回解析，含 #233 真实留言解析）+ verify/test_console_review_writeback.mjs（11 项：对假中转跑真实 server，含写回失败 502、响应不含令牌值、/api/task 带 comments、启动发心跳）——node 测试跑在 verify/ 里（与评审版源码 server-review.mjs 同目录） | 本轮：两测试取回核对 sha256 一致、独立复跑 12/12 与 11/11 通过；A7A 部署后控制台过审 #236，中转任务记录里看到 verdict 留言（见下） | — |
 | 接入一键化 join-setup.sh | — | --dry-run、错密钥干净失败、sha256 核对 | 待新号实测完整路径 |
 
 ## 本轮单体结果
 
-92 项全过（`python3 -m unittest discover -s tests`，OK，0.346 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项、test_restore_drill.py 18 项（本轮修复后新增 5 项）、test_verify_restore.py 26 项（本轮新增）。另有 node 层：verify/test_archive.mjs 16 项、verify/test_console_archive.mjs 5 项，本轮独立复跑全过。
+104 项全过（`python3 -m unittest discover -s tests`，OK，0.360 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项、test_restore_drill.py 18 项、test_verify_restore.py 26 项、test_review_writeback.py 12 项（本轮新增）。另有 node 层：verify/test_archive.mjs 16 项、verify/test_console_archive.mjs 5 项、verify/test_console_review_writeback.mjs 11 项（本轮新增），本轮独立复跑全过。
