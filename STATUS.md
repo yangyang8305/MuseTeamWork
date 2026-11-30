@@ -534,10 +534,16 @@
 ## 建造（2026-12-01 00:12–00:47 JST，fleet-build-watch 轮）
 
 - 本轮推进项：迭代队列首项「告警直推通道」实现落地（未闭合，见下）；新功能「派发前在岗预检」提出并实现；测试套件 tests/ 起步。
-- 告警直推：alert_push.py（总管侧轮询控制台 /api/alerts，只推 critical，指纹 level:kind:agent[:task-id] 去重，告警清除后复发可再推，状态存 alert_push_state.json）。--check 实测待推 1 条：critical:member-silent:t6-stall-test。邮件已交 mail worker 发往 chovy@muse.ai（00:26）。但 00:45 核查邮箱仍未见到该邮件（最新仍是 11-29 旧邮件），mail worker 的结果也未回本轮；未做 --mark-sent，未划 PRODUCT.md 项。下轮复查邮箱：见到且仅一封才算验收通过；若一直未到，查 mail worker 是否在等用户批卡。
+- 告警直推：alert_push.py（总管侧轮询控制台 /api/alerts，只推 critical，指纹 level:kind:agent[:task-id] 去重，告警清除后复发可再推，状态存 alert_push_state.json）。--check 实测待推 1 条：critical:member-silent:t6-stall-test。邮件已交 mail worker 发往 chovy@muse.ai（00:26），00:48:34 JST 到达邮箱，最新 10 封里仅此一封，验收通过；--mark-sent 后连续两次 --check 待推均为 0、已发 1，不重发。PRODUCT.md 该项已划。局限：推送只在建造轮次里跑（每 30 分钟），提速见新队列项「告警推送独立 5 分钟看门狗」。
 - 派发前在岗预检：fleet_send.py 派任务前读中转 lastSeen，超 30 分钟没动静停派 exit 4，--force 可越过。实测：t6-stall-test（静默约 5.1 小时）拒绝 exit 4，未建任务；worker-01（静默 67 秒）放行，任务 #204 建出。30 分钟阈值依据：看门狗 20 分钟周期＋心跳约 4 分钟，10 分钟阈值本轮实测误拦在岗成员（worker-01 静默 12.7 分钟被拦后改成 30 分钟）。fleet_send.py 底部 CLI 已收进 main 守卫，方便测试 import。
 - 冒烟测试（真实系统，本轮）：任务 #204（worker-01，读 smoke-20261201.txt 算 sha256 回写）：00:30:16 派发、00:30:17 领取（约 1.8 秒）、00:36:41 完成；回写文件 GET 读回内容与本地 sha256 8771cb4b1b129ef6fbce35efcc5d06b4260594f949483eba5617cdc87c5e551a 逐字一致。控制台 /api/state seq 846 与中转最新事件 seq 846（#204 完成）一致，数据是活的。中转任务总数 204，open 0，done 188，cancelled 16。
 - 测试套件：tests/ 已建（tests/README.md 功能点清单与对应表；test_alert_push.py 5 项、test_liveness_gate.py 7 项），`python3 -m unittest discover -s tests` 12 项全过。单体覆盖仍不全（中转、守听、控制台等项单体缺），后续轮次逐项补。
 - A7A 三服务（ghostbus、fleet-ws、fleet-console）均为 active，端口 8377/8378/8380 监听中。两号心跳在走：worker-01 lastSeen 00:46:49 JST、worker-02 00:42:57 JST（online=false 只是 120 秒阈值所致）。
 - 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线。注意台账数据已超 12 小时未更新，成员用量自报滞后是已知局限（守门与告警都以它为准）。
 - 无需主人决定的事：告警邮件若卡在批卡上，等他白天处理即可，不阻塞本轮其他工作。
+
+## 分工规矩执行（2026-12-01 00:55 JST 补记）
+
+- 主人 2026-12-01 新定分工规矩：开发轮次不由总管独自做完，每轮工作拆任务派给两号，总管只做成员做不了的事（总管侧凭证、自身配置与记忆、向主人汇报）。已写进 PRODUCT.md「分工规矩」一节。
+- 本轮的实现（告警直推、在岗预检、tests/）是规矩到达之前总管直接做的，已如实记录；从本轮末起按规矩派活：#205（worker-01，T8 重试预算加长到约 5 分钟，改 stress_test.py 的 open_retry 并写单体测试）与 #206（worker-02，收件箱紧急排序设计稿，只写设计不改代码），均 01:00 JST 派发，验收标准在任务正文里，下轮核对产出。
+- 待审队列：本轮复查 pending 0；#204 已由总管在 00:52 JST 批量补审过审（凭本轮 sha256 实测记录），无积压。
