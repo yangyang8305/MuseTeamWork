@@ -1,4 +1,5 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
+// 任务 #240：新增任务模板接口（见 /api/templates，模板存 templates.json）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -15,6 +16,7 @@ const DATA_FILE = process.env.GHOSTBUS_DATA || "/home/radxa/ghostbus/ghostbus-da
 const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
 const REVIEWS_FILE = path.join(DIR, "reviews.json");
+const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
@@ -60,6 +62,35 @@ function readReviews() {
 }
 function writeReviews(r) {
   fs.writeFileSync(REVIEWS_FILE, JSON.stringify(r, null, 2));
+}
+// 任务模板：GET/POST/DELETE /api/templates 与 POST /api/templates/:id/dispatch（任务 #240）。
+// 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
+// name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
+// 派发失败（中转返回错误）不写本地、不改模板。
+function readTemplates() {
+  try {
+    const v = JSON.parse(fs.readFileSync(TEMPLATES_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeTemplates(list) {
+  fs.writeFileSync(TEMPLATES_FILE, JSON.stringify(list, null, 2));
+}
+function templateById(list, id) {
+  return list.find((t) => t.id === id) || null;
+}
+function nonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+function readJsonBody(req, res, limit, onData) {
+  let body = "";
+  req.on("data", (c) => { body += c; if (body.length > limit) req.destroy(); });
+  req.on("end", () => {
+    let input = {};
+    try { input = JSON.parse(body || "{}"); }
+    catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    onData(input);
+  });
 }
 function reviewOf(reviews, id) {
   const r = reviews[String(id)];
@@ -457,6 +488,71 @@ const server = http.createServer((req, res) => {
     if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(tl));
+  }
+  // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
+  // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。
+  if (url.pathname === "/api/templates" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(readTemplates()));
+  }
+  if (url.pathname === "/api/templates" && req.method === "POST") {
+    readJsonBody(req, res, 200000, (input) => {
+      if (!nonEmptyString(input.name) || !nonEmptyString(input.title) || !nonEmptyString(input.body)) {
+        res.writeHead(400); return res.end('{"error":"need non-empty name, title and body"}');
+      }
+      const list = readTemplates();
+      if (list.some((t) => t.name === input.name)) {
+        res.writeHead(400); return res.end('{"error":"template name already exists"}');
+      }
+      const tpl = { id: list.reduce((m, t) => Math.max(m, t.id || 0), 0) + 1,
+        name: input.name, title: input.title, body: input.body,
+        createdAt: new Date().toISOString() };
+      list.push(tpl);
+      writeTemplates(list);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(tpl));
+    });
+    return;
+  }
+  if (url.pathname === "/api/templates" && req.method === "DELETE") {
+    const id = Number(url.searchParams.get("id"));
+    if (!id) { res.writeHead(400); return res.end('{"error":"need id"}'); }
+    const list = readTemplates();
+    if (!templateById(list, id)) { res.writeHead(404); return res.end('{"error":"no template"}'); }
+    writeTemplates(list.filter((t) => t.id !== id));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ deleted: id }));
+  }
+  {
+    const m = url.pathname.match(/^\/api\/templates\/(\d+)\/dispatch$/);
+    if (m && req.method === "POST") {
+      const id = Number(m[1]);
+      readJsonBody(req, res, 10000, async (input) => {
+        const tpl = templateById(readTemplates(), id);
+        if (!tpl) { res.writeHead(404); return res.end('{"error":"no template"}'); }
+        const agent = typeof input.agent === "string" ? input.agent.trim() : "";
+        if (!agent) { res.writeHead(400); return res.end('{"error":"need agent"}'); }
+        const d = readData();
+        if (!(d.agents || []).some((a) => a.name === agent)) {
+          res.writeHead(400); return res.end('{"error":"unknown agent"}');
+        }
+        let created;
+        try {
+          created = await busCall("bus_create_task",
+            { agent: CONSOLE_AGENT, assignee: agent, title: tpl.title, body: tpl.body });
+        } catch (e) {
+          console.error("template dispatch failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+        }
+        const taskId = created && (created.id ?? (created.task && created.task.id));
+        if (!taskId) {
+          res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: taskId, taskId, assignee: agent, title: tpl.title }));
+      });
+      return;
+    }
   }
   if (url.pathname === "/api/tasks") {
     const d = readData();

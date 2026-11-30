@@ -92,6 +92,15 @@
   .rbtn { border:1px solid var(--line); border-radius:8px; padding:4px 14px; font-size:13px; cursor:pointer; margin-right:8px; }
   .rbtn.ok { background:#123524; color:var(--green); }
   .rbtn.no { background:#3a1515; color:var(--red); }
+
+  .tpl-form { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+  .tpl-form input[type="text"], .tpl-form textarea { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; }
+  .tpl-form textarea { min-height:64px; resize:vertical; font-family:inherit; }
+  .tpl-form .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .tpl { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); margin-bottom:8px; }
+  .tpl .tpl-title { font-weight:600; margin-top:2px; }
+  .tpl .tpl-body { margin-top:2px; white-space:pre-wrap; word-break:break-all; }
+  .tpl .tpl-row { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
   details.decided summary { cursor:pointer; color:var(--muted); font-size:13px; padding:4px 0; }
 
   .crumb { font-size:14px; margin-bottom:8px; } .crumb a { color:var(--accent); cursor:pointer; text-decoration:none; margin-right:4px; }
@@ -144,6 +153,15 @@
     <div class="kpis" id="kpis"></div>
     <section><h2>成员状态</h2><div class="agents" id="agents">—</div></section>
     <section><h2>最近动态</h2><div id="ov-events">—</div></section>
+    <section><h2>任务模板</h2>
+      <div class="tpl-form">
+        <input type="text" id="tpl-name" placeholder="模板名字" maxlength="100">
+        <input type="text" id="tpl-title" placeholder="模板标题" maxlength="200">
+        <textarea id="tpl-body" placeholder="模板正文"></textarea>
+        <div class="row"><button class="pbtn" id="tpl-create">新建模板</button><span class="muted" id="tpl-form-msg"></span></div>
+      </div>
+      <div id="tpl-list">—</div>
+    </section>
   </div>
 
   <div class="pane" data-pane="board">
@@ -709,7 +727,103 @@ async function loadAlerts(){
   } catch (e) { $('alertbar').style.display = 'none'; }
 }
 
-/* ---------- main refresh ---------- */
+/* ---------- templates ---------- */
+// 模板区状态只存在内存里：自动刷新只重取列表并重绘 #tpl-list，不碰新建表单的三个输入框；
+// 每条模板选中的派发成员（tplMember）与最近一次派发结果（tplMsg）也记在内存里，重绘时照原样恢复，
+// 所以刷新不丢模板区状态。服务端接口（GET/POST /api/templates、POST /api/templates/:id/dispatch、
+// DELETE /api/templates/:id）由 #240 的服务端任务提供，前端只按约定调用，不改接口。
+const TPL_MEMBERS = ['worker-01', 'worker-02'];
+let templates = null; // null = 未加载；数组 = GET /api/templates 结果
+let tplReq = 0;
+let tplMember = {}; // 模板 id -> 选中的派发成员
+let tplMsg = {};    // 模板 id -> 最近一次派发结果文案
+function tplExcerpt(t){
+  const b = String(t.body || '');
+  return b.length > 80 ? b.slice(0, 80) + '…' : b;
+}
+async function loadTemplates(){
+  const my = ++tplReq;
+  try {
+    const r = await fetch('/api/templates');
+    if (!r.ok) throw new Error('模板列表读取失败（' + r.status + '）');
+    const list = await r.json();
+    if (my !== tplReq) return; // 已有更新的请求在跑，丢弃旧结果
+    templates = Array.isArray(list) ? list : [];
+    renderTemplates();
+  } catch (e) {
+    if (my !== tplReq) return;
+    if (templates === null) $('tpl-list').innerHTML = '<span class="muted">模板列表读取失败：' + esc(e.message) + '</span>';
+    // 已加载过则保留旧列表，不丢状态
+  }
+}
+function renderTemplates(){
+  const box = $('tpl-list');
+  if (!box) return;
+  if (templates === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
+  if (!templates.length) { box.innerHTML = '<span class="muted">暂无模板</span>'; return; }
+  box.innerHTML = templates.map(t => {
+    const sel = tplMember[t.id] || TPL_MEMBERS[0];
+    const msg = tplMsg[t.id] || '';
+    return `<div class="tpl" data-tpl="${t.id}">
+      <div><strong>${esc(t.name)}</strong> <span class="muted">#${t.id}</span></div>
+      <div class="tpl-title">${esc(t.title)}</div>
+      <div class="tpl-body muted">${esc(tplExcerpt(t))}</div>
+      <div class="tpl-row">
+        <select data-tpl-member="${t.id}">${TPL_MEMBERS.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${m}</option>`).join('')}</select>
+        <button class="pbtn" data-tpl-dispatch="${t.id}">派发</button>
+        <button class="pbtn" data-tpl-delete="${t.id}">删除</button>
+        <span class="muted" data-tpl-msg="${t.id}">${esc(msg)}</span>
+      </div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-tpl-member]').forEach(el => el.onchange = e => { tplMember[el.dataset.tplMember] = e.target.value; });
+  box.querySelectorAll('[data-tpl-dispatch]').forEach(el => el.onclick = () => dispatchTemplate(Number(el.dataset.tplDispatch)));
+  box.querySelectorAll('[data-tpl-delete]').forEach(el => el.onclick = () => deleteTemplate(Number(el.dataset.tplDelete)));
+}
+async function createTemplate(){
+  const name = $('tpl-name').value.trim();
+  const title = $('tpl-title').value.trim();
+  const body = $('tpl-body').value; // 正文原样提交，不 trim
+  const msg = $('tpl-form-msg');
+  if (!name || !title || !body.trim()) { msg.textContent = '名字、标题、正文都要填'; return; }
+  msg.textContent = '提交中…';
+  try {
+    const r = await fetch('/api/templates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, title, body }) });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error || ('新建失败（' + r.status + '）'));
+    }
+    $('tpl-name').value = ''; $('tpl-title').value = ''; $('tpl-body').value = '';
+    msg.textContent = '已新建模板';
+    await loadTemplates();
+  } catch (e) { msg.textContent = '新建失败：' + e.message; }
+}
+async function dispatchTemplate(id){
+  const member = tplMember[id] || TPL_MEMBERS[0];
+  const setMsg = m => { tplMsg[id] = m; renderTemplates(); };
+  try {
+    const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignee: member }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('派发失败（' + r.status + '）'));
+    const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
+    setMsg(taskNo != null ? `已派发给 ${member}：新任务 #${taskNo}` : `已派发给 ${member}`);
+  } catch (e) { setMsg('派发失败：' + e.message); }
+}
+async function deleteTemplate(id){
+  try {
+    const r = await fetch('/api/templates/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error || ('删除失败（' + r.status + '）'));
+    }
+    delete tplMember[id];
+    delete tplMsg[id];
+    await loadTemplates();
+  } catch (e) { tplMsg[id] = '删除失败：' + e.message; renderTemplates(); }
+}
+$('tpl-create').onclick = () => createTemplate();
+
+
 async function refresh(){
   try {
     const r = await fetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
@@ -719,7 +833,7 @@ async function refresh(){
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
-    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox();
+    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox(); loadTemplates();
     if (!state.wsCurrent) loadWs(); else renderWs();
     loadAlerts(); loadReview(false);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
@@ -732,7 +846,7 @@ document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
 $('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRead(m.id)); renderInbox(); };
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false);
+loadProjects(); loadOutputs(); loadReview(false); loadTemplates();
 /* ---------- board filter ---------- */
 $('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
 let boardQTimer = null;

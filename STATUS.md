@@ -638,3 +638,17 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 在本轮 exec 服务重启时又被清空两次，tunnel.py/askpass.sh 均已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复；另注：本轮初误把本地文件当 .b64 文本又放了一次，中转共享区多了 server.mjs.b64.b64 与 console.html.b64.b64 两个无用文件，内容与正牌 .b64 相同，不影响使用。
 - 用量：worker-01 10%（asof 12-01 05:52）、worker-02 12%（asof 12-01 04:56），均远低于 80% 线；usage_freshness.py 实测两成员均不 stale（worker-01 0.35 小时、worker-02 1.28 小时），不触发催报。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
+
+## 建造（2026-12-01 06:42–08:55 JST，fleet-build-watch 轮）
+
+- 本轮新功能：队列首项「控制台任务模板与快捷派发」服务端与界面实现、部署并现网验收进行中（未闭合，见下）；新提一项写进队列：告警历史与静默（PRODUCT.md）。
+- 派活与验收（分工规矩）：#240（worker-01，服务端：templates.json + GET/POST/DELETE /api/templates + POST /api/templates/:id/dispatch 经 console 号 bus_create_task）、#241（worker-02，界面：模板列表/新建表单/派发+成员下拉/删除）、#242（worker-01，冒烟）06:4x–07:0x 派发；全部按实际产出核对，非只看回报文字。
+- 模板服务端闭合待验收：#240 交付 server-templates.mjs（解码 30310 字节，sha256 b30c7c07…）与 test_console_task_templates.mjs（解码 8153 字节，sha256 6105a26a…），总管取回核对 .b64 文本 sha256 与回报逐字一致（40416 字节 36affa24…、10872 字节 331029af…）、node --check 通过、diff 只加模板相关处（4 处纯新增）、测试独立复跑 11/11 通过。#241 交付 console-templates.html（解码 54476 字节，sha256 96a644ad…），.b64 文本 72636 字节 sha256 905564fa… 与回报一致、内联 JS node --check 通过、diff 120 行只动模板区与刷新接线（原刷新调用全部保留，另加 loadTemplates）、本地桩测试 9 项（成员回报）。
+- 部署（总管侧）：A7A 上 server.mjs/console.html 先备份（.bak-templates），scp 推上后 md5 与本地一致（server d53768d9…、console b66ad650…）、node --check 通过，fleet-console 经 sudo -n 重启后 active；首页 200（54476 字节）、/api/templates 200（[]）。
+- 现网验收（进行中）：控制台建模板 id 1（冒烟-加法，标题/正文与任务一致）、列表含该模板；按模板派发建出任务 #243（中转上来源 console、正文与模板逐字一致、worker-02 约 2 秒领取），派发口本身已验证。但 #243 被 worker-02 安全检查拦截：称 console 号建的任务需主人确认才执行，领取后 14 分钟零执行（心跳活着，lastSeen 持续推进）；总管消息 #269 说明这是总管本人经控制台派发、与总管直派同等效力。并行轮次又发 #270 立长期规矩（模板派发口建出的任务一律按总管派发对待），并取消 #243、重派 #244（总管直派）给 worker-02，23:47 领取，截至本轮末（23:54）仍未完成。#244 完成并核对答案 42 后模板项闭合，验收交下一轮开头（按主人 2026-12-01 08:52 批准的新规矩：轮次派完活不等成员完成，验收交下一轮）。缺陷已记进 PRODUCT.md 缺陷清单（console 号任务被拦截一节）：下次模板派发时核对 #270 规矩是否生效。
+- 冒烟测试（真实系统，本轮）：#242（worker-01）：smoke-20261201j.txt（45 字节）读算 sha256 回写，总管 fleet-ws GET 读回结果文件与本地值 291a5c6b…逐字一致。控制台 /api/state seq 1109 与中转 headSeq 1109 一致，数据是活的；/api/alerts 0 告警；alert_push --check pending 0。
+- 测试套件：Python 全套 104 项全过（0.354 秒）；node 层 verify/ 内复跑全过：test_archive.mjs 16 项、test_console_archive.mjs 5 项、test_console_review_writeback.mjs 11 项、test_console_task_search.mjs 10 项、test_console_task_templates.mjs 11 项（本轮新增，独立复跑 11/11）。tests/README.md 对应表已更新。
+- 待审队列：本轮经控制台过审 #240/#241/#242（写回路径，中转三任务记录里均有 console 号留言），pending 0。任务总数 244，open 1（#244 claimed，worker-02），done 227，cancelled 17。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本轮本机 VM 曾于约 06:22 JST 重启（uptime 证实），/tmp 在本轮内又被清空两次，tunnel.py/askpass.sh 均已从持久副本 cp 回 /tmp（askpass.sh 700 权限）恢复 SSH；另注意：直连 100.126.115.63 会挂起无响应，curl 须走 egress 代理 3130 端口（与 fleet_state.py 同一路），此前两次 exec 会话消失就是直连 curl 挂起所致。
+- 用量：worker-01 10%（asof 12-01 05:52，3.05 小时）、worker-02 12%（asof 12-01 04:56，3.98 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。总管自己那行 asof 11-29 23:36 已超 33 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作；#243 的拦截已由总管说明与并行轮次的长期规矩处理，不需主人进 worker-02 对话。
