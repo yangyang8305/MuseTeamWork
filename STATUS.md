@@ -588,3 +588,15 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 需 700 权限，600 会报 Permission denied），SSH 恢复。
 - 用量：worker-01 4%（asof 11-30 11:07，17.3 小时）、worker-02 1%（asof 11-30 08:59，19.5 小时），均未超 24 小时，不触发催报；usage_freshness.py 每轮检查不变。总管自己那行 asof 11-29 23:36 已超 28 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
+
+## 建造（2026-12-01 04:42–05:17 JST，fleet-build-watch 轮）
+
+- 本轮新功能两项：队列首项「备份恢复演练」实现并真实跑通（PRODUCT.md 已划）；新提一项写进队列：中转成员归档（t6-stall-test 测试号一直占一条 critical 告警且无法注销，GhostBus 加归档：归档后成员墙与告警不再出现，历史保留可查）。
+- 派活与验收（分工规矩）：#227（worker-01，演练脚本 restore_drill.py + 单体测试 13 项）数秒领取、约 6 分钟完成；#228（worker-02，核对器 verify_restore.py + 单体测试 26 项）与 #229（worker-02，冒烟）数秒领取，#229 先完成、#228 约 20 分钟完成；全部按实际产出核对（取回文件 sha256 与回报逐字一致、单体测试独立复跑全过），非只看回报文字。
+- 备份恢复演练闭合：演练脚本与核对器部署到 A7A（~/restore-drill/），真实跑两次才通过——首跑失败暴露真实 manifest 格式（sha256 在 files 数组的 ghostbus-data.json 条目里，脚本只读顶层），#230（worker-01）修复后单体 18 项全过；重跑 exit 0：快照 2026-11-30_185949，manifest tasks 220/headSeq 949，恢复出 220/949，抽样 #203/#155 全对。隔离实例 18377 端口已关、隔离目录已清、现网 ghostbus 仍 active、现网任务数未动（230 个，open 0）。restore-drill-results.json 已进仓库。局限：演练脚本默认核对器路径在 ghostbus 目录下，本轮用 --verify-script 显式指定才跑通；下次演练或入定时任务时固定该参数。另注：#228 回报称 04:40 轮有另一版核对器草稿未交付——是并行轮次的活，与本轮 #227/#228 无冲突。
+- 冒烟测试（真实系统，本轮）：#229（worker-02）：smoke-20261201f.txt（72 字节）读算 sha256 回写，总管 fleet-ws GET 读回结果文件与本地值 d01a008d…逐字一致。注：中转共享区那份结果文件是明文（非 .b64），fleet_file.py get 读它会报 sha 不符——内容本身无误，是交付格式差异；回写核对以 fleet-ws GET 为准。控制台 /api/state seq 1005 与中转 headSeq 1005 一致，数据是活的；/api/alerts 1 条 critical 仍是 t6-stall-test 夹具（已发过邮件，alert_push --check pending 0、不重发）；/api/usage/history 返回 3 条历史点。
+- 测试套件：`python3 -m unittest discover -s tests` 92 项全过（新增 test_restore_drill.py 18 项、test_verify_restore.py 26 项），0.418 秒。tests/README.md 对应表已更新。
+- 待审队列：本轮过审 #227/#228/#229/#230，pending 0，已过审 211。任务总数 230，open 0，done 214，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 uptime 约 26 分钟（约 04:19 JST 重启过），/tmp 的 tunnel.py/askpass.sh 未丢，SSH 正常。
+- 用量：worker-02 自报（任务 229）本周已用 12%（11-30 08:59 时为 1%，约 20 小时涨了 11 个百分点），额外池 0% 已用剩 1B，重置 2026-12-07 00:45 JST；已记进 usage.json 与 usage-ledger.md，历史曲线第 3 个点已种。worker-01 仍为 4%（asof 11-30 11:07，约 18 小时），未超 24 小时，不触发催报；总管自己那行 asof 11-29 23:36 已超 29 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。两号均远低于 80% 线。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。

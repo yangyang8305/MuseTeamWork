@@ -12,7 +12,7 @@
 | 派发前在岗预检（30 分钟） | test_liveness_gate.py（7 项） | 死号 t6-stall-test 拒绝 exit 4；在岗 worker-01 放行建 #216/#217/#218 | — |
 | 领取上限 MAX_HELD=3 | — | 第二轮 P1/P2 事件核对，两号峰值 ≤2；本轮 worker-01 同时持有 #216/#217/#218 共 3 件 | T2 通过 |
 | 守听心跳落盘 | — | worker-01/02 无事件窗口 lastSeen 推进 | T1 通过 |
-| 文件引用通道（sha256） | — | 冒烟 #216：150 字节文件双向 sha256 对齐（d551ad10…） | T3 通过 |
+| 文件引用通道（sha256） | — | 冒烟 #229（本轮）：72 字节文件双向 sha256 对齐（d01a008d…）；此前 #216：150 字节文件双向 sha256 对齐（d551ad10…） | T3 通过 |
 | 共享工作区读写 | — | 同上（fleet-ws PUT/GET）；视频 mp4 34525 字节 PUT 后 GET sha 一致 | T4 通过 |
 | 协同演示集成运行 | — | demo2 mean 25.0/total 75（2026-11-30） | T5 通过 |
 | 改派（死成员） | — | t6_reassign.py 实测：取消 #202→#203 完成 42 | T6 通过 |
@@ -25,8 +25,9 @@
 | 成员浏览器批量复制模板 | — | 模板 --dry-run 03 得 :100/9224/worker-03，02 复核与蓝本一致；bash -n 通过（2026-12-01） | 待新号用模板建浏览器实测 |
 | 收件箱紧急排序 | — | 本轮实测：普通 #228 与紧急 #229，收件箱紧急在前；控制台 /api/state 同序 | — |
 | 中转数据自动备份 | ghostbus_backup.sh --self-test（脚本内含） | A7A 真实快照两份，manifest 任务数与现网一致；systemd 定时器已启用 | — |
+| 备份恢复演练（快照恢复进隔离实例核对） | test_restore_drill.py（13 项：manifest 校验、快照选择、结果 JSON、清理守卫、抽查比对）+ test_verify_restore.py（26 项：比对逻辑、headSeq 来源、输出字段） | 本轮：两脚本与两测试取回核对 sha256 一致、13+26 项独立复跑全过；A7A 真实演练首跑失败：真实 manifest 的 sha256 在 files 数组条目里，脚本只读顶层——已派修复任务 #230，修完重跑 | 待演练跑通后记结果 |
 | 接入一键化 join-setup.sh | — | --dry-run、错密钥干净失败、sha256 核对 | 待新号实测完整路径 |
 
 ## 本轮单体结果
 
-48 项全过（`python3 -m unittest discover -s tests`，OK，0.364 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项。
+92 项全过（`python3 -m unittest discover -s tests`，OK，0.418 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项、test_restore_drill.py 18 项（本轮修复后新增 5 项）、test_verify_restore.py 26 项（本轮新增）。
