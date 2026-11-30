@@ -15,3 +15,6 @@ __pycache__/
 *.pid
 chovy-seq.txt
 chovy-last-event.json
+
+# 告警直推去重状态（运行时生成）
+alert_push_state.json

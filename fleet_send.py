@@ -31,6 +31,50 @@ def usage_guard(assignee):
             return False, {"agent": assignee, "week_pct": m["week_pct"],
                            "alert_at_pct": limit, "asof": m.get("asof")}
     return False, {"warning": f"no usage record for {assignee}, guard skipped"}
+
+
+LIVENESS_MAX_AGE_S = 1800  # 派发前在岗预检：成员 30 分钟内无动静就停派。
+# 30 分钟的依据：看门狗每 20 分钟拉活守听，守听心跳约 4 分钟一次，
+# 轮次间隙 lastSeen 正常可停 20 分钟以上；10 分钟阈值会把在岗成员
+# 误拦（2026-12-01 实测 worker-01 静默 12.7 分钟被误拦）。40 分钟是
+# 控制台 member-silent 告警线，30 分钟留 10 分钟提前量。
+
+
+def is_silent(last_seen_iso, now=None, threshold_s=LIVENESS_MAX_AGE_S):
+    """纯函数：lastSeen 距 now 是否超过阈值。返回 (silent_bool, age_seconds|None)。
+    lastSeen 解析失败返回 (False, None)，由调用方按“只告警、不拦截”处理。"""
+    from datetime import datetime, timezone
+    if not last_seen_iso:
+        return False, None
+    try:
+        ts = datetime.fromisoformat(str(last_seen_iso).replace("Z", "+00:00"))
+    except Exception:
+        return False, None
+    now = now or datetime.now(timezone.utc)
+    return (now - ts).total_seconds() > threshold_s, round((now - ts).total_seconds())
+
+
+def liveness_guard(assignee):
+    """派发前在岗预检：读中转成员名单，lastSeen 超 30 分钟就停派。
+    返回 (blocked, info)。成员查无此人或中转读失败时只告警、不拦截。"""
+    try:
+        agents = mcp("bus_agents", {"agent": "chovy", "token": TOK})["agents"]
+    except Exception as ex:
+        return False, {"warning": f"bus_agents unreadable ({ex}), liveness guard skipped"}
+    for a in agents:
+        if a.get("name") != assignee:
+            continue
+        last = a.get("lastSeenAt") or ""
+        silent, age = is_silent(last)
+        if age is None:
+            return False, {"warning": f"no parseable lastSeen for {assignee}, guard skipped"}
+        if silent:
+            return True, {"agent": assignee, "last_seen": last,
+                          "silent_seconds": age,
+                          "reason": "member silent over 30 minutes, dispatch blocked"}
+        return False, {"agent": assignee, "last_seen": last,
+                       "silent_seconds": age}
+    return False, {"warning": f"no agent named {assignee}, liveness guard skipped"}
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
 OPENER = urllib.request.build_opener(
@@ -49,24 +93,34 @@ def mcp(name, args, timeout=30):
     return json.loads(d["result"]["content"][0]["text"])
 
 
-cmd = sys.argv[1]
-if cmd == "msg":
-    to, body = sys.argv[2], " ".join(sys.argv[3:])
-    print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
-                     ensure_ascii=False))
-elif cmd == "task":
-    args = sys.argv[2:]
-    force = False
-    if args and args[0] == "--force":
-        force = True
-        args = args[1:]
-    assignee, title, body = args[0], args[1], " ".join(args[2:])
-    blocked, info = usage_guard(assignee)
-    if blocked and not force:
-        print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
-        raise SystemExit(3)
-    print(json.dumps({"guard": info, "forced": force} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
-                                             "title": title, "body": body,
-                                             "assignee": assignee}), ensure_ascii=False))
-else:
-    raise SystemExit("usage: fleet_send.py msg|task [--force] ...")
+def main(argv):
+    cmd = argv[1]
+    if cmd == "msg":
+        to, body = argv[2], " ".join(argv[3:])
+        print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
+                         ensure_ascii=False))
+    elif cmd == "task":
+        args = argv[2:]
+        force = False
+        if args and args[0] == "--force":
+            force = True
+            args = args[1:]
+        assignee, title, body = args[0], args[1], " ".join(args[2:])
+        blocked, info = usage_guard(assignee)
+        if blocked and not force:
+            print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
+            raise SystemExit(3)
+        live_blocked, live_info = liveness_guard(assignee)
+        if live_blocked and not force:
+            print(json.dumps({"blocked": True, "usage_guard": info,
+                              "liveness_guard": live_info}, ensure_ascii=False))
+            raise SystemExit(4)
+        print(json.dumps({"guard": info, "liveness": live_info, "forced": force} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+                                                 "title": title, "body": body,
+                                                 "assignee": assignee}), ensure_ascii=False))
+    else:
+        raise SystemExit("usage: fleet_send.py msg|task [--force] ...")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -530,3 +530,14 @@
 - 控制台 v5 仍活：/ 200（25043 字节），/api/state seq 842 与中转一致；/api/alerts 1 条 critical 是 t6-stall-test 夹具（已知测试号，中转无注销工具，留在名单里），不是真成员故障；fleet-ws /list 200。
 - 用量无变化：worker-01 4%（asof 11:07）、worker-02 1%（asof 08:59），均远低于 80% 线。
 - 工作队列四项仍全部完成，验收 T1–T8 全部通过，本轮无新待办、无回退。按排期正文发最终汇总，并说明每 30 分钟的检查可以停了。
+
+## 建造（2026-12-01 00:12–00:47 JST，fleet-build-watch 轮）
+
+- 本轮推进项：迭代队列首项「告警直推通道」实现落地（未闭合，见下）；新功能「派发前在岗预检」提出并实现；测试套件 tests/ 起步。
+- 告警直推：alert_push.py（总管侧轮询控制台 /api/alerts，只推 critical，指纹 level:kind:agent[:task-id] 去重，告警清除后复发可再推，状态存 alert_push_state.json）。--check 实测待推 1 条：critical:member-silent:t6-stall-test。邮件已交 mail worker 发往 chovy@muse.ai（00:26）。但 00:45 核查邮箱仍未见到该邮件（最新仍是 11-29 旧邮件），mail worker 的结果也未回本轮；未做 --mark-sent，未划 PRODUCT.md 项。下轮复查邮箱：见到且仅一封才算验收通过；若一直未到，查 mail worker 是否在等用户批卡。
+- 派发前在岗预检：fleet_send.py 派任务前读中转 lastSeen，超 30 分钟没动静停派 exit 4，--force 可越过。实测：t6-stall-test（静默约 5.1 小时）拒绝 exit 4，未建任务；worker-01（静默 67 秒）放行，任务 #204 建出。30 分钟阈值依据：看门狗 20 分钟周期＋心跳约 4 分钟，10 分钟阈值本轮实测误拦在岗成员（worker-01 静默 12.7 分钟被拦后改成 30 分钟）。fleet_send.py 底部 CLI 已收进 main 守卫，方便测试 import。
+- 冒烟测试（真实系统，本轮）：任务 #204（worker-01，读 smoke-20261201.txt 算 sha256 回写）：00:30:16 派发、00:30:17 领取（约 1.8 秒）、00:36:41 完成；回写文件 GET 读回内容与本地 sha256 8771cb4b1b129ef6fbce35efcc5d06b4260594f949483eba5617cdc87c5e551a 逐字一致。控制台 /api/state seq 846 与中转最新事件 seq 846（#204 完成）一致，数据是活的。中转任务总数 204，open 0，done 188，cancelled 16。
+- 测试套件：tests/ 已建（tests/README.md 功能点清单与对应表；test_alert_push.py 5 项、test_liveness_gate.py 7 项），`python3 -m unittest discover -s tests` 12 项全过。单体覆盖仍不全（中转、守听、控制台等项单体缺），后续轮次逐项补。
+- A7A 三服务（ghostbus、fleet-ws、fleet-console）均为 active，端口 8377/8378/8380 监听中。两号心跳在走：worker-01 lastSeen 00:46:49 JST、worker-02 00:42:57 JST（online=false 只是 120 秒阈值所致）。
+- 用量无变化：worker-01 4%（asof 11-30 11:07）、worker-02 1%（asof 11-30 08:59），均远低于 80% 线。注意台账数据已超 12 小时未更新，成员用量自报滞后是已知局限（守门与告警都以它为准）。
+- 无需主人决定的事：告警邮件若卡在批卡上，等他白天处理即可，不阻塞本轮其他工作。
