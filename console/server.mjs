@@ -359,6 +359,34 @@ function taskTimeline(id) {
     comments: (t.comments || []).map((c) => ({ by: c.by ?? null, body: c.body ?? "", at: c.at ?? null })) };
 }
 
+// 任务搜索：GET /api/tasks?agent=&q=
+// agent 按 assignee 精确匹配；q 按标题与正文子串匹配，不区分大小写；
+// 两个参数都可选，都不给返回全部；空结果返回 []，不报错。
+function claimTimes(d) {
+  const claimAt = {};
+  for (const e of d.events || []) {
+    if (e.type === "task.claim" && typeof e.summary === "string") {
+      const m = e.summary.match(/^task #(\d+) claimed by (.+)$/);
+      if (m) claimAt[Number(m[1])] = e.at;
+    }
+  }
+  return claimAt;
+}
+function searchTasks(d, agent, q) {
+  const claimAt = claimTimes(d);
+  const needle = q ? String(q).toLowerCase() : "";
+  return (d.tasks || []).filter((t) => {
+    if (agent && t.assignee !== agent) return false;
+    if (needle) {
+      const hay = ((t.title || "") + "\n" + (t.body || "")).toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  }).map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, status: t.status,
+    createdAt: t.createdAt, claimedAt: claimAt[t.id] || null,
+    completedAt: t.status === "done" ? t.updatedAt : null }));
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -429,6 +457,12 @@ const server = http.createServer((req, res) => {
     if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(tl));
+  }
+  if (url.pathname === "/api/tasks") {
+    const d = readData();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(searchTasks(d,
+      url.searchParams.get("agent") || "", url.searchParams.get("q") || "")));
   }
   if (url.pathname === "/api/ws") {
     const items = wsList(url.searchParams.get("dir") || "");

@@ -147,7 +147,13 @@
   </div>
 
   <div class="pane" data-pane="board">
-    <section><h2>任务看板（点任务看轨迹）</h2><div class="board">
+    <section><h2>任务看板（点任务看轨迹）</h2>
+    <div class="toolbar">
+      <span class="muted">成员：</span><select id="board-agent"><option value="">全部</option><option value="worker-01">worker-01</option><option value="worker-02">worker-02</option></select>
+      <input type="search" id="board-q" placeholder="搜标题 / 正文">
+      <span class="muted" id="board-counts"></span>
+    </div>
+    <div class="board">
       <div class="col"><h3 id="h-q">排队</h3><div class="items" id="col-q">—</div></div>
       <div class="col"><h3 id="h-c">进行中</h3><div class="items" id="col-c">—</div></div>
       <div class="col"><h3 id="h-d">已完成（最近 20）</h3><div class="items" id="col-d">—</div></div>
@@ -295,16 +301,71 @@ function renderEvents(){
 function taskLine(t, meta, res){
   return `<div class="task" data-task="${t.id}" title="点开看轨迹"><div class="ttl">#${t.id} ${esc(t.title)}</div><div class="meta">${meta}</div>${res ? `<div class="res">${res}</div>` : ''}</div>`;
 }
+/* ---------- board search/filter ---------- */
+// 筛选状态只存在内存里：自动刷新只重绘三列内容，不碰下拉框与输入框，所以刷新不丢条件。
+// 筛选走服务端 GET /api/tasks?agent=&q=（与 #237 的服务端接口按约定并行开发）：
+// agent 按成员精确匹配，q 按标题与正文子串、不区分大小写；空结果返回 []。
+let boardFilter = { agent: '', q: '' };
+let boardResults = null; // null = 未筛选（按 /api/state 渲染）；数组 = /api/tasks 返回的筛选结果
+let boardReq = 0;
+function boardFiltered(){ return boardFilter.agent !== '' || boardFilter.q !== ''; }
+async function loadBoardSearch(){
+  const my = ++boardReq;
+  const p = new URLSearchParams();
+  if (boardFilter.agent) p.set('agent', boardFilter.agent);
+  if (boardFilter.q) p.set('q', boardFilter.q);
+  const r = await fetch('/api/tasks?' + p.toString());
+  if (!r.ok) throw new Error('搜索失败');
+  const list = await r.json();
+  if (my !== boardReq) return; // 已有更新的请求在跑，丢弃旧结果
+  boardResults = Array.isArray(list) ? list : [];
+  renderBoard();
+}
+function applyBoardFilter(){
+  if (boardFiltered()) loadBoardSearch().catch(() => { $('board-counts').textContent = '搜索失败'; });
+  else { boardResults = null; renderBoard(); }
+}
+async function refreshBoard(){
+  if (boardFiltered()) {
+    try { await loadBoardSearch(); } catch (e) { renderBoard(); } // 搜索失败时用上次结果重绘，不丢筛选
+  } else { boardResults = null; renderBoard(); }
+}
+function boardMeta(t){
+  if (t.status === 'queued') return `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`;
+  if (t.status === 'claimed') return `${esc(t.assignee)} · 领取 ${t.claimedAt ? jst(t.claimedAt) : '—'}`;
+  return `${esc(t.assignee)} · 完成 ${t.completedAt ? jst(t.completedAt) : '—'}`;
+}
 function renderBoard(){
-  $('h-q').textContent = `排队（${state.counts.queued}）`;
-  $('h-c').textContent = `进行中（${state.counts.claimed}）`;
-  $('h-d').textContent = `已完成（${state.counts.done}，最近 20）`;
-  $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`)).join('') : '<span class="muted">空</span>';
-  $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`)).join('') : '<span class="muted">空</span>';
-  $('col-d').innerHTML = state.done.length ? state.done.map(t => {
-    const pill = t.review === 'approved' ? '<span class="pill green">已过审</span>' : t.review === 'rejected' ? '<span class="pill red">已驳回</span>' : '<span class="pill amber">待审</span>';
-    return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} · 领取 ${secs(t.claimSecs)} · 执行 ${secs(t.workSecs)} ${pill}`, t.result ? '结果：' + esc(t.result) : '');
-  }).join('') : '<span class="muted">空</span>';
+  if (boardResults !== null) {
+    // 筛选模式：同一次 /api/tasks 结果按状态分三列，布局与未筛选时一致。
+    const q = boardResults.filter(t => t.status === 'queued');
+    const c = boardResults.filter(t => t.status === 'claimed');
+    const d = boardResults.filter(t => t.status === 'done');
+    $('h-q').textContent = `排队（${q.length}）`;
+    $('h-c').textContent = `进行中（${c.length}）`;
+    $('h-d').textContent = `已完成（${d.length}）`;
+    if (!boardResults.length) {
+      $('col-q').innerHTML = '<span class="muted">没有匹配的任务</span>';
+      $('col-c').innerHTML = '';
+      $('col-d').innerHTML = '';
+    } else {
+      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
+      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
+      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
+    }
+    $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
+  } else {
+    $('h-q').textContent = `排队（${state.counts.queued}）`;
+    $('h-c').textContent = `进行中（${state.counts.claimed}）`;
+    $('h-d').textContent = `已完成（${state.counts.done}，最近 20）`;
+    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`)).join('') : '<span class="muted">空</span>';
+    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`)).join('') : '<span class="muted">空</span>';
+    $('col-d').innerHTML = state.done.length ? state.done.map(t => {
+      const pill = t.review === 'approved' ? '<span class="pill green">已过审</span>' : t.review === 'rejected' ? '<span class="pill red">已驳回</span>' : '<span class="pill amber">待审</span>';
+      return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} · 领取 ${secs(t.claimSecs)} · 执行 ${secs(t.workSecs)} ${pill}`, t.result ? '结果：' + esc(t.result) : '');
+    }).join('') : '<span class="muted">空</span>';
+    $('board-counts').textContent = '';
+  }
   document.querySelectorAll('.task[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
 }
 async function showTask(id){
@@ -658,7 +719,7 @@ async function refresh(){
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
-    renderKpis(); renderAgents(); renderBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox();
+    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox();
     if (!state.wsCurrent) loadWs(); else renderWs();
     loadAlerts(); loadReview(false);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
@@ -672,6 +733,13 @@ $('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRea
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false);
+/* ---------- board filter ---------- */
+$('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
+let boardQTimer = null;
+$('board-q').addEventListener('input', e => {
+  clearTimeout(boardQTimer);
+  boardQTimer = setTimeout(() => { boardFilter.q = e.target.value.trim(); applyBoardFilter(); }, 300);
+});
 $('proj-sel').onchange = e => loadProject(e.target.value);
 document.querySelectorAll('#out-filters .fbtn').forEach(b => b.onclick = () => {
   document.querySelectorAll('#out-filters .fbtn').forEach(x => x.classList.remove('on'));

@@ -626,3 +626,15 @@
 - 用量：worker-01 自报（任务 236）本周已用 10%（11-30 11:07 时为 4%，约 19 小时涨了 6 个百分点，达 5 个百分点回报线），额外池 0% 已用剩 1B，重置 2026-12-06 23:09 JST；已记进 usage.json（本地与 A7A md5 一致）与 usage-ledger.md，历史曲线第 4 个点已种。worker-02 仍为 12%（asof 12-01 04:56）。两号均远低于 80% 线；usage_freshness.py 实测两成员均不 stale（worker-01 18.68 小时、worker-02 0.87 小时）。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - alert_push --check：pending 0，已发 0 清除 0——t6 critical 已随归档清除且发过邮件，不重发。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
+
+## 建造（2026-12-01 06:12–06:35 JST，fleet-build-watch 轮）
+
+- 本轮新功能：队列首项「控制台任务搜索与筛选」实现、部署并现网验证通过（PRODUCT.md 已划）；新提一项写进队列：控制台任务模板与快捷派发（常用任务标题+正文存模板，一点即派）。
+- 派活与验收（分工规矩）：#237（worker-01，服务端 /api/tasks + 单体测试 10 项）06:16 派发、约 4 分钟完成；#238（worker-02，看板搜索界面）与 #239（worker-02，冒烟）同批派发、约 9 分钟完成。全部按实际产出核对（取回文件 sha256 与回报逐字一致、单体测试独立复跑全过、diff 只动搜索相关处），非只看回报文字。
+- 任务搜索与筛选闭合：#237 交付 server-search.mjs（解码 25801 字节，sha256 c3c6da76…）与 test_console_task_search.mjs（解码 5685 字节，sha256 15810278…），node --check 通过，diff 只加 searchTasks/claimTimes 与 /api/tasks 路由，测试独立复跑 10/10 通过。#238 交付 console-search.html（解码 48046 字节，sha256 dbd51294…），diff 只动看板四处（筛选栏、renderBoard 分流、刷新接线、300ms 防抖监听），内联 JS 抽出后 node --check 通过，本地桩测试 8 项全过。部署：A7A 上两文件先备份（.bak-search），scp 推上后 md5 与本地一致（server 7ce5bcb1…、console 0071271e…），fleet-console 用 sudo -n 重启后 active（直接 systemctl restart 报交互认证失败，须走 sudo -n）。现网验收：首页 200（48046 字节）、/api/state seq 1078 与中转一致；/api/tasks 无参数 239 条、agent=worker-02 106 条全是它、agent=worker-01 131 条、q=冒烟 9 条、q=SMOKE 同 9 条、组合筛 3 条、不存在的词与非法 agent 均返回 []（200）。注：#238 回报指出基线自动刷新实际是 10 秒（不是任务正文写的 5 秒），按“保留原有”未改；PRODUCT.md 里“5 秒自动刷新”的旧说法未改，下轮顺手订正。
+- 冒烟测试（真实系统，本轮）：#239（worker-02）：smoke-20261201i.txt（33 字节）读算 sha256 回写，中转共享区结果文件读回与本地值 5496480e…逐字一致。控制台 /api/state seq 1078 与中转一致，数据是活的；/api/alerts 0 告警；alert_push --check pending 0。
+- 测试套件：Python 全套 104 项全过（0.346 秒）；node 层 verify/ 内复跑全过：test_archive.mjs 16 项、test_console_archive.mjs 5 项、test_console_review_writeback.mjs 11 项、test_console_task_search.mjs 10 项（本轮新增，交付版 server-search.mjs 已进 verify/ 与测试同目录）。tests/README.md 对应表已更新。注：node 测试须在 verify/ 里跑（按相对路径找同目录源码），在仓库根目录跑会报找不到模块——是用法问题，不是测试坏了。
+- 待审队列：本轮经控制台过审 #237/#238/#239（写回路径），中转三任务记录里均有 console 号留言「评审：过审／总管／时间」，pending 0，已过审 220。任务总数 239，open 0，done 223，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 在本轮 exec 服务重启时又被清空两次，tunnel.py/askpass.sh 均已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复；另注：本轮初误把本地文件当 .b64 文本又放了一次，中转共享区多了 server.mjs.b64.b64 与 console.html.b64.b64 两个无用文件，内容与正牌 .b64 相同，不影响使用。
+- 用量：worker-01 10%（asof 12-01 05:52）、worker-02 12%（asof 12-01 04:56），均远低于 80% 线；usage_freshness.py 实测两成员均不 stale（worker-01 0.35 小时、worker-02 1.28 小时），不触发催报。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
