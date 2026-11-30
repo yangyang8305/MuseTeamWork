@@ -6,6 +6,7 @@
 
 ### 1. 中转模块（GhostBus，跑在用户的 A7A 上）
 - 任务（创建、领取、完成、取消、评论）、消息、共享文件区、心跳、领取租约（已改源代码为 2 小时）。
+- 成员归档（2026-12-01 上线）：成员记录 archived/archivedAt，bus_archive_agent 仅总管可调用；归档后 bus_agents 默认不再列出（includeArchived=true 可见），任务与消息历史保留可查；控制台成员墙与 member-silent 告警同步跳过已归档成员。
 - 只经 Tailscale 组网访问，带工作区密钥和成员 token。
 
 ### 2. 守听模块（成员本地，watch2.py）

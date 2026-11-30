@@ -600,3 +600,16 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 uptime 约 26 分钟（约 04:19 JST 重启过），/tmp 的 tunnel.py/askpass.sh 未丢，SSH 正常。
 - 用量：worker-02 自报（任务 229）本周已用 12%（11-30 08:59 时为 1%，约 20 小时涨了 11 个百分点），额外池 0% 已用剩 1B，重置 2026-12-07 00:45 JST；已记进 usage.json 与 usage-ledger.md，历史曲线第 3 个点已种。worker-01 仍为 4%（asof 11-30 11:07，约 18 小时），未超 24 小时，不触发催报；总管自己那行 asof 11-29 23:36 已超 29 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。两号均远低于 80% 线。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
+
+## 建造（2026-12-01 05:20–05:45 JST，fleet-build-watch 轮）
+
+- 本轮新功能：队列首项「中转成员归档」实现、部署并现网验证通过（PRODUCT.md 已划）；新提一项写进队列：评审记录写回中转（控制台评审只记在自己的 reviews.json 里，中转任务状态仍为 done，评审与任务历史分在两处）。
+- 派活与验收（分工规矩）：#231（worker-01，中转侧）05:26 派发、05:29 完成；#232（worker-02，控制台侧）05:26 派发、05:34 完成；#233（worker-02，冒烟）05:26 派发、05:29 完成。全部按实际产出核对，非只看回报文字。
+- 中转成员归档闭合：#231 交付 core-archive.mjs（69805 字节，sha256 41957c6c…）+ tools-archive.mjs（28802 字节，sha256 bc23f6a8…）+ test_archive.mjs（5642 字节，sha256 d5f3d7e8…，注：成员以明文而非 .b64 存回共享区，总管按明文取回核对才对上）；总管取回核对 sha256、node --check 通过、diff 聚焦（归档字段、bus_archive_agent 仅总管可调、bus_agents 默认隐藏 + includeArchived、旧记录归一化），test_archive.mjs 独立复跑 16/16 通过。#232 交付 server-archive.mjs（21391 字节，sha256 2445abad…）+ test_console_archive.mjs（4308 字节，sha256 dc449d5b…）；取回核对、node --check 通过、diff 仅三处（isArchived、成员墙 filter、member-silent 跳过），test_console_archive.mjs 独立复跑 5/5 通过。两测试脚本与三份归档版源码已进仓库 verify/。
+- 部署（总管侧）：A7A 上三文件先备份（.bak-archive），新文件推上后 md5 与本地一致、node --check 通过，ghostbus 与 fleet-console 重启后 active。现网归档 t6-stall-test（bus_archive_agent，05:38:10 JST）：bus_agents 默认名单只剩 chovy/worker-01/worker-02，includeArchived=true 可见 archived=true；控制台 /api/state seq 1032、成员墙排除它，/api/alerts 归零（该 critical 进 alert_push 的 cleared，已发过邮件不重发）；/api/task?id=202（cancelled，指派 t6-stall-test）与 #203（done，result 42）历史可查。DESIGN.md §1 已补归档说明。
+- 冒烟测试（真实系统，本轮）：#233（worker-02）：总管 PUT smoke-20261201g.txt（94 字节）进 fleet-ws，成员读算 sha256 回写中转共享区 smoke-20261201g-result.txt，总管读回与本地值 b7c2d5c4…逐字一致。控制台 /api/state seq 1032 与中转一致（alert_push console_seq_ok true），数据是活的。另注：本轮初 curl 走 127.0.0.1:3130 代理连不上（407/000），纠正为环境默认的 hatch-egress-proxy:3130 后通；fleet_state.py 等脚本一直走的同一路。
+- 测试套件：Python 全套 92 项全过（0.346 秒）；node 层新增 verify/test_archive.mjs 16 项与 verify/test_console_archive.mjs 5 项，仓库内复跑全过。tests/README.md 对应表已更新。
+- 待审队列：本轮过审 #231/#232/#233，pending 0，已过审 214。任务总数 233，open 0，done 217，cancelled 16。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常。
+- 用量：worker-01 4%（asof 11-30 11:07，约 18.6 小时）、worker-02 12%（asof 12-01 04:56，约 0.8 小时），均未超 24 小时，不触发催报；usage_freshness.py 实测两成员均不 stale。总管自己那行 asof 11-29 23:36 已超 30 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。两号均远低于 80% 线。
+- 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作。
