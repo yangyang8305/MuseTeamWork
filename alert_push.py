@@ -21,7 +21,9 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "alert_push_state.json")
-CONSOLE = "http://100.126.115.63:8380"
+# 控制台地址：默认现网 A7A 端口 8380；测试时可用 FLEET_CONSOLE_URL 指向
+# 临时起的控制台（任务 #245）。
+CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
 
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
@@ -57,6 +59,40 @@ def fetch_alerts():
         return json.loads(r.read().decode())
 
 
+def fetch_silences():
+    """取控制台未过期的静默（任务 #245）。取不到按无静默处理，
+    不让静默接口故障挡住告警推送。"""
+    try:
+        with OPENER.open(CONSOLE + "/api/alerts/silence", timeout=30) as r:
+            data = json.loads(r.read().decode())
+    except Exception:
+        return []
+    out = []
+    for s in data.get("silences", []) or []:
+        if not s.get("kind"):
+            continue
+        until = s.get("until") or ""
+        try:
+            until_dt = datetime.fromisoformat(until.replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if until_dt <= datetime.now(timezone.utc):
+            continue
+        out.append({"kind": s["kind"], "agent": s.get("agent"),
+                    "until": until})
+    return out
+
+
+def is_silenced(a, silences):
+    # 静默按 kind 匹配；agent 为空表示对该 kind 全员静默，
+    # 否则只静默指定成员（任务 #245）。
+    for s in silences:
+        if s["kind"] == a.get("kind") and (s.get("agent") is None
+                                          or s.get("agent") == a.get("agent")):
+            return True
+    return False
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -67,6 +103,10 @@ def check():
     for a in alerts:
         a["fingerprint"] = fingerprint(a)
     critical = [a for a in alerts if a.get("level") == "critical"]
+    # 任务 #245：算 pending 前先取静默，静默期内的 critical 不进 pending。
+    silences = fetch_silences()
+    silenced = [a for a in critical if is_silenced(a, silences)]
+    critical = [a for a in critical if not is_silenced(a, silences)]
     current = {a["fingerprint"] for a in critical}
     st = load_state()
     sent = st.setdefault("sent", {})
@@ -82,6 +122,7 @@ def check():
         "alerts_total": data.get("count"), "critical": len(critical),
         "warning": data.get("warning"),
         "pending": pending,
+        "silenced": silenced,
         "already_sent": [sent[fp] for fp in current if fp in sent],
         "cleared": cleared,
     }, ensure_ascii=False, indent=1))

@@ -101,6 +101,13 @@
   .tpl .tpl-title { font-weight:600; margin-top:2px; }
   .tpl .tpl-body { margin-top:2px; white-space:pre-wrap; word-break:break-all; }
   .tpl .tpl-row { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  .hist { padding:8px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .hist:last-child { border-bottom:none; }
+  .hist .row { display:flex; gap:12px; flex-wrap:wrap; align-items:baseline; }
+  .sil-form { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+  .sil-form select, .sil-form input[type="text"] { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; }
+  .sil { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .sil:last-child { border-bottom:none; }
   details.decided summary { cursor:pointer; color:var(--muted); font-size:13px; padding:4px 0; }
 
   .crumb { font-size:14px; margin-bottom:8px; } .crumb a { color:var(--accent); cursor:pointer; text-decoration:none; margin-right:4px; }
@@ -151,6 +158,18 @@
 <main>
   <div class="pane on" data-pane="overview">
     <div class="kpis" id="kpis"></div>
+    <section><h2>告警历史</h2>
+      <div id="alert-history-list">—</div>
+      <div class="sil-form">
+        <span class="muted">静默：</span>
+        <select id="sil-kind"></select>
+        <input type="text" id="sil-agent" placeholder="成员（可空，空为全部）" maxlength="100">
+        <select id="sil-hours"><option value="1">1 小时</option><option value="4" selected>4 小时</option><option value="24">24 小时</option></select>
+        <button class="pbtn" id="sil-create">静默</button>
+        <span class="muted" id="sil-msg"></span>
+      </div>
+      <div id="sil-list">—</div>
+    </section>
     <section><h2>成员状态</h2><div class="agents" id="agents">—</div></section>
     <section><h2>最近动态</h2><div id="ov-events">—</div></section>
     <section><h2>任务模板</h2>
@@ -727,6 +746,111 @@ async function loadAlerts(){
   } catch (e) { $('alertbar').style.display = 'none'; }
 }
 
+/* ---------- alert history & silence ---------- */
+// 接口约定（与 #245 服务端同一套）：GET /api/alerts/history 返回
+// {history:[{fingerprint, level, kind, agent, taskId, firstSeen, lastSeen, clearedAt, count}]}，最新在前；
+// POST /api/alerts/silence {kind, agent, hours}；GET /api/alerts/silence 返回
+// {silences:[{kind, agent, until}]}；DELETE /api/alerts/silence?kind=X&agent=Y。
+// 静默表单是静态 DOM，自动刷新只重绘历史与静默两个列表，不碰表单输入；kind 下拉选项随历史重建，
+// 但已选 kind 记在内存里（silKind），重建时照原样恢复，所以刷新不丢筛选与输入。
+let alertHistory = null; // null = 未加载；数组 = GET /api/alerts/history 的 history
+let silences = null;     // null = 未加载；数组 = GET /api/alerts/silence 的 silences
+let silKind = '';        // 静默表单当前选中的 kind
+let histReq = 0, silReq = 0;
+function fmtTs(t){
+  if (!t) return '';
+  try { return new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); }
+  catch (e) { return String(t); }
+}
+function renderAlertHistory(){
+  const box = $('alert-history-list');
+  if (!box) return;
+  if (alertHistory === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
+  renderSilKindOptions();
+  if (!alertHistory.length) { box.innerHTML = '<span class="muted">暂无告警历史</span>'; return; }
+  box.innerHTML = alertHistory.map(h => `<div class="hist">
+    <div class="row"><strong>${esc(h.kind || '')}</strong><span class="muted">${esc(h.agent || '')}</span><span>${h.level === 'critical' ? '严重' : '注意'}</span>${h.taskId != null ? `<span class="muted">任务 #${esc(String(h.taskId))}</span>` : ''}<span>出现 ${h.count || 1} 次</span></div>
+    <div class="row muted"><span>首次 ${esc(fmtTs(h.firstSeen))}</span><span>最后 ${esc(fmtTs(h.lastSeen))}</span><span>清除：${h.clearedAt ? esc(fmtTs(h.clearedAt)) : '进行中'}</span></div>
+  </div>`).join('');
+}
+function renderSilKindOptions(){
+  const sel = $('sil-kind');
+  if (!sel) return;
+  const kinds = [...new Set((alertHistory || []).map(h => h.kind).filter(Boolean))];
+  const prev = silKind || sel.value;
+  if (!kinds.length) { sel.innerHTML = '<option value="">（暂无历史 kind）</option>'; silKind = ''; return; }
+  const cur = kinds.includes(prev) ? prev : kinds[0];
+  silKind = cur;
+  sel.innerHTML = kinds.map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
+  sel.value = cur;
+}
+async function loadAlertHistory(){
+  const my = ++histReq;
+  try {
+    const r = await fetch('/api/alerts/history');
+    if (!r.ok) throw new Error('告警历史读取失败（' + r.status + '）');
+    const d = await r.json();
+    if (my !== histReq) return;
+    alertHistory = Array.isArray(d.history) ? d.history : [];
+    renderAlertHistory();
+  } catch (e) {
+    if (my !== histReq) return;
+    if (alertHistory === null) $('alert-history-list').innerHTML = '<span class="muted">告警历史读取失败：' + esc(e.message) + '</span>';
+  }
+}
+function renderSilences(){
+  const box = $('sil-list');
+  if (!box) return;
+  if (silences === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
+  if (!silences.length) { box.innerHTML = '<span class="muted">暂无静默</span>'; return; }
+  box.innerHTML = silences.map((s, i) => `<div class="sil"><span><strong>${esc(s.kind || '')}</strong></span><span class="muted">${esc(s.agent || '全部成员')}</span><span class="muted">至 ${esc(fmtTs(s.until))}</span><button class="pbtn" data-sil-cancel="${i}">取消</button></div>`).join('');
+  box.querySelectorAll('[data-sil-cancel]').forEach(el => el.onclick = () => cancelSilence(Number(el.dataset.silCancel)));
+}
+async function loadSilences(){
+  const my = ++silReq;
+  try {
+    const r = await fetch('/api/alerts/silence');
+    if (!r.ok) throw new Error('静默列表读取失败（' + r.status + '）');
+    const d = await r.json();
+    if (my !== silReq) return;
+    silences = Array.isArray(d.silences) ? d.silences : [];
+    renderSilences();
+  } catch (e) {
+    if (my !== silReq) return;
+    if (silences === null) $('sil-list').innerHTML = '<span class="muted">静默列表读取失败：' + esc(e.message) + '</span>';
+  }
+}
+async function createSilence(){
+  const kind = silKind || $('sil-kind').value;
+  const agent = $('sil-agent').value.trim();
+  const hours = Number($('sil-hours').value);
+  const msg = $('sil-msg');
+  if (!kind) { msg.textContent = '请先选 kind（需有告警历史）'; return; }
+  const body = { kind, hours };
+  if (agent) body.agent = agent;
+  msg.textContent = '提交中…';
+  try {
+    const r = await fetch('/api/alerts/silence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('静默失败（' + r.status + '）')); }
+    msg.textContent = '已静默 ' + kind + (agent ? '（' + agent + '）' : '（全部成员）') + ' ' + hours + ' 小时';
+    await loadSilences();
+  } catch (e) { msg.textContent = '静默失败：' + e.message; }
+}
+async function cancelSilence(i){
+  const s = (silences || [])[i];
+  if (!s) return;
+  const p = new URLSearchParams({ kind: s.kind || '' });
+  if (s.agent) p.set('agent', s.agent);
+  try {
+    const r = await fetch('/api/alerts/silence?' + p.toString(), { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('取消失败（' + r.status + '）')); }
+    $('sil-msg').textContent = '已取消静默 ' + (s.kind || '');
+    await loadSilences();
+  } catch (e) { $('sil-msg').textContent = '取消失败：' + e.message; }
+}
+$('sil-kind').onchange = e => { silKind = e.target.value; };
+$('sil-create').onclick = () => createSilence();
+
 /* ---------- templates ---------- */
 // 模板区状态只存在内存里：自动刷新只重取列表并重绘 #tpl-list，不碰新建表单的三个输入框；
 // 每条模板选中的派发成员（tplMember）与最近一次派发结果（tplMsg）也记在内存里，重绘时照原样恢复，
@@ -835,7 +959,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox(); loadTemplates();
     if (!state.wsCurrent) loadWs(); else renderWs();
-    loadAlerts(); loadReview(false);
+    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences();
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
 }
 /* ---------- inbox filter ---------- */
@@ -846,7 +970,7 @@ document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
 $('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRead(m.id)); renderInbox(); };
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false); loadTemplates();
+loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadAlertHistory(); loadSilences();
 /* ---------- board filter ---------- */
 $('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
 let boardQTimer = null;

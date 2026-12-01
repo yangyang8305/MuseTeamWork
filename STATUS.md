@@ -674,3 +674,21 @@
 - #245（worker-01，告警历史与静默：服务端）、#246（worker-02，同名界面）、#247（worker-01，冒烟）均为 09:14–09:15 JST 新派，刚领取，进行中。
 - 三号均在 40 分钟内有动静：worker-01 lastSeen 09:16:34、worker-02 09:15:39、console 09:14:27 JST；无任务压在没动静的成员身上。
 - 无新用量变化，无需主人决定的事项。
+
+## 建造（2026-12-01 09:27–09:50 JST，fleet-build-watch 轮）
+
+- 轮次开头验收（上一轮 09:02 派出的四件全部核对实际产出）：
+  - #244（worker-02，模板验收重派 17+25）：09:20:27 JST 完成，答案 42，消息 #271 与任务 result 一致；模板派发口本身（#243 由 console 号建出、正文与模板逐字一致、约 2 秒领取）已验证。#270 长期规矩已立，下次模板派发时核对是否仍拦截。PRODUCT.md 模板项闭合，待审 #244 已过审（写回路径）。
+  - #245（worker-01，告警历史与静默：服务端）：三文件取回核对——.b64 文本 sha256 与回报逐字一致（server-alert-history 47344 字节 a71c88a8…、test 13348 字节 929f3f55…、alert_push-silence 7240 字节 534a3bdd…）、解码字节一致（35508/10010/5429）、node --check 通过、测试独立复跑 9/9；diff 只加历史与静默相关处（server 120 行纯新增）。待审已过审。
+  - #246（worker-02，同名界面）：本轮内完成。取回核对——.b64 sha256 e7c336e9…一致、解码 61732 字节、diff 128 行只加历史与静默相关处、内联 JS node --check 通过、本地桩测试 9 项。待审已过审。
+  - #247（worker-01，冒烟 k）：fleet-ws 读回 smoke-20261201k-result.txt，内容与源文件 sha256 96afc3cd…逐字一致。待审已过审。
+- 控制台 v6 部署上线（告警历史与静默，A7A 8380）：server.mjs 与 console.html 先备份（.bak-alert-history），md5 与本地一致（server c52c8205…、console 6ff4eacf…），node --check 通过，fleet-console 经 sudo -n 重启后 active。首页 200（61732 字节，含“告警历史”区）、/api/alerts/history 与 /api/alerts/silence 均 200；现网静默建/列/删往返实测通过（POST test-kind 1 小时 → GET 列出 → DELETE → GET 为空）；历史当前为空（0 告警，无可记项；记录逻辑已由测试假中转验证）。alert_push.py 已换静默版（本地 + verify/），--check pending 0、silenced 0。PRODUCT.md 该项闭合。
+- 本轮新功能推进：队列首项「成员详情页」拆成两件派发：#248（worker-01，服务端：GET /api/member，测试 ≥8 项）与 #249（worker-02，界面：成员名可点、详情页四块、返回按钮，本地桩测试 ≥6 项）；基线 server.mjs（35508 字节，sha256 2d370df7…）与 console.html（54476 字节，96a644ad…）已放中转共享区。两任务均已被脚本领取（#248 约 2 秒、#249 约 2 秒），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：控制台操作审计日志（/api/audit，模板派发、评审、静默三类操作记日志，页面可查）。
+- 冒烟测试（真实系统，本轮）：#250（worker-01）已派发，读 fleet-ws smoke-20261201l.txt（35 字节，总管 PUT 后 sha256 3af1b54a…）算 sha256 回写；回写核对交下一轮开头。控制台 /api/state seq 1144 与中转 headSeq 1144 一致，数据是活的；/api/alerts 0 告警。
+- 测试套件：Python 全套 104 项全过（0.371 秒）；node 层 verify/ 内复跑全过：test_archive.mjs 16 项、test_console_archive.mjs 5 项、test_console_review_writeback.mjs 11 项、test_console_task_search.mjs 10 项、test_console_task_templates.mjs 11 项、test_console_alert_history.mjs 9 项（本轮新增），合计 62 项。tests/README.md 对应表与计数已更新。交付版 server-alert-history.mjs、alert_push-silence.py、test_console_alert_history.mjs 已进 verify/。
+- 待审队列：本轮经控制台过审 #244/#245/#246/#247（写回路径，中转任务记录里均有 console 号留言），pending 0。任务总数 250，open 3（#248/#249 claimed，#250 queued），done 230，cancelled 17。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本地 console/server.mjs 与 A7A 现网 md5 一致（c52c8205…/6ff4eacf…）。
+- 用量：worker-01 10%（asof 12-01 05:52，3.84 小时）、worker-02 12%（asof 12-01 04:56，4.77 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。总管自己那行 asof 11-29 23:36 已超 34 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 主人决定（2026-12-01 09:43，并行轮次已记进 PRODUCT.md 与 MEMORY.md）：建造轮次由每 30 分钟改为每小时一轮（30 分钟太紧）；告警直推仍在建造轮次里跑 alert_push.py，critical 最长延迟随之变为 1 小时。本轮 STATUS.md 补记。
+- 无需主人决定的事：#246 完成时 worker-02 又发了一条消息 #275（重复 #244 答案 42），是重复回报，无新信息；无账号需要他点设置或确认。

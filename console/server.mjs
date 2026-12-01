@@ -1,5 +1,7 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
 // 任务 #240：新增任务模板接口（见 /api/templates，模板存 templates.json）。
+// 任务 #245：告警历史与静默（见 /api/alerts/history 与 /api/alerts/silence，
+//   历史存 alerts-history.json，静默存 alerts-silence.json）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -17,6 +19,8 @@ const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
 const REVIEWS_FILE = path.join(DIR, "reviews.json");
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
+const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
+const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
@@ -78,6 +82,73 @@ function writeTemplates(list) {
 }
 function templateById(list, id) {
   return list.find((t) => t.id === id) || null;
+}
+// 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
+// 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
+// taskId 从标题里的 #数字取。
+function alertTaskId(a) {
+  const m = String(a.title || "").match(/#(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+function alertFingerprint(a) {
+  const taskId = alertTaskId(a);
+  return `${a.level}:${a.kind}:${a.agent ?? ""}${taskId !== null ? ":" + taskId : ""}`;
+}
+function readAlertsHistory() {
+  try {
+    const v = JSON.parse(fs.readFileSync(ALERTS_HISTORY_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeAlertsHistory(list) {
+  fs.writeFileSync(ALERTS_HISTORY_FILE, JSON.stringify(list, null, 2));
+}
+function readSilences() {
+  try {
+    const v = JSON.parse(fs.readFileSync(ALERTS_SILENCE_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeSilences(list) {
+  fs.writeFileSync(ALERTS_SILENCE_FILE, JSON.stringify(list, null, 2));
+}
+// 每次算 /api/alerts 时更新历史：仍在报的只更新 lastSeen/count（clearedAt
+// 清回 null，复发也按此处理）；本轮已消失的写 clearedAt 并保留记录。
+function updateAlertsHistory(alerts, now) {
+  const history = readAlertsHistory();
+  const byFp = new Map(history.map((h) => [h.fingerprint, h]));
+  const current = new Set();
+  for (const a of alerts) {
+    const fp = alertFingerprint(a);
+    current.add(fp);
+    const taskId = alertTaskId(a);
+    const prev = byFp.get(fp);
+    if (prev) {
+      prev.lastSeen = now;
+      prev.count = (prev.count || 0) + 1;
+      prev.clearedAt = null;
+    } else {
+      const rec = { fingerprint: fp, level: a.level, kind: a.kind,
+        agent: a.agent ?? null, taskId, firstSeen: now, lastSeen: now,
+        clearedAt: null, count: 1 };
+      history.push(rec);
+      byFp.set(fp, rec);
+    }
+  }
+  for (const h of history) {
+    if (!current.has(h.fingerprint) && !h.clearedAt) h.clearedAt = now;
+  }
+  writeAlertsHistory(history);
+  return history;
+}
+function listAlertsHistory() {
+  return readAlertsHistory().slice()
+    .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))
+      || String(b.firstSeen).localeCompare(String(a.firstSeen)));
+}
+function listSilences(nowMs) {
+  const live = readSilences().filter((s) => Date.parse(s.until) > nowMs);
+  return live;
 }
 function nonEmptyString(v) {
   return typeof v === "string" && v.trim().length > 0;
@@ -359,6 +430,8 @@ function buildAlerts() {
   }
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
+  // 任务 #245：每次算告警都记历史（仍在报的更新、消失的写 clearedAt）。
+  updateAlertsHistory(alerts, new Date(now).toISOString());
   return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: alerts.length,
     critical: alerts.filter((a) => a.level === "critical").length,
     warning: alerts.filter((a) => a.level === "warning").length, alerts };
@@ -482,6 +555,53 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/alerts") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(buildAlerts()));
+  }
+  // 告警历史与静默（任务 #245）。
+  if (url.pathname === "/api/alerts/history" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ history: listAlertsHistory() }));
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "GET") {
+    const live = listSilences(Date.now());
+    writeSilences(live); // 顺手清掉已过期的静默
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ silences: live }));
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      if (!nonEmptyString(input.kind)) {
+        res.writeHead(400); return res.end('{"error":"need non-empty kind"}');
+      }
+      const hours = Number(input.hours);
+      if (!Number.isFinite(hours) || hours <= 0) {
+        res.writeHead(400); return res.end('{"error":"need hours > 0"}');
+      }
+      const agent = typeof input.agent === "string" && input.agent.trim()
+        ? input.agent.trim() : null;
+      const silence = { kind: input.kind.trim(), agent,
+        until: new Date(Date.now() + hours * 3600 * 1000).toISOString() };
+      const list = listSilences(Date.now())
+        .filter((s) => !(s.kind === silence.kind && (s.agent ?? null) === agent));
+      list.push(silence);
+      writeSilences(list);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, silence }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "DELETE") {
+    const kind = url.searchParams.get("kind") || "";
+    if (!kind.trim()) { res.writeHead(400); return res.end('{"error":"need kind"}'); }
+    const agentParam = url.searchParams.get("agent");
+    const agent = agentParam === null ? null : agentParam;
+    const list = readSilences();
+    const idx = list.findIndex((s) => s.kind === kind
+      && (s.agent ?? null) === agent && Date.parse(s.until) > Date.now());
+    if (idx < 0) { res.writeHead(404); return res.end('{"error":"no silence"}'); }
+    const [deleted] = list.splice(idx, 1);
+    writeSilences(list);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, deleted }));
   }
   if (url.pathname === "/api/task") {
     const tl = taskTimeline(Number(url.searchParams.get("id")));
