@@ -104,6 +104,10 @@
   .tpl .tpl-title { font-weight:600; margin-top:2px; }
   .tpl .tpl-body { margin-top:2px; white-space:pre-wrap; word-break:break-all; }
   .tpl .tpl-row { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  .tpl .tpl-vars { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  .tpl .tpl-var { display:flex; gap:4px; align-items:center; font-size:13px; }
+  .tpl .tpl-var input[type="text"] { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; width:110px; }
+  .tpl .tpl-var input[type="text"].missing { outline:2px solid #e05252; }
   .hist { padding:8px 0; border-bottom:1px solid var(--line); font-size:13px; }
   .hist:last-child { border-bottom:none; }
   .hist .row { display:flex; gap:12px; flex-wrap:wrap; align-items:baseline; }
@@ -243,6 +247,8 @@
     <section><h2>收件箱（紧急在前，同组按时间倒序）</h2>
       <div class="toolbar"><span id="inbox-counts" class="muted">—</span>
         <span class="pager"><button class="fbtn on" data-inbfilter="">全部</button><button class="fbtn" data-inbfilter="urgent">仅紧急</button><button class="pbtn" id="inbox-readall">全部标为已读</button></span>
+        <span class="pager"><button class="pbtn" id="inbox-prev">上一页</button><span class="muted" id="inbox-page"></span><button class="pbtn" id="inbox-next">下一页</button></span>
+        <span class="pager"><input id="inbox-jump-id" type="text" inputmode="numeric" placeholder="消息号 #" style="width:90px"><button class="pbtn" id="inbox-jump">定位</button><span class="muted" id="inbox-page-msg"></span></span>
       </div>
       <div class="scrollbox" id="inbox" style="max-height:calc(100vh - 360px)">—</div>
     </section>
@@ -761,31 +767,162 @@ $('ar-toggle').onclick = () => toggleAutoReassign();
 /* ---------- end auto reassign ---------- */
 
 /* ---------- inbox ---------- */
-// 服务端已按“紧急在前、同组时间倒序”排好，前端不再二次排序（设计稿第 4 节第 1 条）。
+// 收件箱分页：控制台侧（任务 #303）：收件箱改走服务端新接口
+// GET /api/inbox?since=&limit=（透传中转 bus_inbox），不再用 /api/state 的
+// 全量 state.messages；默认显示仍是最新在前（紧急在前，同组时间倒序）。
+// 中转 since 语义（#299）：只返回 id 大于 since 的消息，limit 从最新端
+// 截取；因此单次 limit=50 翻不到旧页。界面按 50 条一页、窗口上限 500 条
+// （中转 limit 上限）取数：首屏取最新 50 条；向旧翻页时把 since 下移
+// （窗口内最小 id − 1 − 500）再取 500 条窗口，合并后本地切片；
+// since < 1 时按缺省取（最新 500 条），此时窗口已达中转可达上限，
+// 再旧的消息翻不到（下一页禁用并提示）。定位输入 id 后，先在窗口内找，
+// 找不到就用 since=id-1 取一次：id 在最近 500 条可见消息内才能定位到。
+const INBOX_PAGE_SIZE = 50;
+const INBOX_WINDOW_LIMIT = 500; // 中转 bus_inbox 的 limit 上限（#299）
+const INBOX_SINCE_STEP = 501;   // 向旧扩展窗口时 since 在 id 空间里的下移步长
+const INBOX_MAX_EXTENDS = 10;   // 单次翻页最多补取次数，防稀疏 id 空间里空转
+let inboxWindow = []; // 已取到的消息，紧急在前、同组时间倒序
+let inboxPage = 0;    // 当前页（0 = 最新一页）
+let inboxEnd = false; // true = 窗口已是中转可达的最新 500 条，再旧翻不到
+let inboxLoading = false;
+function inboxOrder(a, b){
+  const ua = urgencyOf(a), ub = urgencyOf(b);
+  if (ua !== ub) return ua === 'urgent' ? -1 : 1;
+  const ca = a.createdAt || a.at || '', cb = b.createdAt || b.at || '';
+  if (ca !== cb) return ca < cb ? 1 : -1;
+  return (b.id || 0) - (a.id || 0);
+}
+function inboxView(){
+  return inboxWindow.filter(m => !inboxFilter || urgencyOf(m) === 'urgent');
+}
+function mergeInbox(msgs){
+  const known = new Set(inboxWindow.map(m => Number(m.id)));
+  let added = 0;
+  for (const m of msgs || []) {
+    if (m && m.id != null && !known.has(Number(m.id))) { inboxWindow.push(m); known.add(Number(m.id)); added++; }
+  }
+  inboxWindow.sort(inboxOrder);
+  return added;
+}
+async function fetchInboxFirst(){
+  const r = await fetch('/api/inbox'); // 不带 limit：服务端缺省 50，即最新一页
+  if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
+  const d = await r.json();
+  return Array.isArray(d.messages) ? d.messages : [];
+}
+async function fetchInboxWindow(since){
+  const q = '/api/inbox?limit=' + INBOX_WINDOW_LIMIT
+    + (since != null ? '&since=' + encodeURIComponent(since) : '');
+  const r = await fetch(q);
+  if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
+  const d = await r.json();
+  return Array.isArray(d.messages) ? d.messages : [];
+}
+function setInboxPageMsg(t){ const el = $('inbox-page-msg'); if (el) el.textContent = t || ''; }
+async function ensureInboxPage(k){
+  if (!inboxWindow.length) {
+    const first = await fetchInboxFirst();
+    mergeInbox(first);
+    if (first.length < INBOX_PAGE_SIZE) inboxEnd = true; // 首屏未取满 50 条：已是全部可见消息
+  }
+  let since = inboxWindow.length
+    ? Math.min(...inboxWindow.map(m => Number(m.id))) - 1 - INBOX_SINCE_STEP : null;
+  let guard = 0;
+  while (!inboxEnd && inboxView().length < (k + 1) * INBOX_PAGE_SIZE && guard++ < INBOX_MAX_EXTENDS) {
+    const msgs = since != null && since >= 1
+      ? await fetchInboxWindow(since) : await fetchInboxWindow(null);
+    mergeInbox(msgs);
+    if (since == null || since < 1) { inboxEnd = true; break; } // 已取到中转可达的最新 500 条
+    since -= INBOX_SINCE_STEP;
+  }
+}
+async function goInboxPage(k){
+  if (inboxLoading || k < 0 || k === inboxPage) return;
+  inboxLoading = true; renderInbox();
+  const prevPage = inboxPage;
+  try {
+    await ensureInboxPage(k);
+    inboxPage = k;
+    const slice = inboxView().slice(k * INBOX_PAGE_SIZE, (k + 1) * INBOX_PAGE_SIZE);
+    if (!slice.length) { inboxPage = prevPage; setInboxPageMsg('没有更多消息'); }
+    else setInboxPageMsg('');
+  } catch (e) { inboxPage = prevPage; setInboxPageMsg('翻页失败：' + e.message); }
+  inboxLoading = false;
+  renderInbox();
+}
+async function jumpInboxToId(){
+  const raw = ($('inbox-jump-id').value || '').trim();
+  const id = Number(raw);
+  if (!raw || !Number.isInteger(id) || id < 1) { setInboxPageMsg('请输入有效的消息号'); return; }
+  if (inboxLoading) return;
+  inboxLoading = true; renderInbox();
+  try {
+    let idx = inboxView().findIndex(m => Number(m.id) === id);
+    if (idx < 0 && inboxWindow.some(m => Number(m.id) === id)) {
+      setInboxPageMsg('该消息被当前筛选过滤掉了'); inboxLoading = false; renderInbox(); return;
+    }
+    if (idx < 0) {
+      mergeInbox(await fetchInboxWindow(id - 1)); // since=id-1：id 在最近 500 条内才能取到
+      idx = inboxView().findIndex(m => Number(m.id) === id);
+    }
+    if (idx < 0) { setInboxPageMsg('消息 #' + id + ' 不在最近 500 条可见消息内'); }
+    else {
+      inboxPage = Math.floor(idx / INBOX_PAGE_SIZE);
+      await ensureInboxPage(inboxPage);
+      setInboxPageMsg('');
+      renderInbox();
+      const el = document.querySelector('#inbox .ev[data-msg="' + id + '"]');
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    }
+  } catch (e) { setInboxPageMsg('定位失败：' + e.message); }
+  inboxLoading = false;
+  renderInbox();
+}
+// 顶页刷新：10 秒自动刷新只在第 1 页时补取最新 50 条（不改动已读状态，
+// 不动用户正在看的旧页）；窗口为空时首取。失败只在收件箱区显示，不影响其他区。
+async function refreshInbox(){
+  try {
+    if (!inboxWindow.length) {
+      const first = await fetchInboxFirst();
+      mergeInbox(first);
+      if (first.length < INBOX_PAGE_SIZE) inboxEnd = true;
+    } else if (inboxPage === 0) {
+      mergeInbox(await fetchInboxFirst());
+    }
+    renderInbox();
+  } catch (e) { $('inbox').innerHTML = '<span class="muted">收件箱读取失败：' + esc(e.message) + '</span>'; }
+}
 function renderInbox(){
-  const list = state.messages || [];
+  const view = inboxView();
+  const pages = Math.max(1, Math.ceil(view.length / INBOX_PAGE_SIZE));
+  if (inboxPage > pages - 1 && inboxEnd) inboxPage = pages - 1;
+  const list = view.slice(inboxPage * INBOX_PAGE_SIZE, (inboxPage + 1) * INBOX_PAGE_SIZE);
   const read = readSet();
   const unread = list.filter(m => !read.has(Number(m.id)));
   const unreadUrgent = unread.filter(m => urgencyOf(m) === 'urgent');
-  $('inbox-counts').textContent = `共 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}`;
+  $('inbox-counts').textContent = `第 ${inboxPage + 1} 页 · 本页 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}${inboxEnd ? ' · 已到最早' : ''}`;
   $('inbox').innerHTML = list.length ? list.map((m, i) => {
     const u = urgencyOf(m), isUnread = !read.has(Number(m.id));
-    return `<div class="ev msg${u === 'urgent' ? ' urgent' : ''}${isUnread ? ' unread' : ''}" data-msg="${m.id}"><span class="muted">${jst(m.at)}</span>${isUnread ? '<span class="unread-dot">●</span>' : ''} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：<span class="body" id="inb-${i}">${esc(m.body)}</span> ${String(m.body).length > 140 ? `<a class="xlink" data-expand="inb-${i}">展开</a>` : ''}</div>`;
+    return `<div class="ev msg${u === 'urgent' ? ' urgent' : ''}${isUnread ? ' unread' : ''}" data-msg="${m.id}"><span class="muted">${jst(m.at || m.createdAt)}</span>${isUnread ? '<span class="unread-dot">●</span>' : ''} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：<span class="body" id="inb-${i}">${esc(m.body)}</span> ${String(m.body).length > 140 ? `<a class="xlink" data-expand="inb-${i}">展开</a>` : ''}</div>`;
   }).join('') : '<span class="muted">空</span>';
   document.querySelectorAll('#inbox .ev[data-msg]').forEach(el => el.onclick = ev => {
     if (ev.target.dataset.expand) return;
     showMessage(Number(el.dataset.msg));
   });
   bindExpand();
+  const prev = $('inbox-prev'), next = $('inbox-next'), label = $('inbox-page');
+  if (prev) prev.disabled = inboxPage <= 0 || inboxLoading;
+  if (next) next.disabled = inboxLoading || (inboxEnd && (inboxPage + 1) * INBOX_PAGE_SIZE >= view.length);
+  if (label) label.textContent = `第 ${inboxPage + 1} 页${inboxEnd ? ' / 共 ' + pages + ' 页' : ''}`;
 }
 function showMessage(id){
-  const m = (state.messages || []).find(x => Number(x.id) === id);
+  const m = inboxWindow.find(x => Number(x.id) === id);
   if (!m) return;
   markRead(id);
   openDrawer('消息 #' + m.id, `<table>
     <tr><th style="width:80px">发件人</th><td>${esc(m.from)}</td></tr>
     <tr><th>收件人</th><td>${m.to ? esc(m.to) : '全体'}</td></tr>
-    <tr><th>时间</th><td>${jst(m.at)}</td></tr>
+    <tr><th>时间</th><td>${jst(m.at || m.createdAt)}</td></tr>
     <tr><th>紧急度</th><td>${urgencyOf(m) === 'urgent' ? '<span class="badge-urgent">紧急</span>' : '普通'}</td></tr>
     </table><h3 class="sub">内容</h3><pre>${esc(m.body || '')}</pre>`);
   renderInbox();
@@ -1522,6 +1659,8 @@ async function loadAuditLog(){
 }
 
 /* ---------- templates ---------- */
+// 模板派发占位符填值框（#304）：有占位符的模板在派发区逐个出输入框，
+// 填的值随 vars 一起 POST 到现有 dispatch 接口；无占位符时不显示输入框。
 // 模板区状态只存在内存里：自动刷新只重取列表并重绘 #tpl-list，不碰新建表单的三个输入框；
 // 每条模板选中的派发成员（tplMember）与最近一次派发结果（tplMsg）也记在内存里，重绘时照原样恢复，
 // 所以刷新不丢模板区状态。服务端接口（GET/POST /api/templates、POST /api/templates/:id/dispatch、
@@ -1531,6 +1670,31 @@ let templates = null; // null = 未加载；数组 = GET /api/templates 结果
 let tplReq = 0;
 let tplMember = {}; // 模板 id -> 选中的派发成员
 let tplMsg = {};    // 模板 id -> 最近一次派发结果文案
+let tplVars = {};   // 模板 id -> {占位符名: 已填值}；重绘时照原样恢复，不丢已填内容
+// 模板派发占位符填值框（任务 #304）：占位符写法与服务端 renderTemplateBody
+// （#291）同一套——{{name}}，名字只认字母数字下划线（[A-Za-z_][A-Za-z0-9_]*，
+// 花括号内可有空白）；重复占位符合并为一个框。无占位符时不显示输入框，
+// 派发行为与现在一致；缺值时在框内提示（空框标红 + 文案列出缺的名字）不提交。
+const TEMPLATE_VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+function templateVars(body){
+  const names = [];
+  for (const m of String(body).matchAll(TEMPLATE_VAR_RE)) {
+    if (!names.includes(m[1])) names.push(m[1]);
+  }
+  return names;
+}
+function missingTplVars(names, vals){
+  const obj = vals !== null && typeof vals === "object" ? vals : {};
+  return names.filter(n => obj[n] === undefined || obj[n] === null
+    || String(obj[n]).trim() === "");
+}
+function tplVarBoxHtml(t){
+  const names = templateVars(t.body);
+  if (!names.length) return "";
+  const vals = tplVars[t.id] || {};
+  return '<div class="tpl-vars">' + names.map(n =>
+    `<label class="tpl-var">${esc(n)}：<input type="text" data-tpl-var="${t.id}" data-var-name="${esc(n)}" value="${esc(vals[n] ?? "")}" placeholder="${esc(n)}"></label>`).join("") + "</div>";
+}
 // 在岗预检（#272）：派发对话框成员下拉里，静默超 30 分钟的成员在名字后标“离线”小字提示（只提示，不禁用，决定权在服务端）。
 // 静默口径与服务端 #271 一致：lastSeen 超 30 分钟；成员不在 state.agents 里或 lastSeen 缺失时也按离线提示。
 const LIVENESS_SILENT_MS = 30 * 60 * 1000;
@@ -1574,6 +1738,7 @@ function renderTemplates(){
       <div><strong>${esc(t.name)}</strong> <span class="muted">#${t.id}</span></div>
       <div class="tpl-title">${esc(t.title)}</div>
       <div class="tpl-body muted">${esc(tplExcerpt(t))}</div>
+      ${tplVarBoxHtml(t)}
       <div class="tpl-row">
         <select data-tpl-member="${t.id}">${TPL_MEMBERS.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('')}</select>
         <button class="pbtn" data-tpl-dispatch="${t.id}">派发</button>
@@ -1583,6 +1748,11 @@ function renderTemplates(){
     </div>`;
   }).join('');
   box.querySelectorAll('[data-tpl-member]').forEach(el => el.onchange = e => { tplMember[el.dataset.tplMember] = e.target.value; });
+  box.querySelectorAll('[data-tpl-var]').forEach(el => el.oninput = e => {
+    const id = Number(el.dataset.tplVar);
+    (tplVars[id] ||= {})[el.dataset.varName] = e.target.value;
+    e.target.classList.remove('missing');
+  });
   box.querySelectorAll('[data-tpl-dispatch]').forEach(el => el.onclick = () => dispatchTemplate(Number(el.dataset.tplDispatch)));
   box.querySelectorAll('[data-tpl-delete]').forEach(el => el.onclick = () => deleteTemplate(Number(el.dataset.tplDelete)));
 }
@@ -1607,8 +1777,28 @@ async function createTemplate(){
 async function dispatchTemplate(id){
   const member = tplMember[id] || TPL_MEMBERS[0];
   const setMsg = m => { tplMsg[id] = m; renderTemplates(); };
+  // 占位符填值（任务 #304）：有占位符时把填的值随 vars 一起 POST；缺值时
+  // 在框内提示（空框标红 + 文案列出缺的名字）不提交；无占位符时不带 vars，
+  // 派发行为与现在一致。数字校验在服务端（#291），非数字时服务端回 400。
+  const tpl = (templates || []).find(t => t.id === id);
+  const names = tpl ? templateVars(tpl.body) : [];
+  let vars;
+  if (names.length) {
+    const missing = missingTplVars(names, tplVars[id]);
+    if (missing.length) {
+      setMsg('请填写占位符：' + missing.join('、'));
+      document.querySelectorAll(`[data-tpl-var="${id}"]`).forEach(el => {
+        if (String(((tplVars[id] || {})[el.dataset.varName]) ?? '').trim() === '') el.classList.add('missing');
+      });
+      return;
+    }
+    vars = {};
+    names.forEach(n => { vars[n] = String(tplVars[id][n]).trim(); });
+  }
   try {
-    const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignee: member }) });
+    const body = { assignee: member };
+    if (vars) body.vars = vars;
+    const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     // 在岗预检拒绝（#272）：服务端返回的原因原样显示在派发区（不关对话框、不报成功、不刷新掉已填内容）。
     // 成功提示保持原样；服务端没给原因时才用通用失败文案。网络异常仍走下方 catch。
@@ -1641,7 +1831,7 @@ async function refresh(){
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
-    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); renderInbox(); loadTemplates(); loadAutoReassign();
+    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
     loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
@@ -1649,9 +1839,13 @@ async function refresh(){
 /* ---------- inbox filter ---------- */
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-inbfilter]').forEach(x => x.classList.remove('on'));
-  b.classList.add('on'); inboxFilter = b.dataset.inbfilter; refresh();
+  b.classList.add('on'); inboxFilter = b.dataset.inbfilter; inboxPage = 0; refresh();
 });
-$('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRead(m.id)); renderInbox(); };
+$('inbox-readall').onclick = () => { inboxView().forEach(m => markRead(m.id)); renderInbox(); };
+$('inbox-prev').onclick = () => goInboxPage(inboxPage - 1);
+$('inbox-next').onclick = () => goInboxPage(inboxPage + 1);
+$('inbox-jump').onclick = () => jumpInboxToId();
+$('inbox-jump-id').addEventListener('keydown', e => { if (e.key === 'Enter') jumpInboxToId(); });
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadAlertHistory(); loadSilences(); loadAuditLog();

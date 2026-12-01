@@ -42,6 +42,15 @@
 //   接口（令牌走 fleetWsToken，沿用 /api/ws/upload 的读法）；fleet-ws 的
 //   版本接口由另一任务实现，本任务用假 fleet-ws 测透传，400/404 原样回；
 //   非法路径/版本名在控制台侧先拦 400，不透传；fleet-ws 不可达回 502。
+// 任务 #303：收件箱分页——控制台侧（见 GET /api/inbox）。
+//   2026-12-01 修复（总管热修复）：初版经 busCall 调 console 号 bus_inbox，
+//   只返回发给 console 的消息，现网实测收件箱为空——控制台此前一直显示
+//   /api/state 的全量收件箱，默认行为被改坏。改读本地中转数据文件
+//   （与 /api/state 同一来源，sortMessages 同一套排序），since/limit
+//   语义与中转 #299 一致：since 只返回 id 大于 since 的消息，limit
+//   从最新端截取，缺省 50；非法 since 按缺省、非法 limit 回落 50。
+//   控制台翻页只是浏览，不改动中转侧已读状态（已读仍由控制台本地
+//   localStorage 记）。读文件失败回 502；其余路由不受影响。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -1280,6 +1289,32 @@ const server = http.createServer((req, res) => {
     appendHeartbeatSamples(st.agents, Date.now()); // 在岗采样（#284）：每次 /api/state 刷新记一笔
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(st));
+  }
+  // 收件箱分页：控制台侧（任务 #303，2026-12-01 热修复）：GET /api/inbox?since=&limit=，
+  // 读本地中转数据文件（与 /api/state 同一来源，全量消息），与中转 #299 同一套语义：
+  // 紧急在前、同组时间倒序（sortMessages）；since 只返回 id 大于 since 的消息；
+  // limit 从最新端截取，缺省 50；非法 since 按缺省、非法 limit 回落 50。
+  if (url.pathname === "/api/inbox" && req.method === "GET") {
+    const sinceRaw = url.searchParams.get("since");
+    const sinceNum = sinceRaw === null ? null : Number(sinceRaw);
+    const since = sinceNum !== null && Number.isFinite(sinceNum)
+      && Math.floor(sinceNum) >= 1 ? Math.floor(sinceNum) : null;
+    const limitRaw = url.searchParams.get("limit");
+    const limitNum = limitRaw === null ? 50 : Number(limitRaw);
+    const limit = Number.isFinite(limitNum) && limitNum > 0
+      ? Math.floor(limitNum) : 50;
+    let d;
+    try { d = readData(); } catch (e) {
+      console.error("inbox failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "inbox unavailable" }));
+      return;
+    }
+    let messages = sortMessages(d.messages || []);
+    if (since !== null) messages = messages.filter((m) => Number(m.id) > since);
+    messages = messages.slice(0, limit);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ messages }));
+    return;
   }
   // 导出报表（任务 #263）：week 缺省本周，format 缺省 json；非法回 400。
   if (url.pathname === "/api/report") {
