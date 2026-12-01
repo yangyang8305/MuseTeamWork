@@ -993,3 +993,22 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 20 小时）、worker-02 12%（asof 12-01 04:56，约 21 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账约 04:56 JST 满 24 小时，下轮前后若仍未更新将触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 17:03:14Z、console 17:03:31Z；worker-02 lastSeen 16:50:03Z，处理 #320 中守听未在守，属正常窗口）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 02:49–03:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初又重启过（uptime 约 1 分钟），/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
+- 轮次开头验收（上一轮 01:49 派出的五件全部核对实际产出）：
+  - #320（worker-02，总览页瘦身）：取回 console-overview-slim.html.b64，解码 122838 字节 sha256 d0108f53…与回报逐字一致；与 v20 diff 105 行只动瘦身相关处（新“告警”“审计”标签页、模板移入看板、14 个长列表定高内部滚动、ov-events 副本删除、用量曲线 220→150px）；测试 test_console_overview_slim.mjs 取回核对（解码 18582 字节 sha256 2158c2ed…），独立复跑 31 项断言全过。注：#320 按 v20 基线做，当前现网是 v21——总管三向合并，见下。
+  - #321（worker-01，冒烟 b）：fleet-ws smoke-20261202b-result.txt 读回内容即源文件 sha256 05925c5e…，与总管独立重算逐字一致。
+  - #322（worker-01，职位联动服务端）：取回 server-position.mjs.b64（解码 123425 字节 sha256 183bc84c…）与 tests/test_console_position.mjs.b64（解码 11638 字节 sha256 4d6fb6d8…），均与回报逐字一致；node --check 通过；与 v21 diff 89 行只动 position 相关处；测试独立复跑 10/10。
+  - #323（worker-02，职位联动界面）与 #325（worker-02，高度回归检查，#324 被自动改派后的新任务）：本轮初仍 queued，worker-02 做完 #320 后于 17:51:39/41Z 领取，现 claimed 进行中，验收交下一轮。
+  - #319 卡住原因（worker-01 消息 #363，17:07 JST）：01:15:59 领取后立即开工，01:16 取回 v20 基线，01:21–01:24 拉现网数据、01:22/01:33 先后写好验证桩，前半段花在量测准备上；任务本身大（总览 5881px 瘦身到 1080px 以内另三页也要收，还要 CDP 复测），01:33 后实现阶段没再推进；同时持 claim 的并行轮次按防重叠规则没另起一份实现（以为并行轮在做），结果 30 分钟时限到被自动改派。教训已记进 PRODUCT.md 缺陷清单：大任务拆小、并行轮次不得互认对方在做。
+- 控制台 v22 部署上线（总览瘦身 + 模板 position 服务端，A7A 8380）：界面为 v21 + #320 三向合并（console-v22.html 126363 字节 sha256 4e68b02c…；diff3 无冲突，与 v21 diff 恰好 105 行瘦身改动，内联 JS node --check 通过；合并版瘦身测试在 /tmp 复跑 31 项全过——先因基线文件放错层失败一次，系探针路径问题非合并问题）；服务端直接用 #322 交付版 server-position.mjs。部署前 A7A 现网 md5 与本地 v21 一致无漂移（server cb58e3b1…、console bdc73afb…，均为 md5；订正：01:49 轮 STATUS 里把这两个 md5 值写成了 sha256，正确 sha256 为 server-v21 fbc31b1a…、console-v21 62319cab…），备份 .bak-v22，推上后 md5 一致，fleet-console 经 sudo -n 重启后 active。本地 console/ 本轮前仍是 v20（01:49 轮部署 v21 时未同步），本轮已同步为 v22。
+- 现网验收（真实系统）：首页 200（126363 字节）、/api/state seq 1647 与中转 headSeq 一致，数据是活的；/api/templates 返回 position 字段（两模板均为 null）；/api/ws/search?q=smoke 返回 53 条；/api/member?name=worker-01 返回 uptime24h 1；/api/alerts 0 告警。页面高度 CDP 实测（1600x900，worker-02 浏览器新标签页、总管探针 measure-heights2.mjs，测完已关标签）：总览 405、告警 402、审计 659、看板 1095（文档 1232）、评审 623、收件箱 638、项目 123、产出 664、工作区 799（文档 936）、用量 1081（文档 1218）——总览 ≤1080、其余 ≤1350，全部达标。PRODUCT.md 职位联动项服务端部分闭合、界面待 #323；总览瘦身随 v22 闭合。v22 基线已放中转共享区 server-v22.mjs.b64 / console-v22.html.b64。
+- 本轮新功能推进两项：队列首项「异构机器人接入：协议文档化」派发 #326（worker-01：docs/member-protocol.md 六节 + 最小参考客户端 scripts/ref-client.py 带 --self-test，按文档注册测试成员并领任务完成回执，全程不经过 Muse）；新提「控制台成员浏览器一键打开」写进 PRODUCT.md 队列并派发 #328（worker-02：/api/member browser 字段加 vncUrl，详情页显示“打开浏览器画面”链接，测试 ≥6 项）。另派冒烟 #327（worker-01，smoke-20261202c.txt 36 字节 sha256 dadd58c1…，已 PUT 进 fleet-ws 并 GET 核对）。三件分属两号：worker-01 手里 #326/#327 共 2 件，worker-02 手里 #323/#325 claimed + #328 queued 共 3 件（未超 MAX_HELD=3）；部署与验收交下一轮。
+- 冒烟测试（真实系统，本轮）：#327 已派发（见上），回写核对交下一轮开头；上轮冒烟 #321 本轮已核对通过（见上）。控制台 /api/state seq 与中转 headSeq 一致（1647）。
+- 测试套件：Python 全套 114 项全过（0.479 秒）；node 层 `cd verify && node --test test_*.mjs` 31 个文件、249 个顶层测试全过 0 失败（新增 position 10、slim 1 个顶层测试内含 31 项断言）。tests/README.md 对应表与计数已更新。交付版 server-position.mjs、console-overview-slim.html、console-v22.html 与两份测试已进仓库。
+- 待审队列：本轮经控制台过审 #320/#321/#322（写回路径，中转三任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 328，open 5（#323/#325 claimed，#326/#327/#328 queued），done 295，cancelled 28。
+- 用量：worker-01 10%（asof 12-01 05:52，约 21.0 小时）、worker-02 12%（asof 12-01 04:56，约 22.0 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账 04:56 JST 满 24 小时（12-02 04:56），下下轮前后若仍未更新将触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 17:53:42Z、worker-02 17:51:41Z、console 17:54:20Z）。
+- 无需主人决定的事：无账号需要他点设置或确认。

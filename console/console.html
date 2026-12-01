@@ -16,7 +16,7 @@
   .hbtn { background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:8px; padding:4px 12px; font-size:13px; cursor:pointer; }
   .hbtn:hover { background:#2d2150; }
 
-  #alertbar { max-width:1400px; margin:12px auto 0; padding:0 20px; display:none; }
+  #alertbar { max-width:1400px; margin:12px auto 0; padding:0 20px; display:none; max-height:120px; overflow-y:auto; }
   .alert { padding:8px 12px; border-radius:8px; font-size:14px; margin-bottom:6px; }
   .alert.critical { background:#3a1515; border:1px solid #6b2323; }
   .alert.warning { background:#3a2c10; border:1px solid #6b5416; }
@@ -65,7 +65,7 @@
   @media (max-width:900px){ .board { grid-template-columns:1fr; } }
   .col { display:flex; flex-direction:column; min-height:0; }
   .col h3 { font-size:13px; margin:0 0 8px; color:var(--muted); flex:none; }
-  .col .items { overflow-y:auto; max-height:calc(100vh - 240px); min-height:120px; padding-right:4px; }
+  .col .items { overflow-y:auto; max-height:calc(100vh - 620px); min-height:120px; padding-right:4px; }
   .task { padding:7px 8px; border:1px solid transparent; border-bottom:1px dashed var(--line); border-radius:6px; font-size:13px; cursor:pointer; }
   .task:hover { background:var(--panel2); }
   .task .ttl { display:flex; justify-content:space-between; align-items:center; gap:8px; }
@@ -76,6 +76,8 @@
   .task .res { color:var(--muted); font-size:12px; margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-all; }
 
   .scrollbox { overflow-y:auto; padding-right:4px; }
+  #agents { max-height:360px; overflow-y:auto; padding-right:4px; }
+  #member-detail { max-height:calc(100vh - 260px); overflow-y:auto; padding-right:4px; }
   .ev { padding:5px 0; border-bottom:1px dashed var(--line); font-size:13px; }
   .ev:last-child { border-bottom:none; }
   .ev .body { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; word-break:break-all; }
@@ -170,6 +172,8 @@
 <div id="alertbar"></div>
 <nav class="tabs"><div class="tabs-in">
   <button class="tab on" data-tab="overview">总览</button>
+  <button class="tab" data-tab="alerts">告警</button>
+  <button class="tab" data-tab="audit">审计</button>
   <button class="tab" data-tab="board">任务看板</button>
   <button class="tab" data-tab="review">待审区<span class="bdg zero" id="review-bdg">0</span></button>
   <button class="tab" data-tab="inbox">收件箱</button>
@@ -181,8 +185,13 @@
 <main>
   <div class="pane on" data-pane="overview">
     <div class="kpis" id="kpis"></div>
+    <section><h2>当前告警</h2><div>当前告警 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条 <a class="xlink" id="alert-goto">查看告警 →</a></div></section>
+    <section><h2>成员状态</h2><div class="agents" id="agents">—</div></section>
+  </div>
+
+  <div class="pane" data-pane="alerts">
     <section><h2>告警历史</h2>
-      <div id="alert-history-list">—</div>
+      <div class="scrollbox" id="alert-history-list" style="max-height:calc(100vh - 480px)">—</div>
       <div class="sil-form">
         <span class="muted">静默：</span>
         <select id="sil-kind"></select>
@@ -191,21 +200,13 @@
         <button class="pbtn" id="sil-create">静默</button>
         <span class="muted" id="sil-msg"></span>
       </div>
-      <div id="sil-list">—</div>
+      <div class="scrollbox" id="sil-list" style="max-height:160px">—</div>
     </section>
+  </div>
+
+  <div class="pane" data-pane="audit">
     <section><h2>操作审计</h2>
-      <div id="audit-list">—</div>
-    </section>
-    <section><h2>成员状态</h2><div class="agents" id="agents">—</div></section>
-    <section><h2>最近动态</h2><div id="ov-events">—</div></section>
-    <section><h2>任务模板</h2>
-      <div class="tpl-form">
-        <input type="text" id="tpl-name" placeholder="模板名字" maxlength="100">
-        <input type="text" id="tpl-title" placeholder="模板标题" maxlength="200">
-        <textarea id="tpl-body" placeholder="模板正文"></textarea>
-        <div class="row"><button class="pbtn" id="tpl-create">新建模板</button><span class="muted" id="tpl-form-msg"></span></div>
-      </div>
-      <div id="tpl-list">—</div>
+      <div class="scrollbox" id="audit-list" style="max-height:calc(100vh - 300px)">—</div>
     </section>
   </div>
 
@@ -224,13 +225,22 @@
       <div class="col"><h3 id="h-c">进行中</h3><div class="items" id="col-c">—</div></div>
       <div class="col"><h3 id="h-d">已完成（最近 20）</h3><div class="items" id="col-d">—</div></div>
     </div></section>
+    <section><h2>任务模板</h2>
+      <div class="tpl-form">
+        <input type="text" id="tpl-name" placeholder="模板名字" maxlength="100">
+        <input type="text" id="tpl-title" placeholder="模板标题" maxlength="200">
+        <textarea id="tpl-body" placeholder="模板正文"></textarea>
+        <div class="row"><button class="pbtn" id="tpl-create">新建模板</button><span class="muted" id="tpl-form-msg"></span></div>
+      </div>
+      <div class="scrollbox" id="tpl-list" style="max-height:200px">—</div>
+    </section>
     <section><h2>自动改派</h2>
       <div class="toolbar">
         <span class="muted">当前状态：</span><span id="ar-state">读取中…</span>
         <button class="pbtn" id="ar-toggle">关闭自动改派</button>
         <span class="muted ar-msg" id="ar-msg"></span>
       </div>
-      <div id="ar-history">读取中…</div>
+      <div class="scrollbox" id="ar-history" style="max-height:100px">读取中…</div>
     </section>
   </div>
 
@@ -242,8 +252,8 @@
         <span class="muted" id="review-counts"></span>
         <span class="pager"><button class="pbtn" id="rv-prev">上一页</button><span class="muted" id="rv-page"></span><button class="pbtn" id="rv-next">下一页</button></span>
       </div>
-      <div id="review-pending">—</div>
-      <details class="decided" style="margin-top:12px"><summary id="decided-sum">已评审（最近 20）</summary><div id="review-decided">—</div></details>
+      <div class="scrollbox" id="review-pending" style="max-height:calc(100vh - 420px)">—</div>
+      <details class="decided" style="margin-top:12px"><summary id="decided-sum">已评审（最近 20）</summary><div class="scrollbox" id="review-decided" style="max-height:300px">—</div></details>
     </section>
   </div>
 
@@ -261,7 +271,7 @@
   <div class="pane" data-pane="project">
     <section><h2>项目视图</h2>
       <div style="margin-bottom:10px"><select id="proj-sel"><option value="">— 选择项目 —</option></select></div>
-      <div id="project">—</div>
+      <div class="scrollbox" id="project" style="max-height:calc(100vh - 300px)">—</div>
     </section>
   </div>
 
@@ -270,7 +280,7 @@
       <div id="out-filters">
         <button class="fbtn on" data-kind="">全部</button><button class="fbtn" data-kind="image">图片</button><button class="fbtn" data-kind="video">视频</button><button class="fbtn" data-kind="doc">文档/代码</button>
       </div>
-      <div id="outputs">—</div>
+      <div class="scrollbox" id="outputs" style="max-height:calc(100vh - 320px)">—</div>
     </section>
   </div>
 
@@ -281,6 +291,13 @@
         <button class="pbtn" id="ws-upload-btn" disabled>上传</button>
         <span class="muted" id="ws-upload-msg"></span>
       </div>
+      <div class="ws-search">
+        <input type="search" id="ws-search-q" placeholder="搜索工作区文件…">
+        <button class="pbtn" id="ws-search-btn">搜索</button>
+        <button class="pbtn" id="ws-search-clear">清除</button>
+        <span class="muted" id="ws-search-msg"></span>
+      </div>
+      <div class="scrollbox" id="ws-search-results" style="display:none;max-height:300px;margin-bottom:10px"></div>
       <div class="wsgrid">
         <div><div class="crumb" id="crumb"></div><div class="scrollbox" id="wslist" style="max-height:calc(100vh - 260px)">—</div></div>
         <div id="preview"><span class="muted">点左侧文件预览</span></div>
@@ -293,17 +310,17 @@
       <span class="muted">导出：</span><select id="report-format-usage"><option value="json">JSON</option><option value="csv">CSV</option></select>
       <button class="pbtn" id="report-btn-usage">导出报表</button>
       <span class="muted report-msg" id="report-msg-usage"></span>
-    </div><div id="usage">—</div></section>
-    <section><h2>共享工作区用量</h2><div id="ws-usage">读取中…</div></section>
+    </div><div class="scrollbox" id="usage" style="max-height:100px">—</div></section>
+    <section><h2>共享工作区用量</h2><div class="scrollbox" id="ws-usage" style="max-height:100px">读取中…</div></section>
     <section><h2>清理</h2>
       <div class="toolbar"><span class="muted">目录：</span><select id="ws-clean-dir"><option value="">请选择顶层目录</option></select>
       <span class="muted" id="ws-clean-msg"></span></div>
-      <div id="ws-clean-list"><span class="muted">先选目录并列出超期文件。</span></div>
+      <div class="scrollbox" id="ws-clean-list" style="max-height:80px"><span class="muted">先选目录并列出超期文件。</span></div>
       <div style="margin-top:8px"><button class="pbtn" id="ws-clean-confirm" disabled>确认清理</button>
       <button class="pbtn" id="ws-clean-cancel">取消</button></div>
     </section>
-    <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas></section>
-    <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 320px)">—</div></section>
+    <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="150" style="width:100%;height:150px;display:block"></canvas></section>
+    <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 700px)">—</div></section>
   </div>
   <div class="pane" data-pane="member">
     <div><button class="pbtn" id="member-back">← 返回成员墙</button></div>
@@ -350,6 +367,7 @@ function switchTab(name){
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
+$('alert-goto').onclick = () => switchTab('alerts');
 
 /* ---------- drawer ---------- */
 function openDrawer(title, html){
@@ -443,7 +461,6 @@ function eventLine(e){
 function renderEvents(){
   const all = state.events.slice().reverse();
   $('events').innerHTML = all.slice(0, 60).map(eventLine).join('') || '<span class="muted">无</span>';
-  $('ov-events').innerHTML = all.slice(0, 10).map(eventLine).join('') || '<span class="muted">无</span>';
 }
 
 /* ---------- member detail ---------- */
@@ -1079,6 +1096,63 @@ async function loadWs(){
     renderWs();
   } catch (e) { $('wslist').textContent = '读取失败：' + e.message; }
 }
+/* ---------- workspace search (#316) ---------- */
+// 工作区文件搜索：调 GET /api/ws/search?q=<关键词>；结果只画在独立的
+// #ws-search-results 里，不碰 curDir / state.wsCurrent / #wslist，所以
+// 搜索不改变当前目录浏览，10 秒自动刷新也不会清掉搜索结果。
+// 结果项复用现有文件预览入口：点文件调 previewInto($('preview'), …)；
+// 目录结果点开进入该目录（与浏览列表行为一致）。无结果显示空态。
+let wsSearchResults = null; // null = 未搜索（结果区隐藏）；[] = 搜过，无结果
+function wsSearchRel(f){ return f.path || (f.dir ? f.dir + '/' + f.name : f.name); }
+function renderWsSearch(){
+  const box = $('ws-search-results');
+  if (!wsSearchResults) { box.style.display = 'none'; box.innerHTML = ''; $('ws-search-msg').textContent = ''; return; }
+  box.style.display = 'block';
+  if (!wsSearchResults.length) {
+    $('ws-search-msg').textContent = '';
+    box.innerHTML = '<span class="muted">未找到匹配的文件</span>';
+    return;
+  }
+  $('ws-search-msg').textContent = '共 ' + wsSearchResults.length + ' 个结果';
+  box.innerHTML = wsSearchResults.map(f => {
+    const rel = wsSearchRel(f);
+    const name = f.name || rel.split('/').pop();
+    if (f.type === 'dir') return `<div class="file" data-dir="${esc(rel)}">📁 ${esc(rel)}</div>`;
+    return `<div class="file" data-file="${esc(rel)}" data-name="${esc(name)}">📄 ${esc(rel)}<span class="muted">${f.size != null ? ' ' + f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+  }).join('');
+  box.querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; clearWsSearch(); loadWs(); });
+  box.querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
+}
+async function runWsSearch(){
+  const q = $('ws-search-q').value.trim();
+  if (!q) { clearWsSearch(); return; }
+  $('ws-search-msg').textContent = '搜索中…';
+  try {
+    const r = await fetch('/api/ws/search?q=' + encodeURIComponent(q));
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('搜索失败（' + r.status + '）'));
+    // 服务端返回 {q, count, results}（任务 #315）；裸数组也接受（总管集成修）。
+    const list = Array.isArray(d) ? d : (d && Array.isArray(d.results) ? d.results : null);
+    if (!list) throw new Error('搜索结果格式错误');
+    wsSearchResults = list;
+    renderWsSearch();
+  } catch (e) {
+    wsSearchResults = null;
+    const box = $('ws-search-results');
+    box.style.display = 'block';
+    box.innerHTML = '<span class="muted">搜索失败：' + esc(e.message) + '</span>';
+    $('ws-search-msg').textContent = '';
+  }
+}
+function clearWsSearch(){
+  $('ws-search-q').value = '';
+  wsSearchResults = null;
+  renderWsSearch();
+}
+$('ws-search-btn').onclick = runWsSearch;
+$('ws-search-q').addEventListener('keydown', e => { if (e.key === 'Enter') runWsSearch(); });
+$('ws-search-clear').onclick = clearWsSearch;
+
 /* ---------- workspace upload ---------- */
 // 上传约定：POST /api/ws/upload，JSON {name, data(base64)}；与返工后 #261 服务端实现一致（#261 选 base64 JSON {name, data}，#299 口径确认）。
 // 上传区是静态 DOM，renderWs / 10 秒自动刷新只重绘 #wslist，不碰 #ws-file，所以刷新不丢已选文件。
@@ -1376,7 +1450,7 @@ function drawUsageChart(series, cvId){
   const cv = $(cvId || 'usage-chart');
   if (!cv) return;
   const dpr = window.devicePixelRatio || 1;
-  const W = cv.clientWidth || 600, H = 220;
+  const W = cv.clientWidth || 600, H = cv.clientHeight || 220;
   cv.width = W * dpr; cv.height = H * dpr;
   const ctx = cv.getContext('2d');
   ctx.scale(dpr, dpr);
@@ -1631,6 +1705,8 @@ async function loadAlerts(){
   try {
     const r = await fetch('/api/alerts');
     const a = await r.json();
+    const cnt = $('alert-count');
+    if (cnt) cnt.textContent = (a.alerts || []).length;
     const bar = $('alertbar');
     if (!a.alerts.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
     bar.style.display = '';
@@ -1658,6 +1734,8 @@ function renderAlertHistory(){
   const box = $('alert-history-list');
   if (!box) return;
   if (alertHistory === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
+  const hc = $('alert-history-count');
+  if (hc) hc.textContent = alertHistory.length;
   renderSilKindOptions();
   if (!alertHistory.length) { box.innerHTML = '<span class="muted">暂无告警历史</span>'; return; }
   box.innerHTML = alertHistory.map(h => `<div class="hist">

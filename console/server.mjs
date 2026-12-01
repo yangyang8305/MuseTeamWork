@@ -26,8 +26,7 @@
 //   GET /api/member 的 uptime24h/uptime7d）：每次 /api/state 刷新时把各成员
 //   lastSeen 记一笔采样进 heartbeat-log.json（只追加）；uptime 为采样窗口内
 //   lastSeen 距采样时刻 ≤10 分钟的采样占比，窗口内无采样返回 null。
-//   局限：采样只在有人打开控制台时发生（/api/state 由控制台刷新触发），
-//   长期采样源下轮再定。
+//   局限：采样由服务端定时器驱动，无人打开控制台也采样（任务 #318）。
 // 任务 #288：成员档案（见 readProfiles、profileView 与 GET/POST /api/profiles）：
 //   档案存控制台目录 profiles.json（显示名、职位、职责一句话）；改名与改职位
 //   记审计 profile.updated；成员墙与 /api/member 返回显示名与职位，未设档案
@@ -55,6 +54,17 @@
 //   同节拍，对当前告警集做一次历史采样——与 /api/alerts 同一套 computeAlerts
 //   与 updateAlertsHistory、同一指纹规则；无人调 /api/alerts 时历史也不留空。
 //   不新增进程与触发器；采样失败只记日志。
+// 任务 #318：在岗统计服务端定时采样（见 sampleUptime）：复用自动改派的
+//   4 分钟定时器节拍（与告警历史主动采样 #309 同一节拍），每次把各成员
+//   lastSeen 记一笔采样进 heartbeat-log.json——与 /api/state 刷新时同一文件
+//   同一格式（appendHeartbeatSamples）；无人打开控制台也采样。
+// 任务 #322：职位与派活联动（服务端）：任务模板加可选 position 字段
+//   （见 templatePositionNorm、templateView 与 PATCH /api/templates/:id）：
+//   POST 建模板时可带 position（字符串，空或缺失为不绑定，超 20 字符回 400）；
+//   GET 返回时带上（未绑定为 null）；PATCH 改模板不带 position 时保持原值；
+//   dispatch 接口不变。
+//   /api/member 的 uptime24h/uptime7d 字段形状不变；不新增进程与触发器；
+//   采样失败只记日志。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -69,6 +79,11 @@
 //   下发任务）把状态置已生效并记时间；保存记审计 soul.updated，下发记审计
 //   soul.dispatched，回标记审计 soul.receipt，静默成员拒绝下发记审计
 //   soul.dispatch-refused（在岗预检沿用 #271 的 checkMemberLiveness）。
+// 任务 #315：工作区文件搜索服务端（见 wsSearch 与 GET /api/ws/search?q=）：
+//   按文件名全局搜（跨目录、大小写不敏感），文本文件再按内容搜；返回匹配文件
+//   （路径、大小、时间）；.versions/ 下的旧版文件不混进结果；空结果返回空列表
+//   不报错。搜索与 /api/ws/usage 同源：对本地 WS_ROOT 用 wsWalk 递归列出，
+//   内容搜只读 1MB 内文本文件，二进制文件只按名匹配。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
@@ -234,6 +249,9 @@ function writeReviews(r) {
 // 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
 // name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
 // 派发失败（中转返回错误）不写本地、不改模板。
+// 任务 #322：模板加可选 position 字段（职位绑定）：建模板时可带，空或缺失为
+// 不绑定（存 null），超 20 字符回 400；GET 返回时带上，未绑定为 null；
+// PATCH /api/templates/:id 改模板，不带 position 时保持原值，带空串则清除。
 // 任务 #291：正文可含 {{a}}、{{b}} 等数字占位符，见 templateVars/renderTemplateBody。
 function readTemplates() {
   try {
@@ -246,6 +264,21 @@ function writeTemplates(list) {
 }
 function templateById(list, id) {
   return list.find((t) => t.id === id) || null;
+}
+// 任务 #322：模板职位绑定——position 为可选字符串；空串/空白/ null 为不绑定
+// （归一为 null）；超 20 字符或非字符串无效。undefined 表示“未提供”，由
+// 调用方决定保持原值，本函数不处理该情况。
+const TEMPLATE_POSITION_MAX = 20;
+function templatePositionNorm(v) {
+  if (v === null) return { ok: true, position: null };
+  if (typeof v !== "string") return { ok: false, error: "position must be a string" };
+  const t = v.trim();
+  if (t.length > TEMPLATE_POSITION_MAX) return { ok: false, error: "position too long" };
+  return { ok: true, position: t === "" ? null : t };
+}
+// GET 与写回时的统一视图：老模板无 position 字段时返回 null，其余原样。
+function templateView(t) {
+  return { ...t, position: typeof t.position === "string" ? t.position : null };
 }
 // 任务模板变量占位符（任务 #291）：占位符形如 {{a}}、{{b}}，名字为
 // [A-Za-z_][A-Za-z0-9_]*，花括号内可有空白。取值只接受数字（number，或
@@ -434,6 +467,22 @@ function sampleAlertsHistory(alerts, nowISO) {
     return { ok: false, error: e.message };
   }
 }
+// 任务 #318：在岗统计服务端定时采样：对当前各成员 lastSeen 做一次采样，
+// 沿用 appendHeartbeatSamples（与 /api/state 刷新时同一文件同一格式）。
+// 无参时读当前中转数据文件（定时器用，归档成员不采样）；传 agents/nowMs
+// 时直接采样给定成员与时刻（单体测试用可控采样）。失败只记日志、不抛错，
+// 不影响本轮自动改派与控制台本身。
+function sampleUptime(agents, nowMs) {
+  try {
+    const list = agents ?? (readData().agents || []).filter((a) => !isArchived(a));
+    const now = nowMs ?? Date.now();
+    appendHeartbeatSamples(list, now);
+    return { ok: true, sampled: list.length };
+  } catch (e) {
+    console.error("uptime sample failed:", e.message);
+    return { ok: false, error: e.message };
+  }
+}
 function listSilences(nowMs) {
   const live = readSilences().filter((s) => Date.parse(s.until) > nowMs);
   return live;
@@ -609,6 +658,47 @@ function wsCleanupTopDir(dir, days) {
   deleted.sort((a, b) => a.path.localeCompare(b.path));
   return deleted;
 }
+// 工作区文件搜索（任务 #315）：
+// GET /api/ws/search?q=：按文件名全局搜（跨目录、大小写不敏感），文本文件
+//   再按内容搜；返回匹配文件（路径、大小、时间）；.versions/ 下的旧版文件
+//   不混进结果；空结果返回空列表不报错。
+// 实现与 /api/ws/usage 同源：对本地 WS_ROOT 用 wsWalk 递归列出全部文件
+//   （fleet-ws listing 与之同源）；文件名匹配看文件 basename 的小写子串；
+//   内容匹配只对文本文件（kind 为 doc，即 .txt/.md/.py/.js/.mjs/.json/.html），
+//   读 UTF-8 文本做小写子串匹配，超 1MB 的文本文件不读内容（只按名匹配），
+//   读失败跳过内容匹配；二进制文件只按名匹配。
+// .versions/ 排除：相对路径任一段为 .versions 即排除（旧版文件与
+//   版本保留目录本身都不出现）。
+// 返回 {q, count, results:[{path, size, mtime, match}]}，match 为 name 或
+//   content（文件名与内容都命中时记 name）；按 path 排序；q 缺失或空白时
+//   返回空列表，不报错。只读，不记审计。
+const WS_SEARCH_MAX_CONTENT_BYTES = 1024 * 1024; // 内容搜只读 1MB 内文本
+function wsSearch(q) {
+  const needle = typeof q === "string" ? q.trim().toLowerCase() : "";
+  if (!needle) return { q: typeof q === "string" ? q : "", count: 0, results: [] };
+  const files = wsWalk("") || [];
+  const results = [];
+  for (const f of files) {
+    if (f.path.split("/").includes(".versions")) continue;
+    const nameHit = f.name.toLowerCase().includes(needle);
+    let contentHit = false;
+    if (!nameHit && f.kind === "doc" && typeof f.size === "number"
+        && f.size <= WS_SEARCH_MAX_CONTENT_BYTES) {
+      const full = resolveSafe(f.path);
+      if (full) {
+        try {
+          const text = fs.readFileSync(full, "utf8");
+          contentHit = text.toLowerCase().includes(needle);
+        } catch { /* 读失败跳过内容匹配 */ }
+      }
+    }
+    if (nameHit || contentHit)
+      results.push({ path: f.path, size: f.size, mtime: f.mtime,
+        match: nameHit ? "name" : "content" });
+  }
+  results.sort((a, b) => a.path.localeCompare(b.path));
+  return { q, count: results.length, results };
+}
 // 项目 = 工作区顶层目录
 function listProjects() {
   const items = wsList("") || [];
@@ -648,11 +738,12 @@ function listOutputs(kind) {
   return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc");
 }
 
-// 成员在岗统计（任务 #284）：
-// 每次 /api/state 刷新时，把各成员 lastSeen 记一笔采样进 heartbeat-log.json（只追加，
-// 一行一个 JSON：{at, name, lastSeenAt}；at 为采样时刻，lastSeenAt 为该成员当时的
-// lastSeen，缺失记 null）。采样只在有人打开控制台时发生（/api/state 由控制台
-// 10 秒刷新触发），长期采样源下轮再定——这是本实现的已知局限。
+// 成员在岗统计（任务 #284，定时采样见任务 #318）：
+// 每次 /api/state 刷新时，以及服务端 4 分钟定时器每节拍（sampleUptime，
+// 与告警历史主动采样同一节拍），把各成员 lastSeen 记一笔采样进
+// heartbeat-log.json（只追加，一行一个 JSON：{at, name, lastSeenAt}；
+// at 为采样时刻，lastSeenAt 为该成员当时的 lastSeen，缺失记 null）。
+// 局限：采样由服务端定时器驱动，无人打开控制台也采样。
 // GET /api/member 返回该成员 uptime24h 与 uptime7d：采样窗口内，采样时刻与
 // lastSeen 相距 ≤10 分钟（PRESENT_MS）的采样占该窗口内该成员全部采样的比例；
 // 窗口内无采样返回 null。损坏的行（解析失败）读日志时直接跳过。
@@ -1819,7 +1910,7 @@ const server = http.createServer((req, res) => {
   // 替换后再建任务；缺值或非数字回 400 不建任务；审计记替换后的值。
   if (url.pathname === "/api/templates" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(readTemplates()));
+    return res.end(JSON.stringify(readTemplates().map(templateView)));
   }
   if (url.pathname === "/api/templates" && req.method === "POST") {
     readJsonBody(req, res, 200000, (input) => {
@@ -1830,8 +1921,18 @@ const server = http.createServer((req, res) => {
       if (list.some((t) => t.name === input.name)) {
         res.writeHead(400); return res.end('{"error":"template name already exists"}');
       }
+      // 任务 #322：position 可选；空或缺失为不绑定，超 20 字符回 400。
+      let position = null;
+      if (input.position !== undefined) {
+        const pr = templatePositionNorm(input.position);
+        if (!pr.ok) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: pr.error }));
+        }
+        position = pr.position;
+      }
       const tpl = { id: list.reduce((m, t) => Math.max(m, t.id || 0), 0) + 1,
-        name: input.name, title: input.title, body: input.body,
+        name: input.name, title: input.title, body: input.body, position,
         createdAt: new Date().toISOString() };
       list.push(tpl);
       writeTemplates(list);
@@ -1848,6 +1949,49 @@ const server = http.createServer((req, res) => {
     writeTemplates(list.filter((t) => t.id !== id));
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ deleted: id }));
+  }
+  // 任务 #322：PATCH /api/templates/:id 改模板——name/title/body/position
+  // 均为可选，只改提供的字段；不带 position 时保持原值，带空串/null 则清除
+  // 绑定；position 超 20 字符或非字符串回 400；name 改名不得与他人重名。
+  {
+    const m = url.pathname.match(/^\/api\/templates\/(\d+)$/);
+    if (m && req.method === "PATCH") {
+      const id = Number(m[1]);
+      readJsonBody(req, res, 200000, (input) => {
+        const list = readTemplates();
+        const tpl = templateById(list, id);
+        if (!tpl) { res.writeHead(404); return res.end('{"error":"no template"}'); }
+        for (const k of ["name", "title", "body"]) {
+          if (input[k] !== undefined && !nonEmptyString(input[k])) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: k + " must be a non-empty string" }));
+          }
+        }
+        if (input.name !== undefined
+          && list.some((t) => t.id !== id && t.name === input.name)) {
+          res.writeHead(400); return res.end('{"error":"template name already exists"}');
+        }
+        let position = typeof tpl.position === "string" ? tpl.position : null;
+        if (input.position !== undefined) {
+          const pr = templatePositionNorm(input.position);
+          if (!pr.ok) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: pr.error }));
+          }
+          position = pr.position;
+        }
+        const next = templateView({ ...tpl,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.body !== undefined ? { body: input.body } : {}),
+          position });
+        list.splice(list.indexOf(tpl), 1, next);
+        writeTemplates(list);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(next));
+      });
+      return;
+    }
   }
   {
     const m = url.pathname.match(/^\/api\/templates\/(\d+)\/dispatch$/);
@@ -2071,6 +2215,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(wsUsage()));
   }
+  // 工作区文件搜索（任务 #315）：GET /api/ws/search?q=，见 wsSearch。
+  // q 缺失或空白、或无匹配时都返回空列表，不报错；只读，不记审计。
+  if (url.pathname === "/api/ws/search" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(wsSearch(url.searchParams.get("q"))));
+  }
   // 共享工作区清理（任务 #277）：POST /api/ws/cleanup {dir, days}，见 wsCleanupTopDir。
   // dir 必须为顶层目录名（不含 /、\，不是 . 或 ..），不存在回 404；
   // days 缺省 30，须为不小于 0 的有限数；非法回 400。删完记一条审计 ws.cleanup。
@@ -2134,7 +2284,8 @@ const server = http.createServer((req, res) => {
 // 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
 // 直接运行（node server.mjs）时行为不变。
 export { computeAlerts, buildAlerts, sampleAlertsHistory, updateAlertsHistory,
-  alertFingerprint, alertTaskId, listAlertsHistory, soulDispatchBody, soulView };
+  alertFingerprint, alertTaskId, listAlertsHistory, soulDispatchBody, soulView, wsSearch,
+  sampleUptime, appendHeartbeatSamples, memberUptime };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
@@ -2148,6 +2299,7 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   // 再跑自动改派；不新增进程与触发器。
   const autoReassignTimer = setInterval(() => {
     sampleAlertsHistory();
+    sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
     runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
   }, AUTO_REASSIGN_INTERVAL_MS);
   autoReassignTimer.unref();
