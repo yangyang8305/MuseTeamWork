@@ -32,6 +32,11 @@
 //   档案存控制台目录 profiles.json（显示名、职位、职责一句话）；改名与改职位
 //   记审计 profile.updated；成员墙与 /api/member 返回显示名与职位，未设档案
 //   时显示系统名；职位预设财务/技术/管理/秘书/宣发，可自定义。
+// 任务 #291：任务模板变量占位符（见 templateVars、renderTemplateBody 与
+//   POST /api/templates/:id/dispatch 的 vars 入参）：模板正文支持 {{a}}、
+//   {{b}} 等数字占位符，派发时入参 vars 给出取值，替换后再建任务；缺值或
+//   非数字回 400 不建任务；审计 template.dispatch 的 detail 记替换后的值；
+//   无占位符的模板行为不变（不读 vars、不改审计与响应）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -154,6 +159,7 @@ function writeReviews(r) {
 // 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
 // name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
 // 派发失败（中转返回错误）不写本地、不改模板。
+// 任务 #291：正文可含 {{a}}、{{b}} 等数字占位符，见 templateVars/renderTemplateBody。
 function readTemplates() {
   try {
     const v = JSON.parse(fs.readFileSync(TEMPLATES_FILE, "utf8"));
@@ -165,6 +171,43 @@ function writeTemplates(list) {
 }
 function templateById(list, id) {
   return list.find((t) => t.id === id) || null;
+}
+// 任务模板变量占位符（任务 #291）：占位符形如 {{a}}、{{b}}，名字为
+// [A-Za-z_][A-Za-z0-9_]*，花括号内可有空白。取值只接受数字（number，或
+// 纯数字字符串如 "5"、"-3"、"2.5"，前后空白允许）；其余一律视为无效。
+// renderTemplateBody 返回 { ok: true, body, values }（values 为名字到替换
+// 后文本的有序记录）或 { ok: false, missing, invalid }，调用方据此回 400。
+const TEMPLATE_VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+function templateVars(body) {
+  const names = [];
+  for (const m of String(body).matchAll(TEMPLATE_VAR_RE)) {
+    if (!names.includes(m[1])) names.push(m[1]);
+  }
+  return names;
+}
+function isTemplateNumber(v) {
+  if (typeof v === "number") return Number.isFinite(v);
+  if (typeof v === "string" && v.trim() !== "") {
+    return /^-?\d+(\.\d+)?$/.test(v.trim());
+  }
+  return false;
+}
+function renderTemplateBody(body, vars) {
+  const names = templateVars(body);
+  if (names.length === 0) return { ok: true, body, values: [] };
+  const obj = vars !== null && typeof vars === "object" && !Array.isArray(vars) ? vars : {};
+  const missing = names.filter((n) =>
+    obj[n] === undefined || obj[n] === null
+    || (typeof obj[n] === "string" && obj[n].trim() === ""));
+  const invalid = names.filter((n) =>
+    !missing.includes(n) && !isTemplateNumber(obj[n]));
+  if (missing.length || invalid.length) return { ok: false, missing, invalid };
+  const values = names.map((n) => ({
+    name: n, text: typeof obj[n] === "number" ? String(obj[n]) : obj[n].trim(),
+  }));
+  const byName = new Map(values.map((v) => [v.name, v.text]));
+  const rendered = String(body).replace(TEMPLATE_VAR_RE, (_m, name) => byName.get(name));
+  return { ok: true, body: rendered, values };
 }
 // 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
 // 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
@@ -1360,6 +1403,8 @@ const server = http.createServer((req, res) => {
   }
   // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
   // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。
+  // 任务 #291：dispatch 入参 vars 给占位符取值，正文按 renderTemplateBody
+  // 替换后再建任务；缺值或非数字回 400 不建任务；审计记替换后的值。
   if (url.pathname === "/api/templates" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(readTemplates()));
@@ -1405,6 +1450,18 @@ const server = http.createServer((req, res) => {
         if (!(d.agents || []).some((a) => a.name === agent)) {
           res.writeHead(400); return res.end('{"error":"unknown agent"}');
         }
+        // 任务 #291：数字占位符替换——缺值或非数字回 400，不建任务。
+        const rendered = renderTemplateBody(tpl.body, input.vars);
+        if (!rendered.ok) {
+          if (rendered.missing.length) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "missing template vars",
+              vars: rendered.missing }));
+          }
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "non-numeric template vars",
+            vars: rendered.invalid }));
+        }
         // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计。
         const gate = checkMemberLiveness(d, agent);
         if (!gate.ok) {
@@ -1418,7 +1475,7 @@ const server = http.createServer((req, res) => {
         let created;
         try {
           created = await busCall("bus_create_task",
-            { agent: CONSOLE_AGENT, assignee: agent, title: tpl.title, body: tpl.body });
+            { agent: CONSOLE_AGENT, assignee: agent, title: tpl.title, body: rendered.body });
         } catch (e) {
           console.error("template dispatch failed:", e.message);
           res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
@@ -1427,10 +1484,15 @@ const server = http.createServer((req, res) => {
         if (!taskId) {
           res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
         }
+        // 任务 #291：审计记替换后的占位符值；无占位符时 detail 与原来完全一致。
+        const auditDetail = `派发任务 #${taskId} 给 ${agent}（模板 ${tpl.name}）`
+          + (rendered.values.length
+            ? `，占位符 ${rendered.values.map((v) => `${v.name}=${v.text}`).join("，")}` : "");
         appendAudit("template.dispatch", `template:${tpl.id}`,
-          `派发任务 #${taskId} 给 ${agent}（模板 ${tpl.name}）`, auditActor(input));
+          auditDetail, auditActor(input));
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id: taskId, taskId, assignee: agent, title: tpl.title }));
+        res.end(JSON.stringify({ id: taskId, taskId, assignee: agent,
+          title: tpl.title, body: rendered.body }));
       });
       return;
     }

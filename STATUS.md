@@ -877,3 +877,22 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 13 小时）、worker-02 12%（asof 12-01 04:56，约 14 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复；curl 须走 egress 代理 3130 端口（带认证）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 19:49–19:59 JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
+- 轮次开头验收（上一轮 18:49 派出的四件全部核对实际产出）：
+  - #290（worker-02，成员档案界面）：取回 console-member-profiles.html.b64，解码 99499 字节 sha256 3be1e260…与回报逐字一致；内联 JS 抽出后 node --check 通过；与 v15 console.html diff 仅档案相关处（成员墙显示名为主+系统名小字+职位徽标、详情页显示名/职位/职责+编辑区调 POST /api/profiles、保存后安静重取详情）。
+  - #291（worker-01，模板占位符服务端）：取回 server-template-vars.mjs.b64（解码 89883 字节 sha256 0cb0167d…）与 tests/test_console_template_vars.mjs.b64（解码 10479 字节 sha256 f7bda39d…），均与回报逐字一致；node --check 通过；与 v15 server.mjs diff 只动模板变量相关处（templateVars/renderTemplateBody、dispatch 的 vars 校验与替换后正文、审计 detail 追加占位符值、响应加 body 字段）；测试独立复跑 10/10，#240 模板回归 11/11 对新服务端复跑全过。
+  - #292（worker-01，看门狗双实例诊断）：取证四件均已上报——看门狗正文确有 pgrep guard（步骤 0）、本机无重复定时任务（仅两个 Hatch 舰队定时任务）、#287 并行时间 17:51–17:53 JST、消息 #337 原文未取到（bus_inbox 只返最近 50 条且不带 seq）。局限已记：pgrep 进程证据在隔离 exec 环境执行，其进程表不等于看门狗主机进程表，此项不成立；根因仍未钉死，最可能的是重叠的 agent 会话各跑了一份守听。结论已记进 PRODUCT.md 缺陷清单与队列。
+  - #293（worker-02，冒烟 v）：fleet-ws smoke-20261201v.txt（37 字节）自算 sha256 c1ec475e…，回写文件 smoke-20261201v-result.txt 内容逐字一致。
+- 控制台 v16 部署上线（成员档案界面 + 模板占位符服务端，A7A 8380）：部署前 A7A 现网 md5 与本地 v15 一致无漂移（server 5d68d2b3…、console 913c8933…），备份 .bak-v16，推上后 md5 一致（server 34d6931f…、console 94f38b5b…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（99499 字节）、/api/state seq 1450 与中转 headSeq 一致，数据是活的；/api/profiles 200（5 个职位预设）、/api/member 带 displayName 与 position 字段（嵌于 member 对象内）、/api/alerts 0 告警。PRODUCT.md 成员档案项闭合（注：验收里“控制台改 worker-01 显示名与职位”一步尚未实操——接口与界面已验证可用，改名会动真实成员档案，留待主人或下轮在控制台实操后补记）。
+- 模板占位符现网验收闭合：新建含 {{a}}+{{b}} 的模板 id 2，经 POST /api/templates/2/dispatch 填 17/25 派发，中转任务 #294 正文为“算 17 加 25，只回答案数字。”，worker-01 完成答案 42（消息 #342）；缺值派发回 400（missing template vars，vars [b]）；审计首条 template.dispatch 记“占位符 a=17，b=25”。PRODUCT.md 该项闭合。v16 基线已放中转共享区 server-v16.mjs.b64 / console-v16.html.b64。
+- 本轮新功能推进：队列首项「工作区文件版本保留」拆成两件派发：#295（worker-01，fleet-ws 服务端：PUT 覆盖存旧版 + GET /versions + GET /version，测试 ≥8 项）与 #296（worker-02，控制台代理 /api/ws/versions + /api/ws/version + 浏览器版本列表与取回，测试 ≥8 项、桩测试 ≥6 项）；基线 fleet-ws-v1.mjs.b64（4231 字节 sha256 26216dce…，总管从 A7A 取回）与 server-v16.mjs.b64 / console-v16.html.b64 已放中转共享区。队列次项「看门狗防重叠加固」派发 #297（worker-01：watch.sh 加 flock 锁 + 模拟重叠验证 + 更新接入模板 watch-template.sh）。另派冒烟 #298（worker-02，fleet-ws smoke-20261201w.txt 37 字节 sha256 6d43072b…）。四件分属两号各 2 件，未超 MAX_HELD=3；#295/#296 已被脚本领取，#297/#298 排队中。部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：收件箱分页与按 seq 取消息（bus_inbox 只返最近 50 条且不带 seq，#292 取证无法定位 #337 原文；加 since/limit 参数，控制台可翻页/定位）。
+- 冒烟测试（真实系统，本轮）：#298 已派发（见上），回写核对交下一轮开头；上轮冒烟 #293 本轮已核对通过（见上）。另：本轮初 fleet_file.py put 中转共享区时未再遇 ConnectionResetError。
+- 测试套件：Python 全套 114 项全过（0.483 秒）；node 层 `cd verify && node --test test_*.mjs` 18 个文件、148 项全过 0 失败（新增 test_console_template_vars.mjs 10 项）。tests/README.md 对应表与计数已更新（模板占位符一行新增；注：控制台派发界面尚未加占位符填值框，本轮验收走 API，界面填值下轮补）。教训：往 verify/ 放文件时只放 test_*.mjs 与头注约定的 server-*.mjs 夹具快照，本轮一次把服务端文件误命名成 test_server_template_vars_tmp.mjs 已删。交付版 server-template-vars.mjs（verify/，测试夹具快照）与 test_console_template_vars.mjs 已进仓库。
+- 待审队列：本轮经控制台过审 #290/#291/#292/#293/#294（写回路径已核对：中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 298，open 4（#295/#296 claimed，#297/#298 queued），done 272，cancelled 22。
+- 用量：worker-01 10%（asof 12-01 05:52，约 14 小时）、worker-02 12%（asof 12-01 04:56，约 15 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。
+- 无需主人决定的事：无账号需要他点设置或确认。

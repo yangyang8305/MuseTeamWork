@@ -370,7 +370,11 @@ function renderAgents(){
   $('agents').innerHTML = state.agents.map(a => {
     const usage = (state.usage.members || []).find(m => m.name === a.name);
     const tasks = a.currentTasks.length ? a.currentTasks.map(t => `#${t.id} ${esc(t.title)}`).join('<br>') : '<span class="muted">空闲</span>';
-    return `<div class="agent"><span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(a.name)}</span><span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span><br>
+    // 成员档案（#290）：显示名为主，系统名 worker-NN 保留为小字标识；未设档案时显示名即系统名；有职位时加职位徽标。
+    const disp = a.displayName || a.name;
+    const sysTag = disp !== a.name ? ` <span class="muted" style="font-size:12px">${esc(a.name)}</span>` : '';
+    const posTag = a.position ? `<span class="pill">${esc(a.position)}</span>` : '';
+    return `<div class="agent"><span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}<br>
       <span class="muted">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</span><br>
       <span style="font-size:13px">${tasks}</span>
       ${usage ? `<div class="muted" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="bar"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
@@ -414,6 +418,11 @@ async function openMemberDetail(name){
   switchTab('member');
   await loadMemberDetail(name, false);
 }
+/* ---------- member profile (#290) ---------- */
+// 职位预设与服务端 PROFILE_POSITIONS 一致（财务/技术/管理/秘书/宣发），可自定义输入任意职位。
+// 服务端 GET /api/profiles 返回最新预设列表，到手后覆盖此处缺省值。
+let profilePositions = ['财务', '技术', '管理', '秘书', '宣发'];
+let profileSavedMsg = ''; // 保存成功后在下一次详情渲染里显示一次，随后清空
 async function loadMemberDetail(name, quiet){
   const my = ++memberReq;
   const box = $('member-detail');
@@ -423,13 +432,56 @@ async function loadMemberDetail(name, quiet){
     if (!r.ok) throw new Error('成员详情读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== memberReq || detailMember !== name) return;
-    renderMemberDetail(d);
+    // 成员档案：职责与职位预设取自 GET /api/profiles；接口失败不阻塞详情展示，编辑区会提示不可用。
+    let prof = null;
+    try {
+      const pr = await fetch('/api/profiles');
+      if (pr.ok) {
+        const pj = await pr.json();
+        prof = (pj.profiles || []).find(p => p.name === name) || null;
+        if (Array.isArray(pj.positions) && pj.positions.length) profilePositions = pj.positions;
+      }
+    } catch (e) { /* 档案接口不可用时详情页仍可展示 */ }
+    if (my !== memberReq || detailMember !== name) return;
+    renderMemberDetail(d, prof);
   } catch (e) {
     if (detailMember !== name) return;
     if (!quiet) box.innerHTML = '读取失败：' + esc(e.message);
   }
 }
-function renderMemberDetail(d){
+function profileEditHtml(m, prof){
+  // 编辑区：显示名、职位下拉（含自定义输入）、职责一句话；未设头像时不画头像占位（头像另做）。
+  const cur = (prof && prof.position) || m.position || '';
+  const isPreset = profilePositions.includes(cur);
+  const opts = `<option value="">未设</option>` + profilePositions.map(p => `<option value="${esc(p)}"${p === cur ? ' selected' : ''}>${esc(p)}</option>`).join('') +
+    `<option value="__custom"${cur && !isPreset ? ' selected' : ''}>自定义…</option>`;
+  const msg = profileSavedMsg; profileSavedMsg = '';
+  return `<h3 class="sub">成员档案</h3><div class="ev">` +
+    `<label>显示名 <input id="profile-displayname" value="${esc((prof && prof.displayName) || (m.displayName !== m.name ? m.displayName : ''))}" placeholder="未填则显示系统名" style="width:180px"></label><br>` +
+    `<label>职位 <select id="profile-position">${opts}</select> <input id="profile-position-custom" value="${esc(cur && !isPreset ? cur : '')}" placeholder="自定义职位" style="width:120px;${cur && !isPreset ? '' : 'display:none'}"></label><br>` +
+    `<label>职责 <input id="profile-duty" value="${esc(prof && prof.duty ? prof.duty : '')}" placeholder="一句话职责" style="width:280px"></label><br>` +
+    `<button class="pbtn" id="profile-save">保存档案</button> <span id="profile-msg" class="muted">${esc(msg)}</span></div>`;
+}
+async function saveProfile(name){
+  const msg = $('profile-msg');
+  const dn = (($('profile-displayname') || {}).value || '').trim();
+  const sel = $('profile-position');
+  let pos = sel ? sel.value : '';
+  if (pos === '__custom') pos = (($('profile-position-custom') || {}).value || '').trim();
+  if (msg) msg.textContent = '保存中…';
+  try {
+    const r = await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, displayName: dn || null, position: (pos || '').trim() || null, duty: (($('profile-duty') || {}).value || '').trim() || null }) });
+    if (!r.ok) throw new Error('保存失败（' + r.status + '）');
+    await r.json();
+    // 服务端：显示名/职位变化记审计 profile.updated；只改职责或无变化不记审计。
+    profileSavedMsg = '已保存（显示名/职位变化已记审计 profile.updated）';
+    loadMemberDetail(name, true); // 安静重取，刷新显示名、职位徽标与职责
+  } catch (e) {
+    if (msg) msg.textContent = '保存失败：' + e.message;
+  }
+}
+function renderMemberDetail(d, prof){
   const m = d.member || {};
   const tasks = d.tasks || {};
   const active = Array.isArray(tasks.active) ? tasks.active : [];
@@ -445,8 +497,12 @@ function renderMemberDetail(d){
       : `领取 ${t.claimedAt ? jst(t.claimedAt) : jst(t.createdAt)} · 已进行 ${fmtDur(end - start)}`;
     return taskLine(t, meta);
   };
+  const disp = m.displayName || m.name || detailMember;
+  const sysTag = disp !== (m.name || detailMember) ? ` <span class="muted" style="font-size:13px">${esc(m.name || detailMember)}</span>` : '';
+  const duty = prof && prof.duty ? prof.duty : null;
   $('member-detail').innerHTML =
-    `<div style="margin-bottom:10px"><strong style="font-size:16px">${esc(m.name || detailMember)}</strong> <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span><br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span></div>` +
+    `<div style="margin-bottom:10px"><strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
+    profileEditHtml(m, prof) +
     `<h3 class="sub">在岗统计</h3><div class="ev">24小时在岗率 ${fmtUptime(d.uptime24h)} · 7天在岗率 ${fmtUptime(d.uptime7d)}<br><span class="muted">采样局限：只在有人打开控制台时采样（控制台刷新时记一笔），无人打开时无采样；在岗口径为采样时刻 lastSeen 距采样时刻≤10 分钟的采样占比；无采样时显示“暂无采样”。</span></div>` +
     `<h3 class="sub">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="muted">无</span>') +
     `<h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') +
@@ -455,6 +511,11 @@ function renderMemberDetail(d){
     `<h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}</div>`;
   drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
   $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
+  // 成员档案编辑区事件：职位选“自定义…”时显示自定义输入；点保存调 POST /api/profiles。
+  const posSel = $('profile-position'), posCust = $('profile-position-custom');
+  if (posSel && posCust) posSel.onchange = () => { posCust.style.display = posSel.value === '__custom' ? '' : 'none'; };
+  const saveBtn = $('profile-save');
+  if (saveBtn) saveBtn.onclick = () => saveProfile(m.name || detailMember);
 }
 $('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
