@@ -51,8 +51,24 @@
 //   从最新端截取，缺省 50；非法 since 按缺省、非法 limit 回落 50。
 //   控制台翻页只是浏览，不改动中转侧已读状态（已读仍由控制台本地
 //   localStorage 记）。读文件失败回 502；其余路由不受影响。
+// 任务 #309：告警历史主动采样（见 sampleAlertsHistory）：每 4 分钟与自动改派
+//   同节拍，对当前告警集做一次历史采样——与 /api/alerts 同一套 computeAlerts
+//   与 updateAlertsHistory、同一指纹规则；无人调 /api/alerts 时历史也不留空。
+//   不新增进程与触发器；采样失败只记日志。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
+// 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
+//   avatars/，每成员一份，覆盖即换；/api/member 返回加 avatarUrl，未设为空；
+//   操作记审计 avatar.updated；超 512KB 回 413 avatar too big，与 #307 界面约定一致）。
+// 任务 #312：成员 SOUL 编辑与下发服务端（见 readSouls、soulView 与
+//   GET/POST /api/soul、POST /api/soul/dispatch、POST /api/soul/receipt）：
+//   SOUL 全文存控制台目录 souls.json（每成员一份）；GET 返回 SOUL 与下发状态
+//   （未下发／待确认／已生效、最近下发时间）；POST 保存后下发状态回到未下发；
+//   dispatch 经 console 号 bus_create_task 建任务，正文含新 SOUL 全文，成员把
+//   SOUL 写入自己的设定文件后回执；回执（显式接口，或 GET 自动核对已完成的
+//   下发任务）把状态置已生效并记时间；保存记审计 soul.updated，下发记审计
+//   soul.dispatched，回标记审计 soul.receipt，静默成员拒绝下发记审计
+//   soul.dispatch-refused（在岗预检沿用 #271 的 checkMemberLiveness）。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
@@ -72,8 +88,14 @@ const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
 const AUDIT_FILE = path.join(DIR, "audit.json");
+const AVATARS_DIR = path.join(DIR, "avatars");
+const AVATAR_MAX_BYTES = 512 * 1024; // 解码后头像上限 512KB（任务 #310）
+const AVATAR_MAX_BODY = 2 * 1024 * 1024; // 请求体上限：512KB 图片的 base64 约 700KB，留余量
+const AVATAR_EXT = { png: "png", jpeg: "jpg", webp: "webp", gif: "gif" };
 const HEARTBEAT_LOG_FILE = path.join(DIR, "heartbeat-log.json");
 const PROFILES_FILE = path.join(DIR, "profiles.json");
+const SOULS_FILE = path.join(DIR, "souls.json"); // 成员 SOUL 全文（任务 #312）
+const SOUL_MAX_BODY = 200000; // POST /api/soul 请求体上限：SOUL 全文约几 KB，留足余量
 const PROFILE_POSITIONS = ["财务", "技术", "管理", "秘书", "宣发"];
 const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
 const HTML_FILE = path.join(DIR, "console.html");
@@ -353,10 +375,64 @@ function updateAlertsHistory(alerts, now) {
   writeAlertsHistory(history);
   return history;
 }
+// 成员头像（任务 #310）：只收 png/jpeg/webp/gif（按文件头嗅探，不信扩展名），
+// 存控制台目录 avatars/，每成员一份（文件名 = encodeURIComponent(name).<ext>，
+// 覆盖时先删该成员旧头像再写新文件）；/api/member 的 avatarUrl 未设为空串。
+function avatarType(buf) {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpeg";
+  if (buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") return "webp";
+  if (buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a")) return "gif";
+  return null;
+}
+function avatarFileBase(name) {
+  return encodeURIComponent(name);
+}
+function findAvatar(name) {
+  try {
+    const base = avatarFileBase(name);
+    for (const f of fs.readdirSync(AVATARS_DIR)) {
+      if (f === base || f.startsWith(base + ".")) {
+        const ext = f.slice(base.length + 1);
+        const type = Object.keys(AVATAR_EXT).find((t) => AVATAR_EXT[t] === ext);
+        if (type) return { file: path.join(AVATARS_DIR, f), name: f, type };
+      }
+    }
+  } catch { /* 目录不存在即无头像 */ }
+  return null;
+}
+function avatarUrlFor(name) {
+  return findAvatar(name) ? `/api/avatar?name=${encodeURIComponent(name)}` : "";
+}
+function saveAvatar(name, buf, type) {
+  fs.mkdirSync(AVATARS_DIR, { recursive: true });
+  const old = findAvatar(name);
+  if (old) { try { fs.unlinkSync(old.file); } catch { /* 旧文件删不掉也不阻塞新写 */ } }
+  const file = path.join(AVATARS_DIR, `${avatarFileBase(name)}.${AVATAR_EXT[type]}`);
+  fs.writeFileSync(file, buf);
+  return file;
+}
 function listAlertsHistory() {
   return readAlertsHistory().slice()
     .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))
       || String(b.firstSeen).localeCompare(String(a.firstSeen)));
+}
+// 任务 #309：告警历史主动采样：对当前告警集做一次历史采样，沿用
+// updateAlertsHistory 与指纹规则（level:kind:agent[:taskId]）：新告警记
+// firstSeen、消失的记 clearedAt。无参时算当前告警集（定时器用）；传
+// alerts/nowISO 时直接采样给定集合与时刻（单体测试用可控采样）。
+// 静默只抑制通知、不影响历史：采样不读静默，静默期内行为不变。
+// 失败只记日志、不抛错，不影响本轮自动改派与控制台本身。
+function sampleAlertsHistory(alerts, nowISO) {
+  try {
+    const list = alerts ?? computeAlerts().alerts;
+    const now = nowISO ?? new Date(Date.now()).toISOString();
+    updateAlertsHistory(list, now);
+    return { ok: true, sampled: list.length };
+  } catch (e) {
+    console.error("alert history sample failed:", e.message);
+    return { ok: false, error: e.message };
+  }
 }
 function listSilences(nowMs) {
   const live = readSilences().filter((s) => Date.parse(s.until) > nowMs);
@@ -626,6 +702,60 @@ function profileView(name, list) {
   const p = profileByName(list || readProfiles(), name);
   return { displayName: (p && p.displayName) || name, position: (p && p.position) || null };
 }
+// 成员 SOUL（任务 #312）：souls.json 存数组，每成员一条
+// {name, soul, status, taskId, dispatchedAt, effectiveAt, updatedAt}，
+// status 为“未下发”/“待确认”/“已生效”；文件不存在或内容无效时视为空数组。
+// 保存新 SOUL 后状态回到“未下发”（旧下发任务不再对应新文本），最近下发时间
+// dispatchedAt 保留为历史；文本不变的重复保存不改状态、不记审计。
+function readSouls() {
+  try {
+    const v = JSON.parse(fs.readFileSync(SOULS_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeSouls(list) {
+  fs.writeFileSync(SOULS_FILE, JSON.stringify(list, null, 2));
+}
+function soulByName(list, name) {
+  return list.find((r) => r.name === name) || null;
+}
+function soulView(rec, name) {
+  if (!rec) return { name: name || "", soul: "", status: "未下发", taskId: null,
+    dispatchedAt: null, lastDispatchedAt: null, effectiveAt: null, updatedAt: null };
+  return { name: rec.name, soul: rec.soul || "", status: rec.status || "未下发",
+    taskId: rec.taskId ?? null, dispatchedAt: rec.dispatchedAt ?? null,
+    lastDispatchedAt: rec.dispatchedAt ?? null, effectiveAt: rec.effectiveAt ?? null,
+    updatedAt: rec.updatedAt ?? null };
+}
+// 下发任务正文：含新 SOUL 全文，成员把 SOUL 写入自己的设定文件后回执。
+function soulDispatchBody(name, soul) {
+  return `SOUL 下发：请把以下 SOUL 全文写入你自己的设定文件（SOUL.md），完成后回执。\n\n新 SOUL 全文：\n---\n${soul}\n---\n\n回执：写入并确认生效后，把本任务标为完成（或回复“SOUL 已生效”），控制台会把 ${name} 的 SOUL 状态置为已生效。`;
+}
+// 回执处理：下发任务已完成时把状态置已生效并记时间、记一条 soul.receipt 审计。
+// 只处理 status 为“待确认”且 taskId 相符的记录；其余情况返回 null（不改动）。
+function markSoulEffective(name, task, via) {
+  const list = readSouls();
+  const rec = soulByName(list, name);
+  if (!rec || rec.status !== "待确认" || rec.taskId !== task.id) return null;
+  const now = new Date().toISOString();
+  rec.status = "已生效";
+  rec.effectiveAt = (task.updatedAt && Date.parse(task.updatedAt))
+    ? task.updatedAt : now;
+  rec.updatedAt = now;
+  writeSouls(list);
+  appendAudit("soul.receipt", `member:${name}`,
+    `成员回执${via ? `（${via}）` : ""}：SOUL 下发任务 #${task.id} 已完成，SOUL 已生效`, "系统");
+  return rec;
+}
+// GET /api/soul 时自动核对：待确认的下发任务已在中转完成，即按回执处理。
+function refreshSoulStatus(name) {
+  const rec = soulByName(readSouls(), name);
+  if (!rec || rec.status !== "待确认" || !rec.taskId) return rec;
+  const d = readData();
+  const task = (d.tasks || []).find((t) => t.id === rec.taskId);
+  if (task && task.status === "done") return markSoulEffective(name, task, "自动核对");
+  return rec;
+}
 function buildState(urgencyFilter) {
   const d = readData();
   const now = Date.now();
@@ -687,7 +817,8 @@ const SILENT_MS = 40 * 60 * 1000;
 const STUCK_MS = 30 * 60 * 1000;
 const QUEUED_MS = 15 * 60 * 1000;
 const LEASE_WARN_MS = 30 * 60 * 1000;
-function buildAlerts() {
+// 任务 #309：只算当前告警集，不写历史（供 buildAlerts 与主动采样共用）。
+function computeAlerts() {
   const d = readData();
   const now = Date.now();
   const usage = readUsage();
@@ -738,6 +869,10 @@ function buildAlerts() {
   }
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
+  return { alerts, alertAt, now };
+}
+function buildAlerts() {
+  const { alerts, alertAt, now } = computeAlerts();
   // 任务 #245：每次算告警都记历史（仍在报的更新、消失的写 clearedAt）。
   updateAlertsHistory(alerts, new Date(now).toISOString());
   return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: alerts.length,
@@ -868,6 +1003,7 @@ function memberDetail(name) {
       body: (m.body || m.text || "").slice(0, 200) }));
   const pv = profileView(name);
   return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+      avatarUrl: avatarUrlFor(name),
       lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS },
     uptime24h: memberUptime(name, UPTIME_DAY_MS, now),
     uptime7d: memberUptime(name, 7 * UPTIME_DAY_MS, now),
@@ -1480,6 +1616,203 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // 成员 SOUL（任务 #312）：GET /api/soul?name= 返回 SOUL 与下发状态；
+  // POST /api/soul {name, soul, by} 保存（新文本则状态回未下发）；POST
+  // /api/soul/dispatch {name, by} 经 console 号建任务下发；POST
+  // /api/soul/receipt {name, taskId, by} 成员回执后置已生效。
+  // 校验顺序与 #310 头像口一致：缺字段 400 → 非注册成员 400 → 无 SOUL 400；
+  // dispatch 另有：在岗预检不通过回 409（不建任务，只记拒绝审计）、已有
+  // 未完成的下发任务回 409、中转建任务失败回 502（不改状态、不记审计）。
+  if (url.pathname === "/api/soul" && req.method === "GET") {
+    const name = (url.searchParams.get("name") || "").trim();
+    if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
+    const d = readData();
+    if (!(d.agents || []).some((a) => a.name === name)) {
+      res.writeHead(400); return res.end('{"error":"no member"}');
+    }
+    const rec = refreshSoulStatus(name);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(soulView(rec, name)));
+  }
+  if (url.pathname === "/api/soul" && req.method === "POST") {
+    readJsonBody(req, res, SOUL_MAX_BODY, (input) => {
+      if (!nonEmptyString(input.name) || !nonEmptyString(input.soul)) {
+        res.writeHead(400); return res.end('{"error":"need name and soul"}');
+      }
+      const name = input.name.trim();
+      const soul = input.soul;
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === name)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      const now = new Date().toISOString();
+      const bytes = Buffer.byteLength(soul, "utf8");
+      const sha256 = crypto.createHash("sha256").update(soul, "utf8").digest("hex");
+      const list = readSouls();
+      const old = soulByName(list, name);
+      const changed = !old || old.soul !== soul;
+      const next = { name, soul,
+        status: changed ? "未下发" : (old.status || "未下发"),
+        taskId: changed ? null : (old.taskId ?? null),
+        dispatchedAt: old ? (old.dispatchedAt ?? null) : null,
+        effectiveAt: changed ? null : (old.effectiveAt ?? null),
+        updatedAt: now };
+      if (old) list.splice(list.indexOf(old), 1, next); else list.push(next);
+      try {
+        writeSouls(list);
+      } catch (e) {
+        console.error("soul save failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "soul write failed" }));
+      }
+      if (changed) appendAudit("soul.updated", `member:${name}`,
+        `更新 SOUL（${bytes} 字节，sha256 ${sha256}）`, auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, soul: soulView(next, name) }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/soul/dispatch" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async (input) => {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === name)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      const rec = soulByName(readSouls(), name);
+      if (!rec || !nonEmptyString(rec.soul)) {
+        res.writeHead(400); return res.end('{"error":"no soul"}');
+      }
+      if (rec.status === "待确认" && rec.taskId) {
+        const pending = (d.tasks || []).find((t) => t.id === rec.taskId);
+        if (pending && (pending.status === "queued" || pending.status === "claimed")) {
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "already dispatched",
+            taskId: rec.taskId, status: pending.status }));
+        }
+      }
+      // 任务 #271：在岗预检——静默超 30 分钟拒绝下发，只记一条拒绝审计。
+      const gate = checkMemberLiveness(d, name);
+      if (!gate.ok) {
+        appendAudit("soul.dispatch-refused", `member:${name}`,
+          livenessRefusalDetail(name, gate, "下发 SOUL"), auditActor(input));
+        res.writeHead(409);
+        return res.end(JSON.stringify({ error: "member-silent",
+          reason: gate.reason, agent: name, silentMinutes: gate.silentMinutes,
+          lastSeenAt: gate.lastSeenAt }));
+      }
+      const body = soulDispatchBody(name, rec.soul);
+      let created;
+      try {
+        created = await busCall("bus_create_task",
+          { agent: CONSOLE_AGENT, assignee: name,
+            title: `SOUL 更新：${name}`, body });
+      } catch (e) {
+        console.error("soul dispatch failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+      }
+      const taskId = created && (created.id ?? (created.task && created.task.id));
+      if (!taskId) {
+        res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+      }
+      const now = new Date().toISOString();
+      const bytes = Buffer.byteLength(rec.soul, "utf8");
+      const sha256 = crypto.createHash("sha256").update(rec.soul, "utf8").digest("hex");
+      const list = readSouls();
+      const cur = soulByName(list, name);
+      if (cur) {
+        cur.status = "待确认"; cur.taskId = taskId;
+        cur.dispatchedAt = now; cur.effectiveAt = null; cur.updatedAt = now;
+        writeSouls(list);
+      }
+      appendAudit("soul.dispatched", `member:${name}`,
+        `下发 SOUL 任务 #${taskId} 给 ${name}（${bytes} 字节，sha256 ${sha256}）`, auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, taskId, status: "待确认",
+        dispatchedAt: now, title: `SOUL 更新：${name}` }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/soul/receipt" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      const taskId = Number(input.taskId);
+      if (!name || !taskId) {
+        res.writeHead(400); return res.end('{"error":"need name and taskId"}');
+      }
+      const rec = soulByName(readSouls(), name);
+      if (!rec || rec.status !== "待确认" || rec.taskId !== taskId) {
+        res.writeHead(404); return res.end(JSON.stringify({ error: "no pending dispatch" }));
+      }
+      const d = readData();
+      const task = (d.tasks || []).find((t) => t.id === taskId);
+      if (!task) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+      if (task.status !== "done") {
+        res.writeHead(409);
+        return res.end(JSON.stringify({ error: "task not done",
+          taskId, status: task.status }));
+      }
+      const done = markSoulEffective(name, task, "成员回执");
+      if (!done) { res.writeHead(404); return res.end('{"error":"no pending dispatch"}'); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, taskId, status: "已生效",
+        effectiveAt: done.effectiveAt }));
+    });
+    return;
+  }
+  // 成员头像（任务 #310）：POST /api/avatar，base64 JSON {name, data}（与上传口
+  // 同一约定，见 #261）；GET /api/avatar?name= 返回图片原字节。
+  // 校验顺序：缺字段 400 → 非注册成员 400 → base64 非法 400 → 空文件 400 →
+  // 非图片 400 → 超 512KB 413 avatar too big（与 #307 界面约定一致）→ 写盘失败 502。
+  // 成功返回 {ok, name, avatarUrl, size, sha256, contentType}，并记一条审计
+  // avatar.updated；同成员覆盖旧头像，avatars/ 里每成员只留一份。
+  if (url.pathname === "/api/avatar" && req.method === "POST") {
+    readJsonBody(req, res, AVATAR_MAX_BODY, (input) => {
+      if (!nonEmptyString(input.name) || !nonEmptyString(input.data)) {
+        res.writeHead(400); return res.end('{"error":"need name and data"}');
+      }
+      const name = input.name.trim();
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === name)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      const b64 = String(input.data).trim();
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) {
+        res.writeHead(400); return res.end('{"error":"bad base64 data"}');
+      }
+      const buf = Buffer.from(b64, "base64");
+      if (buf.length === 0) { res.writeHead(400); return res.end('{"error":"empty file"}'); }
+      const type = avatarType(buf);
+      if (!type) { res.writeHead(400); return res.end('{"error":"bad image type"}'); }
+      if (buf.length > AVATAR_MAX_BYTES) {
+        res.writeHead(413); return res.end(JSON.stringify({ error: "avatar too big" }));
+      }
+      const contentType = `image/${type === "jpeg" ? "jpeg" : type}`;
+      const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+      try {
+        saveAvatar(name, buf, type);
+      } catch (e) {
+        console.error("avatar save failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "avatar write failed" }));
+      }
+      const avatarUrl = avatarUrlFor(name);
+      appendAudit("avatar.updated", `member:${name}`,
+        `上传头像 ${name}（${buf.length} 字节，${contentType}，sha256 ${sha256}）`, auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, avatarUrl, size: buf.length, sha256, contentType }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/avatar" && req.method === "GET") {
+    const name = (url.searchParams.get("name") || "").trim();
+    if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
+    const found = findAvatar(name);
+    if (!found) { res.writeHead(404); return res.end('{"error":"no avatar"}'); }
+    const buf = fs.readFileSync(found.file);
+    res.writeHead(200, { "Content-Type": `image/${found.type === "jpeg" ? "jpeg" : found.type}`,
+      "Content-Length": buf.length });
+    return res.end(buf);
+  }
   // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
   // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。
   // 任务 #291：dispatch 入参 vars 给占位符取值，正文按 renderTemplateBody
@@ -1798,15 +2131,24 @@ const server = http.createServer((req, res) => {
   res.writeHead(404);
   res.end('{"error":"no route"}');
 });
-server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
-// 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
-// 失败只记日志，不影响控制台本身。
-sendHeartbeat();
-const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
-hbTimer.unref();
-// 自动改派定时检查（任务 #266）：与心跳同节拍，不另起进程；
-// 失败只记日志，不影响控制台本身。
-const autoReassignTimer = setInterval(() => {
-  runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
-}, AUTO_REASSIGN_INTERVAL_MS);
-autoReassignTimer.unref();
+// 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
+// 直接运行（node server.mjs）时行为不变。
+export { computeAlerts, buildAlerts, sampleAlertsHistory, updateAlertsHistory,
+  alertFingerprint, alertTaskId, listAlertsHistory, soulDispatchBody, soulView };
+if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
+  server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
+  // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
+  // 失败只记日志，不影响控制台本身。
+  sendHeartbeat();
+  const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
+  hbTimer.unref();
+  // 自动改派定时检查（任务 #266）：与心跳同节拍，不另起进程；
+  // 失败只记日志，不影响控制台本身。
+  // 任务 #309：同一节拍里先做一次告警历史采样（sampleAlertsHistory），
+  // 再跑自动改派；不新增进程与触发器。
+  const autoReassignTimer = setInterval(() => {
+    sampleAlertsHistory();
+    runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
+  }, AUTO_REASSIGN_INTERVAL_MS);
+  autoReassignTimer.unref();
+}

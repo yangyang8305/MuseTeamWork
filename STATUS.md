@@ -960,3 +960,19 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 17 小时）、worker-02 12%（asof 12-01 04:56，约 18 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初又重启过，/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 须 chmod 700 否则 ssh_askpass 报 Permission denied），SSH 恢复；curl 走 egress 代理 3130 端口会回 407，控制台检查改用 python urllib 同一路。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 00:49–01:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初又重启过（uptime 约 3 分钟），/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh chmod 700），SSH 恢复。
+- 轮次开头验收（上一轮 22:49 派出的三件全部核对实际产出）：
+  - #312（worker-01，SOUL 服务端）：取回 server-soul.mjs.b64 与 tests/test_console_soul.mjs.b64。成员报的 sha256（093eebd3…f0aa、40c08890…77a1）是 .b64 文本的哈希（与 #224 同类情形，总管按 .b64 文本重算逐字对上）；解码后 server-soul.mjs 114832 字节 sha256 e852db0a…、测试 14920 字节 sha256 9e4fa912…。node --check 通过；与 A7A 现网 v19 server.mjs（取回核对 sha256 d67f39d0…9bbb）diff 217 行只动 SOUL 相关处；测试独立复跑 12/12。
+  - #313（worker-02，SOUL 界面）：取回 console-soul.html.b64，解码 121559 字节 sha256 abe0ecc5…与回报逐字一致；内联 JS node --check 通过；与 A7A 现网 v19 console.html（取回核对 sha256 d244c948…2418）diff 79 行只动 SOUL 相关处；桩测试 11 项（成员回报）。
+  - #314（worker-02，冒烟 z）：fleet-ws smoke-20261201z-result.txt 读回即源文件 sha256 4fc2e960…，与总管独立重算一致。
+- 控制台 v20 部署上线（成员 SOUL 编辑与下发，A7A 8380）：部署前现网 md5 与 v19 基线一致无漂移，备份 .bak-v20，推上后 md5 一致（server dac7a098…、console 5877a5d8…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（121559 字节）、/api/state seq 1586 与中转数据文件 seq 一致（events 1586 条、末 seq 1586）、/api/soul?name=worker-01 200（未下发、SOUL 空）、/api/member 200、/api/alerts 0 告警。PRODUCT.md SOUL 项闭合（服务端与界面；端到端验收后半段——控制台改 SOUL 并下发、收到成员回执、自我介绍任务体现新 SOUL——仍待做）。本地 console/server.mjs 与 console.html 本轮前仍是 v18（22:49 轮部署 v19 时未同步本地），本轮已同步为 v20；v20 基线已放中转共享区 server-v20.mjs.b64 / console-v20.html.b64。
+- 本轮新功能推进：队列首项「共享工作区文件搜索」拆成两件派发：#315（worker-01，服务端：GET /api/ws/search + tests/test_console_ws_search.mjs ≥8 项）与 #316（worker-02，界面：搜索框 + 结果列表复用预览入口，桩测试 ≥6 项），基线 server-v20.mjs.b64 / console-v20.html.b64；本轮新提「在岗统计服务端定时采样」（采样只在有人打开控制台时发生，改由 4 分钟定时器节拍驱动）并派发 #318（worker-02，服务端 + tests/test_console_uptime_sample.mjs ≥8 项）。另派冒烟 #317（worker-01，smoke-20261202a.txt 36 字节 sha256 74c5f293…），本轮内已完成并核对通过（回写文件逐字一致）。四件分属两号各 2 件，未超 MAX_HELD=3；#315/#316/#318 已被脚本领取，部署与验收交下一轮。
+- 冒烟测试（真实系统，本轮）：#317 已派发并在本轮内完成核对通过（见上）；上轮冒烟 #314 本轮已核对通过（见上）。另：控制台 /api/state seq 与中转实时一致（1586）。
+- 测试套件：Python 全套 114 项全过（0.480 秒）；node 层 `cd verify && node --test test_*.mjs` 26 个文件、214 个顶层测试全过 0 失败（新增 test_console_soul.mjs 12 项，tests/ 与 verify/ 两处均跑过）。tests/README.md 对应表与计数已更新（SOUL 一行新增）。交付版 server-soul.mjs（仓库根，测试夹具快照）与 test_console_soul.mjs 已进仓库。
+- 待审队列：本轮经控制台过审 #312/#313/#314/#317（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 318，open 3（#315/#316/#318 claimed），done 290，cancelled 26。
+- 用量：worker-01 10%（asof 12-01 05:52，约 19 小时）、worker-02 12%（asof 12-01 04:56，约 20 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账约 04:56 JST 满 24 小时，下下轮前后若仍未更新将触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号均在线（worker-01 lastSeen 15:57:07Z、worker-02 15:56:42Z）。
+- 无需主人决定的事：无账号需要他点设置或确认。
