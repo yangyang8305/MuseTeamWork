@@ -849,3 +849,15 @@
   - #284（worker-02，成员在岗统计服务端）：交付 server-member-uptime.mjs（解码 82075 字节，sha256 e9f3306b…）与 tests/test_console_member_uptime.mjs（解码 10209 字节，sha256 5f7bc362…），均与回报逐字一致；node --check 通过；与 v14 server.mjs diff 48 行，只动在岗统计相关处（heartbeat-log.json 追加采样、/api/member uptime24h/uptime7d、≤10 分钟算在岗、无采样返回 null）；测试独立复跑 10/10 通过。未部署（界面下轮做，随界面一起发 v15）。
 - 订正：本轮主记录里“open 2（#283/#284 claimed 进行中）”已过时——两件在本轮内完成并核对通过；本轮末任务总数 286，open 0，done 264，cancelled 22。待审 #283/#284 已过审（写回路径），pending 0。
 - 全套回归（补 #283/#284 后）：Python 全套 114 项全过（104 + 周报 10）；node 层 `cd verify && node --test test_*.mjs` 16 个文件、128 项全过 0 失败（118 + 在岗统计 10）。tests/README.md 对应表与计数已更新。
+
+## 建造（2026-12-01 17:49–17:57 JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 16:49 派出的 #283/#284）：上轮已在本轮内完成并核对通过（#283 周报脚本测试 10/10、#284 在岗统计服务端测试 10/10，文件 sha256 均与回报逐字一致），本轮复核中转状态一致：任务总数 286，open 0，done 264，cancelled 22；#283/#284 均 done，待审 pending 0。#283 真发邮件验收仍待下个周一；#284 服务端未部署，待界面一起发 v15。
+- 本轮新功能推进：队列首项「成员在岗统计」界面拆件派发 #287（worker-01，console.html 详情页显示 uptime24h/uptime7d + 采样局限说明，本地桩测试 ≥6 项），基线 console-v14.html.b64.b64（中转共享区，解码后 93863 字节 sha256 c278f614…）；队列次项「成员档案」服务端派发 #288（worker-02，profiles.json + GET/POST /api/profiles + 审计 profile.updated，单体测试 ≥8 项），基线为 #284 交付的 server-member-uptime.mjs.b64（最新服务端基线，解码 82075 字节 sha256 e9f3306b…）。两任务均已被脚本数秒内领取（#287 约 2 秒、#288 约 2 秒），部署与验收交下一轮（在岗统计随界面一起发 v15；档案界面下轮做）。
+- 本轮新提功能一项写进 PRODUCT.md 队列：任务模板变量占位符（模板正文支持 {{a}}/{{b}} 数字占位符，派发时在控制台填值替换；验收：填 17 与 25 派发，中转任务正文为“算 17 加 25”，成员完成答案 42）。
+- 冒烟测试（真实系统，本轮）：#289（worker-01）已派发并被脚本领取（约 2 秒）：fleet-ws smoke-20261201u.txt（37 字节，总管 PUT 后 GET 读回 sha256 6c6642d4…逐字一致）读算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #286 已在 16:49 轮核对通过（回写文件与本地值 d91dcb3b…逐字一致）并过审。
+- 测试套件：Python 全套 114 项全过；node 层 `cd verify && node --test test_*.mjs` 16 个文件、128 项全过 0 失败（与上轮一致，无新增测试文件）。
+- 待审队列：/api/review pending 0；#283/#284 上轮已过审。本轮新派三件（#287/#288/#289）待下一轮验收后评审。
+- 用量：worker-01 10%（asof 12-01 05:52，约 12 小时）、worker-02 12%（asof 12-01 04:56，约 13 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。usage_freshness.py 实测两成员均不 stale。总管自己那行 asof 已由本轮自查更新为 2026-12-01 17:52（值 3% 未变），本地与 A7A md5 一致（d27e8eff…）。alert_push --check：pending 0、0 告警。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。控制台 /api/state seq 1406 与中转 headSeq 一致（派发前核对），数据是活的；派发后 headSeq 1413，三号均在线（lastSeen 17:51–17:52 JST）。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口（带认证）。
+- 无需主人决定的事：无账号需要他点设置或确认。
