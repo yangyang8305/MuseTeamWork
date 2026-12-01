@@ -486,7 +486,9 @@ async function submitReassign(id){
       body: JSON.stringify({ agent: target, reason, by: 'console' }),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ('改派失败（' + r.status + '）'));
+    // 在岗预检拒绝（#272）：服务端返回的原因原样显示在抽屉内（不关抽屉、不报成功、不动已填内容）。
+    // 服务端没给原因时才用通用失败文案；网络异常仍走下方 catch。
+    if (!r.ok) { msg.textContent = (typeof data.error === 'string' && data.error) ? data.error : ('改派失败（' + r.status + '）'); return; }
     const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
     await refresh(); // 成功后刷新看板（读取失败时 refresh 内部保留已加载内容）
     $('drawer-title').textContent = '改派成功';
@@ -1255,6 +1257,18 @@ let templates = null; // null = 未加载；数组 = GET /api/templates 结果
 let tplReq = 0;
 let tplMember = {}; // 模板 id -> 选中的派发成员
 let tplMsg = {};    // 模板 id -> 最近一次派发结果文案
+// 在岗预检（#272）：派发对话框成员下拉里，静默超 30 分钟的成员在名字后标“离线”小字提示（只提示，不禁用，决定权在服务端）。
+// 静默口径与服务端 #271 一致：lastSeen 超 30 分钟；成员不在 state.agents 里或 lastSeen 缺失时也按离线提示。
+const LIVENESS_SILENT_MS = 30 * 60 * 1000;
+function isSilentMember(name){
+  const a = ((state && state.agents) || []).find(x => x.name === name);
+  if (!a || !a.lastSeenAt) return true;
+  const t = Date.parse(a.lastSeenAt);
+  return isNaN(t) || (Date.now() - t > LIVENESS_SILENT_MS);
+}
+function memberOptionLabel(name){
+  return isSilentMember(name) ? name + '（离线）' : name;
+}
 function tplExcerpt(t){
   const b = String(t.body || '');
   return b.length > 80 ? b.slice(0, 80) + '…' : b;
@@ -1287,7 +1301,7 @@ function renderTemplates(){
       <div class="tpl-title">${esc(t.title)}</div>
       <div class="tpl-body muted">${esc(tplExcerpt(t))}</div>
       <div class="tpl-row">
-        <select data-tpl-member="${t.id}">${TPL_MEMBERS.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${m}</option>`).join('')}</select>
+        <select data-tpl-member="${t.id}">${TPL_MEMBERS.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('')}</select>
         <button class="pbtn" data-tpl-dispatch="${t.id}">派发</button>
         <button class="pbtn" data-tpl-delete="${t.id}">删除</button>
         <span class="muted" data-tpl-msg="${t.id}">${esc(msg)}</span>
@@ -1322,7 +1336,9 @@ async function dispatchTemplate(id){
   try {
     const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignee: member }) });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ('派发失败（' + r.status + '）'));
+    // 在岗预检拒绝（#272）：服务端返回的原因原样显示在派发区（不关对话框、不报成功、不刷新掉已填内容）。
+    // 成功提示保持原样；服务端没给原因时才用通用失败文案。网络异常仍走下方 catch。
+    if (!r.ok) { setMsg(typeof data.error === 'string' && data.error ? data.error : ('派发失败（' + r.status + '）')); return; }
     const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
     setMsg(taskNo != null ? `已派发给 ${member}：新任务 #${taskNo}` : `已派发给 ${member}`);
   } catch (e) { setMsg('派发失败：' + e.message); }

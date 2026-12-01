@@ -14,6 +14,11 @@
 // 任务 #263：导出报表（见 GET /api/report，按周任务统计与用量，JSON/CSV）。
 // 任务 #266：控制台自动改派（见 GET/POST /api/auto-reassign，定时检查每 4 分钟
 //   与心跳同节拍，状态存 auto_reassign.json，同一任务只自动改派一次）。
+// 任务 #271：派发前在岗预检（见 checkMemberLiveness，模板派发与手动改派
+//   建新任务前先查目标成员 lastSeen，静默超 30 分钟拒绝并只记一条拒绝审计）。
+// 任务 #275：自动改派修缺陷（见 onDutyWorkers 与 POST /api/tasks/:id/reassign）：
+//   console 服务号按名字排除在改派目标之外（它只发心跳、不会领任务）；手动改派
+//   以 console 为目标回 400；候选只剩服务号时视为无在岗成员，只告警不改派。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -828,7 +833,8 @@ function autoReassignHistory(state) {
   return state.history.slice().reverse();
 }
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
-// 同数按名字排序（确定性选择）。
+// 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
+// 它只发心跳、永远不会领取任务，不能当改派目标；候选只剩它时视为无在岗成员。
 function onDutyWorkers(d, now, exclude) {
   const active = {};
   for (const t of d.tasks || []) {
@@ -838,7 +844,7 @@ function onDutyWorkers(d, now, exclude) {
     }
   }
   return (d.agents || [])
-    .filter((a) => a.role === "worker" && !isArchived(a) && !exclude.has(a.name))
+    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !exclude.has(a.name))
     .filter((a) => {
       const last = Date.parse(a.lastSeenAt || 0);
       return Number.isFinite(last) && last > 0 && now - last <= AUTO_REASSIGN_PRESENT_MS;
@@ -966,6 +972,49 @@ async function runAutoReassign() {
   } finally {
     autoReassignRunning = false;
   }
+}
+
+// 派发前在岗预检（任务 #271）：模板派发与手动改派在建新任务前调用。
+// 读目标成员的 lastSeen（中转数据文件 agents[].lastSeenAt）：
+// 静默超 30 分钟（LIVENESS_GATE_MS，与总管侧 fleet_send.py 同口径）拒绝，
+// lastSeen 缺失或无法解析也按拒绝处理（无法确认在岗，不可放行）；
+// 在岗（30 分钟内有动静，含恰好 30 分钟）正常放行。
+// 与自动改派开关无关：开关只管定时自动改派，本预检是派发时的人工确认，
+// 开关开/关都执行。调用方拒绝时：不调任何中转写接口（不建任务、不留言、
+// 不取消），只记一条审计 task.dispatch-refused（含成员与静默时长），
+// 不记派发/改派成功的审计；返回 409 与原因字符串，供界面原样显示。
+const LIVENESS_GATE_MS = 30 * 60 * 1000;
+function checkMemberLiveness(d, name, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const a = (d.agents || []).find((x) => x.name === name) || null;
+  if (!a)
+    return { ok: false, agent: name, silentMinutes: null, lastSeenAt: null,
+      reason: `成员 ${name} 不存在，无法确认在岗状态，拒绝派发` };
+  const raw = a.lastSeenAt;
+  // 注意：不能写 Date.parse(a.lastSeenAt || 0)——0 会被当成字符串 "0"
+  // 解析成 2000-01-01，缺失就被误算成“静默约 27 年”而非缺失。
+  if (typeof raw !== "string" || !raw.trim())
+    return { ok: false, agent: name, silentMinutes: null, lastSeenAt: a.lastSeenAt || null,
+      reason: `成员 ${name} 无 lastSeen 记录，按静默处理，拒绝派发` };
+  const last = Date.parse(raw);
+  if (!Number.isFinite(last) || last <= 0)
+    return { ok: false, agent: name, silentMinutes: null, lastSeenAt: a.lastSeenAt || null,
+      reason: `成员 ${name} 无 lastSeen 记录，按静默处理，拒绝派发` };
+  const silentMs = now - last;
+  if (silentMs > LIVENESS_GATE_MS) {
+    const minutes = Math.floor(silentMs / 60000);
+    return { ok: false, agent: name, silentMinutes: minutes, silentMs,
+      lastSeenAt: a.lastSeenAt,
+      reason: `成员 ${name} 已静默 ${minutes} 分钟（超 30 分钟），拒绝派发` };
+  }
+  return { ok: true, agent: name,
+    silentMinutes: Math.floor(Math.max(0, silentMs) / 60000),
+    lastSeenAt: a.lastSeenAt, reason: "" };
+}
+function livenessRefusalDetail(agent, gate, verb) {
+  const silent = gate.silentMinutes === null
+    ? "未知（无 lastSeen 记录）" : `${gate.silentMinutes} 分钟`;
+  return `拒绝${verb}给 ${agent}：${gate.reason}；静默 ${silent}；未建任务`;
 }
 
 const server = http.createServer((req, res) => {
@@ -1195,6 +1244,16 @@ const server = http.createServer((req, res) => {
         if (!(d.agents || []).some((a) => a.name === agent)) {
           res.writeHead(400); return res.end('{"error":"unknown agent"}');
         }
+        // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计。
+        const gate = checkMemberLiveness(d, agent);
+        if (!gate.ok) {
+          appendAudit("task.dispatch-refused", `template:${tpl.id}`,
+            livenessRefusalDetail(agent, gate, "派发"), auditActor(input));
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "member-silent",
+            reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
+            lastSeenAt: gate.lastSeenAt }));
+        }
         let created;
         try {
           created = await busCall("bus_create_task",
@@ -1225,7 +1284,8 @@ const server = http.createServer((req, res) => {
   // 经 console 身份先在原任务上留言改派原因（bus_comment_task），再取消原任务
   // （bus_cancel_task），最后建同标题同正文的新任务给目标成员（bus_create_task）。
   // 原任务不存在回 404；原任务已完成/已取消、目标成员不存在、agent/reason 为空
-  // 回 400；任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
+  // 回 400；目标为 console 服务号同样回 400（它只发心跳、不会领任务，任务 #275）；
+  // 任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
   // 成功后记一条审计 task.reassigned，actor 取 by，缺失时默认“总管”。
   {
     const m = url.pathname.match(/^\/api\/tasks\/(\d+)\/reassign$/);
@@ -1245,6 +1305,22 @@ const server = http.createServer((req, res) => {
         }
         if (!(d.agents || []).some((a) => a.name === agent)) {
           res.writeHead(400); return res.end('{"error":"unknown agent"}');
+        }
+        if (agent === CONSOLE_AGENT) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "service-account",
+            reason: "console 是服务号，只发心跳不领取任务，不得当改派目标" }));
+        }
+        // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计；
+        // 拒绝时不留言、不取消原任务、不建新任务。
+        const gate = checkMemberLiveness(d, agent);
+        if (!gate.ok) {
+          appendAudit("task.dispatch-refused", `task:${id}`,
+            livenessRefusalDetail(agent, gate, "改派"), auditActor(input));
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "member-silent",
+            reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
+            lastSeenAt: gate.lastSeenAt }));
         }
         const by = auditActor(input);
         const at = new Date().toISOString();
