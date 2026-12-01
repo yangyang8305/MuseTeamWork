@@ -22,6 +22,16 @@
 // 任务 #277：共享工作区用量与清理（见 wsUsage、wsCleanupTopDir 与
 //   GET /api/ws/usage、POST /api/ws/cleanup）：用量对 WS_ROOT 递归汇总，
 //   与 fleet-ws listing 同源；清理删指定顶层目录下超期文件并记审计 ws.cleanup。
+// 任务 #284：成员在岗统计（见 appendHeartbeatSamples、memberUptime 与
+//   GET /api/member 的 uptime24h/uptime7d）：每次 /api/state 刷新时把各成员
+//   lastSeen 记一笔采样进 heartbeat-log.json（只追加）；uptime 为采样窗口内
+//   lastSeen 距采样时刻 ≤10 分钟的采样占比，窗口内无采样返回 null。
+//   局限：采样只在有人打开控制台时发生（/api/state 由控制台刷新触发），
+//   长期采样源下轮再定。
+// 任务 #288：成员档案（见 readProfiles、profileView 与 GET/POST /api/profiles）：
+//   档案存控制台目录 profiles.json（显示名、职位、职责一句话）；改名与改职位
+//   记审计 profile.updated；成员墙与 /api/member 返回显示名与职位，未设档案
+//   时显示系统名；职位预设财务/技术/管理/秘书/宣发，可自定义。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -43,6 +53,9 @@ const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
 const AUDIT_FILE = path.join(DIR, "audit.json");
+const HEARTBEAT_LOG_FILE = path.join(DIR, "heartbeat-log.json");
+const PROFILES_FILE = path.join(DIR, "profiles.json");
+const PROFILE_POSITIONS = ["财务", "技术", "管理", "秘书", "宣发"];
 const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
@@ -463,9 +476,64 @@ function listOutputs(kind) {
   return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc");
 }
 
+// 成员在岗统计（任务 #284）：
+// 每次 /api/state 刷新时，把各成员 lastSeen 记一笔采样进 heartbeat-log.json（只追加，
+// 一行一个 JSON：{at, name, lastSeenAt}；at 为采样时刻，lastSeenAt 为该成员当时的
+// lastSeen，缺失记 null）。采样只在有人打开控制台时发生（/api/state 由控制台
+// 10 秒刷新触发），长期采样源下轮再定——这是本实现的已知局限。
+// GET /api/member 返回该成员 uptime24h 与 uptime7d：采样窗口内，采样时刻与
+// lastSeen 相距 ≤10 分钟（PRESENT_MS）的采样占该窗口内该成员全部采样的比例；
+// 窗口内无采样返回 null。损坏的行（解析失败）读日志时直接跳过。
+const UPTIME_DAY_MS = 24 * 60 * 60 * 1000;
+function readHeartbeatLog() {
+  try {
+    return fs.readFileSync(HEARTBEAT_LOG_FILE, "utf8").split("\n")
+      .filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+      .filter((s) => s && typeof s === "object");
+  } catch { return []; }
+}
+function appendHeartbeatSamples(agents, now) {
+  if (!agents || !agents.length) return;
+  // 只追加；写失败（磁盘满、权限）时静默跳过，不影响 /api/state 返回。
+  const lines = agents.map((a) =>
+    JSON.stringify({ at: new Date(now).toISOString(), name: a.name, lastSeenAt: a.lastSeenAt || null })).join("\n") + "\n";
+  try { fs.appendFileSync(HEARTBEAT_LOG_FILE, lines); } catch {}
+}
+function memberUptime(name, windowMs, now) {
+  const samples = readHeartbeatLog().filter((s) => s.name === name && Date.parse(s.at || 0) >= now - windowMs);
+  if (!samples.length) return null;
+  let present = 0;
+  for (const s of samples) {
+    const at = Date.parse(s.at || 0);
+    const last = s.lastSeenAt ? Date.parse(s.lastSeenAt) : NaN;
+    if (Number.isFinite(at) && Number.isFinite(last) && at - last <= PRESENT_MS) present++;
+  }
+  return present / samples.length;
+}
+// 成员档案（任务 #288）：档案只存控制台目录 profiles.json（数组，每条
+// {name, displayName, position, duty, updatedAt}；name 为系统名，唯一）。
+// 职位预设见 PROFILE_POSITIONS，可自定义（任意非空字符串都接受）。
+// profileView 返回成员墙与详情共用的显示名与职位：未设档案时显示系统名，职位为 null。
+function readProfiles() {
+  try {
+    const v = JSON.parse(fs.readFileSync(PROFILES_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeProfiles(list) {
+  fs.writeFileSync(PROFILES_FILE, JSON.stringify(list, null, 2));
+}
+function profileByName(list, name) {
+  return list.find((p) => p.name === name) || null;
+}
+function profileView(name, list) {
+  const p = profileByName(list || readProfiles(), name);
+  return { displayName: (p && p.displayName) || name, position: (p && p.position) || null };
+}
 function buildState(urgencyFilter) {
   const d = readData();
   const now = Date.now();
+  const profiles = readProfiles();
   const claimAt = {};
   for (const e of d.events || []) {
     if (e.type === "task.claim" && typeof e.summary === "string") {
@@ -478,7 +546,9 @@ function buildState(urgencyFilter) {
     const last = Date.parse(a.lastSeenAt || 0);
     const current = tasks.filter((t) => t.status === "claimed" && t.claimedBy === a.name)
       .map((t) => ({ id: t.id, title: t.title, claimedAt: claimAt[t.id] || t.updatedAt }));
-    return { name: a.name, role: a.role, joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
+    const pv = profileView(a.name, profiles);
+    return { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+             joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
              online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS,
              currentTasks: current };
   });
@@ -640,6 +710,8 @@ function searchTasks(d, agent, q) {
 // browser-status.json 两种写法都认：整文件就是一份状态
 // （{pilot, cdp, note}），或按成员名分键（{members:{<name>:{...}}} /
 // {<name>:{...}}）。name 不存在返回 null，调用处回 404。
+// uptime24h/uptime7d 读控制台目录 heartbeat-log.json（#284 采样），窗口内无采样时为 null。
+// displayName/position 来自控制台目录 profiles.json（#288 档案），未设档案时显示系统名、职位为 null。
 function readBrowserStatus() {
   try { return JSON.parse(fs.readFileSync(BROWSER_STATUS_FILE, "utf8")); }
   catch { return null; }
@@ -698,8 +770,11 @@ function memberDetail(name) {
     .slice(0, 10)
     .map((m) => ({ id: m.id, from: m.from, createdAt: m.createdAt,
       body: (m.body || m.text || "").slice(0, 200) }));
-  return { member: { name: a.name, role: a.role, lastSeenAt: a.lastSeenAt,
-      online: now - last <= ONLINE_MS },
+  const pv = profileView(name);
+  return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+      lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS },
+    uptime24h: memberUptime(name, UPTIME_DAY_MS, now),
+    uptime7d: memberUptime(name, 7 * UPTIME_DAY_MS, now),
     tasks: { active, done }, messages,
     usage: memberUsage(name), browser: memberBrowser(name) };
 }
@@ -1114,8 +1189,10 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === "/api/state") {
     const uf = url.searchParams.get("urgency");
+    const st = buildState(uf === "urgent" ? "urgent" : null);
+    appendHeartbeatSamples(st.agents, Date.now()); // 在岗采样（#284）：每次 /api/state 刷新记一笔
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(buildState(uf === "urgent" ? "urgent" : null)));
+    return res.end(JSON.stringify(st));
   }
   // 导出报表（任务 #263）：week 缺省本周，format 缺省 json；非法回 400。
   if (url.pathname === "/api/report") {
@@ -1238,6 +1315,48 @@ const server = http.createServer((req, res) => {
     if (!md) { res.writeHead(404); return res.end('{"error":"no member"}'); }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(md));
+  }
+  // 成员档案（任务 #288）：GET 列出全部档案与职位预设；POST 新建或更新一条档案。
+  // name 须为已注册成员，否则回 400；displayName/position 变化时记一条审计
+  // profile.updated（target 为 member:<name>）；只改职责或无变化时不记审计。
+  if (url.pathname === "/api/profiles" && req.method === "GET") {
+    const list = readProfiles().slice().sort((a, b) => a.name.localeCompare(b.name));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ profiles: list, positions: PROFILE_POSITIONS }));
+  }
+  if (url.pathname === "/api/profiles" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === name)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      for (const k of ["displayName", "position", "duty"]) {
+        if (input[k] !== undefined && input[k] !== null && typeof input[k] !== "string") {
+          res.writeHead(400); return res.end(JSON.stringify({ error: k + " must be a string" }));
+        }
+      }
+      const norm = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+      const list = readProfiles();
+      const old = profileByName(list, name);
+      const next = { name,
+        displayName: input.displayName !== undefined ? norm(input.displayName) : (old ? old.displayName : null),
+        position: input.position !== undefined ? norm(input.position) : (old ? old.position : null),
+        duty: input.duty !== undefined ? norm(input.duty) : (old ? old.duty : null),
+        updatedAt: new Date().toISOString() };
+      const changes = [];
+      if ((old ? old.displayName : null) !== next.displayName)
+        changes.push(`显示名：${(old && old.displayName) || name} → ${next.displayName || name}`);
+      if ((old ? old.position : null) !== next.position)
+        changes.push(`职位：${(old && old.position) || "未设"} → ${next.position || "未设"}`);
+      if (old) list.splice(list.indexOf(old), 1, next); else list.push(next);
+      writeProfiles(list);
+      if (changes.length) appendAudit("profile.updated", `member:${name}`, changes.join("；"), auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, profile: next }));
+    });
+    return;
   }
   // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
   // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。

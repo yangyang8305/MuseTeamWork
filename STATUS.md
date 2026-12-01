@@ -861,3 +861,19 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 12 小时）、worker-02 12%（asof 12-01 04:56，约 13 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。usage_freshness.py 实测两成员均不 stale。总管自己那行 asof 已由本轮自查更新为 2026-12-01 17:52（值 3% 未变），本地与 A7A md5 一致（d27e8eff…）。alert_push --check：pending 0、0 告警。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。控制台 /api/state seq 1406 与中转 headSeq 一致（派发前核对），数据是活的；派发后 headSeq 1413，三号均在线（lastSeen 17:51–17:52 JST）。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口（带认证）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 18:49–19:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 17:49 派出的三件全部核对实际产出）：
+  - #287（worker-01，在岗统计界面）：并行双版本冲突——两个 worker-01 实例各自实现并先后上传不同版本（先完成版解码 94583 字节 sha256 c4dfe943…、桩测试 12 项；后上传版解码 94689 字节 sha256 ac001537…、桩测试 15 项）。总管按共享区现存文件裁定以后上传版（94689 字节，sha256 ac00153711a92d76a836eabc7daa566660648ecd8ba00d2df6e0147b541a4e88）为正式交付（消息 #338，17:55 JST）；取回核对与 v14 console.html diff 仅 9 行全是在岗统计相关处，内联 JS 抽出后 node --check 通过，含 uptime24h/uptime7d 字段与“暂无采样”空态。双实例并行的根因未定，已进缺陷清单与迭代队列（见下）。
+  - #288（worker-02，成员档案服务端）：取回 server-member-profiles.mjs.b64（解码 86469 字节 sha256 84f3f5fd…）与 tests/test_console_member_profiles.mjs.b64（解码 11009 字节 sha256 52796715…），均与回报逐字一致；node --check 通过；与 #284 基线 diff 79 行只动档案相关处；测试独立复跑 10/10（tests/ 与 verify/ 两个位置均跑过）。
+  - #289（worker-01，冒烟 u）：fleet-ws smoke-20261201u-result.txt 读回内容即源文件 sha256 6c6642d4…，与任务给定值逐字一致。
+- 控制台 v15 部署上线（成员在岗统计 + 成员档案服务端，A7A 8380）：服务端取 #288 交付版（含 #284 在岗统计），界面取 #287 交付版（裁定后的后上传版）。部署前 A7A 现网 md5 与本地 v14 一致无漂移，备份 .bak-v15，推上后 md5 一致（server 5d68d2b3…、console 913c8933…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（94689 字节）、/api/state seq 1426 与中转 headSeq 一致，数据是活的；/api/member?name=worker-01 返回 uptime24h 1、uptime7d 1（顶层字段，采样来自本轮 /api/state 刷新）、displayName 与 position 字段齐全；/api/profiles 200（profiles 空、5 个职位预设）；/api/alerts 0 告警；/api/usage/history 正常。PRODUCT.md 在岗统计项闭合。v15 基线已放中转共享区 server-v15.mjs.b64 / console-v15.html.b64。
+- 本轮新功能推进：队列首项「成员档案」界面派发 #290（worker-02，基线 console-v15.html.b64，18:52:52 JST 创建、约 6 秒被脚本领取）；队列次项「任务模板变量占位符」服务端派发 #291（worker-01，基线 server-v15.mjs.b64）；另派 #292（worker-01，看门狗双实例诊断：只取证不改配置——看门狗正文、watch 进程数、cron 列表、并行时间表现）与冒烟 #293（worker-02，fleet-ws smoke-20261201v.txt 37 字节 sha256 c1ec475e…）。四件分属两号各 2 件，未超 MAX_HELD=3；部署与验收交下一轮。
+- 本轮新提功能两项写进 PRODUCT.md 队列：工作区文件版本保留（覆盖写文件时旧版进 .versions/ 留最近 5 个，控制台可看版本列表并取回旧版）；看门狗防重叠加固（#287 双实例并行，#292 先取证再修，验收为模拟重叠触发只起一个守听实例）。
+- 冒烟测试（真实系统，本轮）：#293 已派发（见上），回写核对交下一轮开头；上轮冒烟 #289 本轮已核对通过（见上）。另：本轮初 fleet_file.py put 中转共享区时遇一次 ConnectionResetError，重试后成功（瞬时代理抖动，非中转故障；中转其余调用均正常）。
+- 测试套件：Python 全套 114 项全过（0.466 秒）；node 层 `cd verify && node --test test_*.mjs` 17 个文件、138 项全过 0 失败（新增 test_console_member_profiles.mjs 10 项）。tests/README.md 对应表与计数已更新。交付版 server-member-profiles.mjs（仓库根，测试夹具快照）与 test_console_member_profiles.mjs 已进仓库。
+- 待审队列：本轮经控制台过审 #287/#288/#289（写回路径，中转三任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 293，open 4（#290 claimed，#291/#292/#293 queued），done 267，cancelled 22。
+- 用量：worker-01 10%（asof 12-01 05:52，约 13 小时）、worker-02 12%（asof 12-01 04:56，约 14 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复；curl 须走 egress 代理 3130 端口（带认证）。
+- 无需主人决定的事：无账号需要他点设置或确认。

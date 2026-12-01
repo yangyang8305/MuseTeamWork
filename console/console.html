@@ -388,8 +388,9 @@ function renderEvents(){
 
 /* ---------- member detail ---------- */
 // 成员详情页：服务端接口 GET /api/member?name=X（与 #248 的服务端接口按约定并行开发），
-// 返回 {member:{name,role,lastSeenAt,online}, tasks:{active:[],done:[]}, messages:[],
+// 返回 {member:{name,role,lastSeenAt,online}, uptime24h, uptime7d, tasks:{active:[],done:[]}, messages:[],
 // usage:{week_pct,extra,reset,asof,history:[]}, browser:{pilot,cdp,note}}。
+// uptime24h/uptime7d（#284 服务端）：采样窗口内 lastSeen 距采样时刻≤10 分钟的采样占比（0–1），窗口内无采样为 null。
 // 详情页是同一页内的 pane（无 tab 按钮），点成员墙名字打开，点返回或切其他 tab 回去。
 // 当前打开的成员只存在内存里（detailMember）：自动刷新时安静重取该成员详情
 // （不闪“读取中…”，失败时保留上次内容），所以刷新不丢当前成员。
@@ -402,6 +403,11 @@ function fmtDur(ms){
   if (h) return h + '小时' + m + '分';
   if (m) return m + '分' + sec + '秒';
   return sec + '秒';
+}
+function fmtUptime(v){
+  // 在岗率：服务端给 0–1 的比例；null/缺失/非法表示窗口内无采样。
+  if (v == null || !Number.isFinite(Number(v))) return '暂无采样';
+  return (Number(v) * 100).toFixed(1) + '%';
 }
 async function openMemberDetail(name){
   detailMember = name;
@@ -441,6 +447,7 @@ function renderMemberDetail(d){
   };
   $('member-detail').innerHTML =
     `<div style="margin-bottom:10px"><strong style="font-size:16px">${esc(m.name || detailMember)}</strong> <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span><br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span></div>` +
+    `<h3 class="sub">在岗统计</h3><div class="ev">24小时在岗率 ${fmtUptime(d.uptime24h)} · 7天在岗率 ${fmtUptime(d.uptime7d)}<br><span class="muted">采样局限：只在有人打开控制台时采样（控制台刷新时记一笔），无人打开时无采样；在岗口径为采样时刻 lastSeen 距采样时刻≤10 分钟的采样占比；无采样时显示“暂无采样”。</span></div>` +
     `<h3 class="sub">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="muted">无</span>') +
     `<h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') +
     `<h3 class="sub">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="ev"><span class="muted">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="muted">无</span>') +
