@@ -788,3 +788,24 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口。
 - 用量：worker-01 10%（asof 12-01 05:52，约 8 小时）、worker-02 12%（asof 12-01 04:56，约 9 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。总管自己那行 asof 11-29 23:36 已超 38 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 14:49–15:1x JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 13:49 派出的三件全部核对实际产出）：
+  - #266（worker-01，自动改派服务端）：取回 server-auto-reassign.mjs.b64 与 test_console_auto_reassign.mjs.b64，.b64 文本与解码后 sha256 均与回报逐字一致（解码 70354 字节 23783718…、19640 字节 53417366…），node --check 通过，diff 只加自动改派相关处（服务端 223 行），测试独立复跑 11/11。
+  - #267（worker-02，同名界面）：取回 console-auto-reassign.html.b64，.b64 与解码 sha256 与回报一致（解码 84766 字节 31d508ac…），内联 JS node --check 通过，diff 只加自动改派相关处（109 行，含看板“已自动改派”标记），桩测试 10 组 31 项（成员回报）。
+  - #268（worker-02，冒烟 q）：fleet-ws smoke-20261201q-result.txt 读回内容即源文件 sha256 b349886c…，与任务给定值逐字一致。
+- 控制台 v12 部署上线（自动改派，A7A 8380）：server.mjs 与 console.html 先备份（.bak-auto-reassign），md5 与本地一致（server 5c4054c0…、console 5a8fa0c7…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（84766 字节）、/api/state seq 1295 与中转 headSeq 一致，数据是活的；/api/auto-reassign 200（enabled true、history 空）；/api/alerts 0 告警。PRODUCT.md 自动改派项闭合。注：部署时 curl 直连与 127.0.0.1:3130 代理均不通（407/挂起），改用 urllib 走 HTTPS_PROXY 推导的 hatch-egress-proxy:3130 后通。
+- 待审队列：本轮经控制台过审 #266/#267/#268（写回路径，POST /api/review 200），pending 0。任务总数 272，open 3（#269/#271/#272），done 251，cancelled 18。
+- 本轮新功能推进：队列首项「控制台派发前在岗预检」拆成两件派发：#271（worker-01，服务端：模板派发与手动改派建任务前读 assignee lastSeen，超 30 分钟拒绝 4xx + 审计 task.dispatch-refused 一条，单体测试 ≥8 项）与 #272（worker-02，界面：拒绝原因显示在对话框内不关框、成员下拉离线标注，本地桩测试 ≥6 项）；基线为 v12 server.mjs（70354 字节，sha256 23783718…）与 console.html（84766 字节，sha256 31d508ac…），已放中转共享区 server-v12.mjs.b64 / console-v12.html.b64；部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：共享工作区用量与清理（/api/ws/usage 返回总字节数与各目录占用，清理 30 天以上文件并记审计 ws.cleanup）。
+- 冒烟测试（真实系统，本轮）：#270（worker-01）已派发并完成：fleet-ws smoke-20261201r-result.txt 读回内容与源文件 sha256 0b50c4df…逐字一致。上轮冒烟 #268 本轮已核对通过（见上）。
+- 自动改派现网验收（进行中）：任务 #269（算 12 加 30，预期 42，派给长期离线的 t6-stall-test，14:55:35 JST 创建，--force 绕过在岗预检）排队超 15 分钟后控制台应自动改派（定时每 4 分钟检查）；核对原任务 cancelled 带原因留言、新任务标题正文一致、审计 task.auto-reassigned 在列。结果见下。
+- 测试套件：Python 全套 104 项全过（1.503 秒）；node 层 verify/ 内 12 个文件、92 个顶层测试全过 0 失败（新增 test_console_auto_reassign.mjs 11/11）。tests/README.md 对应表与计数已更新（新增自动改派一行，node 81→92 项）。交付版 server-auto-reassign.mjs（仓库根，测试夹具快照）与 test_console_auto_reassign.mjs 已进仓库。
+- 用量：worker-01 10%（asof 12-01 05:52，9.09 小时）、worker-02 12%（asof 12-01 04:56，10.02 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。总管自己那行 asof 11-29 23:36 已超 39 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 又重启过一次，/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp，SSH 恢复。
+- 附记：worker-02 消息 #313 称已落实 #306 更正——只删了 console-ws-upload.html 里一行按文本通道写的约定注释，界面本身没改；共享区新版 101504 字符，未部署（纯注释改动，本轮不单独发版）。
+- 无需主人决定的事：无账号需要他点设置或确认。
+
+- 自动改派现网验收结果（2026-12-01 15:11 JST，本轮续）：手动触发 POST /api/auto-reassign/run 后返回 reassigned 1：原任务 #269 cancelled（history created→commented→cancelled，claimedBy null，从未被领取，无重复执行），原任务上有 console 号原因留言；新任务 #273 标题正文与 #269 逐字一致；/api/auto-reassign history 与审计 task.auto-reassigned（actor 系统）均在列——机制链路全通。但改派目标错了：#273 指派给 console 服务号（角色 worker、每 4 分钟心跳、进行中 0 个，onDutyWorkers 按在岗与任务最少把它排第一），它永远不会领取任务。已手工改派 #273→#274（worker-01，经控制台手动改派口），worker-01 完成，答案 12+30=42 正确。缺陷已记进 PRODUCT.md 缺陷清单，修复任务 #275 已派 worker-01（onDutyWorkers 排除 console、手动改派拒绝 console 为目标、单体测试 ≥6 项），部署与复测交下一轮；PRODUCT.md 自动改派项暂不划，复测通过后再划。
+- 派发前在岗预检验收（本轮）：#271 取回核对——server-liveness-gate.mjs.b64（99160 字符，与回报一致；解码 74369 字节 sha256 a04b119b…）与 test_console_liveness_gate.mjs.b64（22340 字符，与回报一致；解码 16755 字节 sha256 f6a835fe…），node --check 通过，diff 只动预检相关处（服务端 70 行），测试独立复跑 10/10（拒绝回 409、边界 29 分 55 秒放行/30 分 05 秒拒绝、lastSeen 缺失拒绝、拒绝审计恰好一条、开关无关）。#272 取回核对——console-liveness-gate.html.b64（.b64 文本与解码后 sha256 均与回报逐字一致：解码 86115 字节 b5991609…），内联 JS node --check 通过，diff 只动预检相关处（29 行），桩测试 8 项（成员回报）。注：#271 回报里没写 sha256，总管按取回文件自算核对，下次派活写明回报须带解码后 sha256。本轮不部署——自动改派修复 #275 同改 server.mjs，下轮两件合并部署再做现网验收。待审 #270/#271/#272/#274 已过审（写回路径），pending 0。任务总数 275，open 1（#275 claimed，worker-01），done 254，cancelled 20。

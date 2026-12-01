@@ -12,6 +12,8 @@
 //   文本且落不到 fleet-ws 的 WS_ROOT；现直接向 fleet-ws（8378）PUT 原始字节，
 //   二进制（图片/视频）可上传，工作区浏览器可列出、可预览（见 wsPutFile）。
 // 任务 #263：导出报表（见 GET /api/report，按周任务统计与用量，JSON/CSV）。
+// 任务 #266：控制台自动改派（见 GET/POST /api/auto-reassign，定时检查每 4 分钟
+//   与心跳同节拍，状态存 auto_reassign.json，同一任务只自动改派一次）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -781,6 +783,191 @@ function reportToCsv(report) {
   return lines.join("\n") + "\n";
 }
 
+// 控制台自动改派（任务 #266）：每 4 分钟与心跳同节拍检查一次（setInterval，
+// 不另起进程；AUTO_REASSIGN_INTERVAL_MS 可覆盖节拍，仅供测试）。
+// 条件一：成员 lastSeen 超 40 分钟没动静（SILENT_MS）且其任务排队超 15 分钟
+// （QUEUED_MS）；条件二：任务被领取后超 30 分钟无完成（STUCK_MS，按领取事件
+// 计，无事件时按 updatedAt 计，与告警同口径）。
+// 满足任一条件时：先在原任务留言改派原因（bus_comment_task），再取消原任务
+// （bus_cancel_task），再建同标题同正文的新任务派给在岗成员（bus_create_task）。
+// 在岗成员：lastSeen 10 分钟内（PRESENT_MS）、未归档、worker 角色、不是原成员
+// （原 assignee 与 claimedBy 都排除）；在岗者按手头进行中任务数最少优先，
+// 同数按名字排序。无在岗成员时只告警不改派（记进历史，不留言不取消不建任务）。
+// 同一任务只自动改派一次：已改派的原任务 id 与改派产生的新任务 id 都持久记在
+// 控制台目录 auto_reassign.json（重启后仍有效）；改派产物仍无人接时只告警一次，
+// 不再循环改派。开关默认开：GET /api/auto-reassign 返回 {enabled, history}，
+// POST /api/auto-reassign/toggle 翻转开关（body 传 {enabled} 则按指定值设），
+// POST /api/auto-reassign/run 立刻跑一次检查（供控制台手动触发与测试）。
+// 成功改派记一条审计 task.auto-reassigned（actor“系统”）；中转任一步失败则
+// 该任务本次跳过、不记审计、不记入只改派一次的记录，下轮再试。
+const AUTO_REASSIGN_FILE = path.join(DIR, "auto_reassign.json");
+const AUTO_REASSIGN_SILENT_MS = SILENT_MS;
+const AUTO_REASSIGN_QUEUED_MS = QUEUED_MS;
+const AUTO_REASSIGN_STUCK_MS = STUCK_MS;
+const AUTO_REASSIGN_PRESENT_MS = PRESENT_MS;
+const AUTO_REASSIGN_INTERVAL_MS = Number(process.env.AUTO_REASSIGN_INTERVAL_MS || HEARTBEAT_MS);
+function readAutoReassign() {
+  try {
+    const v = JSON.parse(fs.readFileSync(AUTO_REASSIGN_FILE, "utf8"));
+    if (v && typeof v === "object") {
+      return {
+        enabled: v.enabled !== false,
+        reassigned: v.reassigned && typeof v.reassigned === "object" ? v.reassigned : {},
+        autoCreated: Array.isArray(v.autoCreated) ? v.autoCreated : [],
+        alerted: v.alerted && typeof v.alerted === "object" ? v.alerted : {},
+        history: Array.isArray(v.history) ? v.history : [],
+      };
+    }
+  } catch {}
+  return { enabled: true, reassigned: {}, autoCreated: [], alerted: {}, history: [] };
+}
+function writeAutoReassign(state) {
+  fs.writeFileSync(AUTO_REASSIGN_FILE, JSON.stringify(state, null, 2));
+}
+function autoReassignHistory(state) {
+  return state.history.slice().reverse();
+}
+// 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
+// 同数按名字排序（确定性选择）。
+function onDutyWorkers(d, now, exclude) {
+  const active = {};
+  for (const t of d.tasks || []) {
+    if (t.status === "queued" || t.status === "claimed") {
+      const who = t.claimedBy || t.assignee;
+      if (who) active[who] = (active[who] || 0) + 1;
+    }
+  }
+  return (d.agents || [])
+    .filter((a) => a.role === "worker" && !isArchived(a) && !exclude.has(a.name))
+    .filter((a) => {
+      const last = Date.parse(a.lastSeenAt || 0);
+      return Number.isFinite(last) && last > 0 && now - last <= AUTO_REASSIGN_PRESENT_MS;
+    })
+    .sort((a, b) => (active[a.name] || 0) - (active[b.name] || 0)
+      || String(a.name).localeCompare(String(b.name)))
+    .map((a) => a.name);
+}
+let autoReassignRunning = false;
+async function runAutoReassign() {
+  if (autoReassignRunning)
+    return { ok: true, skipped: "already-running", reassigned: 0, alerted: 0, failed: 0, results: [] };
+  autoReassignRunning = true;
+  try {
+    const state = readAutoReassign();
+    if (!state.enabled)
+      return { ok: true, enabled: false, reassigned: 0, alerted: 0, failed: 0, results: [] };
+    const d = readData();
+    const now = Date.now();
+    const claimAt = claimTimes(d);
+    const results = [];
+    let changed = false;
+    const candidates = [];
+    for (const t of d.tasks || []) {
+      if (t.status !== "queued" && t.status !== "claimed") continue;
+      const key = String(t.id);
+      if (state.reassigned[key]) continue; // 同一任务只自动改派一次
+      let condition = null;
+      let reason = null;
+      if (t.status === "queued") {
+        const a = (d.agents || []).find((x) => x.name === t.assignee);
+        const last = a ? Date.parse(a.lastSeenAt || 0) : 0;
+        const silent = !a || (a.role === "worker" && (!last || now - last > AUTO_REASSIGN_SILENT_MS));
+        if (silent && now - Date.parse(t.createdAt) > AUTO_REASSIGN_QUEUED_MS) {
+          condition = "member-silent";
+          reason = `成员 ${t.assignee} 超 ${Math.round(AUTO_REASSIGN_SILENT_MS / 60000)} 分钟没动静，任务 #${t.id} 排队超 ${Math.round(AUTO_REASSIGN_QUEUED_MS / 60000)} 分钟未被领取`;
+        }
+      } else if (t.status === "claimed") {
+        const cAt = claimAt[t.id] || t.updatedAt;
+        if (now - Date.parse(cAt) > AUTO_REASSIGN_STUCK_MS) {
+          condition = "task-stuck";
+          reason = `任务 #${t.id} 领取后超 ${Math.round(AUTO_REASSIGN_STUCK_MS / 60000)} 分钟无完成`;
+        }
+      }
+      if (!condition) continue;
+      if (state.autoCreated.includes(t.id)) {
+        // 改派产物仍无人接（达到任一条件时）：只告警一次，不再循环改派。
+        if (!state.alerted[key]) {
+          const at = new Date(now).toISOString();
+          const alertReason = `${reason}；自动改派产生的新任务，仅告警，不再改派`;
+          state.alerted[key] = { at, reason: alertReason };
+          state.history.push({ at, taskId: t.id, from: t.claimedBy || t.assignee || null,
+            to: null, newTaskId: null, reason: alertReason, condition,
+            outcome: "alert-only", count: 1 });
+          changed = true;
+          results.push({ taskId: t.id, outcome: "alert-only", condition, reason: alertReason });
+        }
+        continue;
+      }
+      candidates.push({ t, condition, reason });
+    }
+    for (const { t, condition, reason } of candidates) {
+      const from = t.claimedBy || t.assignee;
+      const exclude = new Set([t.assignee, t.claimedBy].filter(Boolean));
+      const targets = onDutyWorkers(d, now, exclude);
+      const at = new Date().toISOString();
+      if (targets.length === 0) {
+        // 无在岗成员：只告警不改派；同一任务的重复告警合并计数，不刷历史。
+        // 不记入 alerted：之后有人在岗时仍可改派。
+        const prev = [...state.history].reverse()
+          .find((h) => h.taskId === t.id && h.outcome === "alert-only" && h.condition === condition);
+        if (prev) { prev.count = (prev.count || 1) + 1; prev.at = at; }
+        else state.history.push({ at, taskId: t.id, from: from || null, to: null,
+          newTaskId: null, reason: `${reason}；无在岗成员可接手，仅告警`,
+          condition, outcome: "alert-only", count: 1 });
+        changed = true;
+        results.push({ taskId: t.id, outcome: "alert-only", condition, reason: "no on-duty member" });
+        continue;
+      }
+      const target = targets[0];
+      const comment = `改派：${reason}，自动改派给 ${target}\n系统 ${at}\n原指派 ${t.assignee}，改派给 ${target}`;
+      try {
+        await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id: t.id, body: comment });
+      } catch (e) {
+        console.error("auto-reassign comment failed:", e.message);
+        results.push({ taskId: t.id, outcome: "failed", condition, step: "comment", reason: e.message });
+        continue;
+      }
+      try {
+        await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id: t.id });
+      } catch (e) {
+        console.error("auto-reassign cancel failed:", e.message);
+        results.push({ taskId: t.id, outcome: "failed", condition, step: "cancel", reason: e.message });
+        continue;
+      }
+      let created;
+      try {
+        created = await busCall("bus_create_task",
+          { agent: CONSOLE_AGENT, assignee: target, title: t.title, body: t.body || "" });
+      } catch (e) {
+        console.error("auto-reassign create failed:", e.message);
+        results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: e.message });
+        continue;
+      }
+      const newTaskId = created && (created.id ?? (created.task && created.task.id));
+      if (!newTaskId) {
+        results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: "no task id returned" });
+        continue;
+      }
+      state.reassigned[String(t.id)] = { at, from: from || null, to: target,
+        newTaskId, reason, condition };
+      state.autoCreated.push(newTaskId);
+      state.history.push({ at, taskId: t.id, from: from || null, to: target,
+        newTaskId, reason, condition, outcome: "reassigned", count: 1 });
+      appendAudit("task.auto-reassigned", `task:${t.id}`,
+        `任务 #${t.id} 由 ${from} 自动改派给 ${target}（新任务 #${newTaskId}）：${reason}`, "系统");
+      changed = true;
+      results.push({ taskId: t.id, outcome: "reassigned", condition, from: from || null, to: target, newTaskId });
+    }
+    if (changed) writeAutoReassign(state);
+    const reassigned = results.filter((r) => r.outcome === "reassigned").length;
+    const alerted = results.filter((r) => r.outcome === "alert-only").length;
+    const failed = results.filter((r) => r.outcome === "failed").length;
+    return { ok: true, enabled: true, reassigned, alerted, failed, results };
+  } finally {
+    autoReassignRunning = false;
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -856,6 +1043,32 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(report));
+  }
+  // 控制台自动改派（任务 #266）：GET 查开关与历史；POST toggle 翻转开关
+  // （body 传 {enabled} 则按指定值设）；POST run 立刻跑一次检查。
+  if (url.pathname === "/api/auto-reassign" && req.method === "GET") {
+    const s = readAutoReassign();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ enabled: s.enabled, history: autoReassignHistory(s) }));
+  }
+  if (url.pathname === "/api/auto-reassign/toggle" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const s = readAutoReassign();
+      if (typeof input.enabled === "boolean") s.enabled = input.enabled;
+      else s.enabled = !s.enabled;
+      writeAutoReassign(s);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, enabled: s.enabled }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/auto-reassign/run" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async () => {
+      const r = await runAutoReassign();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    });
+    return;
   }
   if (url.pathname === "/api/usage/history") {
     const u = readUsage();
@@ -1148,3 +1361,9 @@ server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
 sendHeartbeat();
 const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
 hbTimer.unref();
+// 自动改派定时检查（任务 #266）：与心跳同节拍，不另起进程；
+// 失败只记日志，不影响控制台本身。
+const autoReassignTimer = setInterval(() => {
+  runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
+}, AUTO_REASSIGN_INTERVAL_MS);
+autoReassignTimer.unref();
