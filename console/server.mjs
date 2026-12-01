@@ -63,6 +63,11 @@
 //   POST 建模板时可带 position（字符串，空或缺失为不绑定，超 20 字符回 400）；
 //   GET 返回时带上（未绑定为 null）；PATCH 改模板不带 position 时保持原值；
 //   dispatch 接口不变。
+// 任务 #328：控制台成员浏览器一键打开（服务端）：/api/member 返回的 browser
+//   字段加 vncUrl（见 BROWSER_VNC_URLS 与 memberBrowser）：worker-01 为
+//   http://100.126.115.63:6081/vnc.html，worker-02 为
+//   http://100.126.115.63:6080/vnc.html，无浏览器的成员为 null；端口映射写在
+//   server.mjs 顶部常量，来源为 A7A 浏览器分配表。
 //   /api/member 的 uptime24h/uptime7d 字段形状不变；不新增进程与触发器；
 //   采样失败只记日志。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
@@ -113,6 +118,19 @@ const SOULS_FILE = path.join(DIR, "souls.json"); // 成员 SOUL 全文（任务 
 const SOUL_MAX_BODY = 200000; // POST /api/soul 请求体上限：SOUL 全文约几 KB，留足余量
 const PROFILE_POSITIONS = ["财务", "技术", "管理", "秘书", "宣发"];
 const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
+// 任务 #328：A7A 浏览器分配表——各成员 noVNC 画面地址（来源：A7A 浏览器分配表）。
+// worker-01 用 6081 端口，worker-02 用 6080 端口；未列出的成员无浏览器，
+// memberBrowser 返回的 vncUrl 为 null。映射与 browser-status.json 的试点
+// 状态无关：即使状态文件缺失，有浏览器的成员仍返回 vncUrl。
+const BROWSER_VNC_URLS = {
+  "worker-01": "http://100.126.115.63:6081/vnc.html",
+  "worker-02": "http://100.126.115.63:6080/vnc.html",
+};
+function memberVncUrl(name) {
+  return Object.prototype.hasOwnProperty.call(BROWSER_VNC_URLS, name)
+    ? BROWSER_VNC_URLS[name]
+    : null;
+}
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
@@ -1032,6 +1050,8 @@ function searchTasks(d, agent, q) {
 // browser-status.json 两种写法都认：整文件就是一份状态
 // （{pilot, cdp, note}），或按成员名分键（{members:{<name>:{...}}} /
 // {<name>:{...}}）。name 不存在返回 null，调用处回 404。
+// 任务 #328：返回里再加 vncUrl（见 BROWSER_VNC_URLS）：有浏览器的成员为
+// noVNC 画面地址，无浏览器的成员为 null；vncUrl 与状态文件无关。
 // uptime24h/uptime7d 读控制台目录 heartbeat-log.json（#284 采样），窗口内无采样时为 null。
 // displayName/position 来自控制台目录 profiles.json（#288 档案），未设档案时显示系统名、职位为 null。
 function readBrowserStatus() {
@@ -1039,7 +1059,7 @@ function readBrowserStatus() {
   catch { return null; }
 }
 function memberBrowser(name) {
-  const missing = { pilot: false, cdp: null, note: "未试点" };
+  const missing = { pilot: false, cdp: null, note: "未试点", vncUrl: memberVncUrl(name) };
   const raw = readBrowserStatus();
   if (!raw || typeof raw !== "object") return missing;
   let entry = null;
@@ -1054,7 +1074,7 @@ function memberBrowser(name) {
   const note = typeof entry.note === "string" && entry.note.trim()
     ? entry.note.trim()
     : (pilot ? "浏览器试点进行中" : "未试点");
-  return { pilot, cdp, note };
+  return { pilot, cdp, note, vncUrl: memberVncUrl(name) };
 }
 function memberUsage(name) {
   const u = readUsage();

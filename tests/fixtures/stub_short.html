@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0}
+nav{position:fixed;top:0;left:0;right:0;height:30px;background:#ddd}
+section{display:none}section.active{display:block}
+.box{background:#eee}
+</style></head><body><nav><button data-tab="overview">overview</button><button data-tab="alerts">alerts</button><button data-tab="audit">audit</button><button data-tab="board">board</button><button data-tab="review">review</button><button data-tab="inbox">inbox</button><button data-tab="project">project</button><button data-tab="outputs">outputs</button><button data-tab="workspace">workspace</button><button data-tab="usage">usage</button></nav><section data-section="overview" class="active"><div class="box" style="height:200px">overview</div><span data-member style="display:block;height:0;overflow:hidden">m</span><div id="member-slot"></div></section><section data-section="alerts"><div class="box" style="height:200px">alerts</div></section><section data-section="audit"><div class="box" style="height:200px">audit</div></section><section data-section="board"><div class="box" style="height:200px">board</div></section><section data-section="review"><div class="box" style="height:200px">review</div><details class="decided"><summary style="height:0;overflow:hidden">d</summary><div style="height:0px">decided</div></details></section><section data-section="inbox"><div class="box" style="height:200px">inbox</div></section><section data-section="project"><div class="box" style="height:200px">project</div><select id="proj-sel" style="height:0"><option value="项目A">项目A</option></select><div id="proj-detail" style="height:0px">proj</div></section><section data-section="outputs"><div class="box" style="height:200px">outputs</div></section><section data-section="workspace"><div class="box" style="height:200px">workspace</div></section><section data-section="usage"><div class="box" style="height:200px">usage</div></section>
+<script>
+document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('section').forEach(s=>s.classList.remove('active'));
+  document.querySelector('[data-section="'+b.dataset.tab+'"]').classList.add('active');
+}));
+var m=document.querySelector('[data-member]');
+if(m)m.addEventListener('click',()=>{
+  if(!document.getElementById('member-detail'))
+    document.getElementById('member-slot').insertAdjacentHTML('beforeend',
+      '<div id="member-detail" style="height:0px">member</div>');
+});
+</script></body></html>

@@ -466,7 +466,8 @@ function renderEvents(){
 /* ---------- member detail ---------- */
 // 成员详情页：服务端接口 GET /api/member?name=X（与 #248 的服务端接口按约定并行开发），
 // 返回 {member:{name,role,lastSeenAt,online}, uptime24h, uptime7d, tasks:{active:[],done:[]}, messages:[],
-// usage:{week_pct,extra,reset,asof,history:[]}, browser:{pilot,cdp,note}}。
+// usage:{week_pct,extra,reset,asof,history:[]}, browser:{pilot,cdp,note,vncUrl}}。
+// 任务 #328：browser 有 vncUrl 时详情页浏览器区显示“打开浏览器画面”链接（新标签页打开），无则不显示。
 // uptime24h/uptime7d（#284 服务端）：采样窗口内 lastSeen 距采样时刻≤10 分钟的采样占比（0–1），窗口内无采样为 null。
 // 详情页是同一页内的 pane（无 tab 按钮），点成员墙名字打开，点返回或切其他 tab 回去。
 // 当前打开的成员只存在内存里（detailMember）：自动刷新时安静重取该成员详情
@@ -646,7 +647,7 @@ function renderMemberDetail(d, prof, soul){
     `<h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') +
     `<h3 class="sub">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="ev"><span class="muted">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="muted">无</span>') +
     `<h3 class="sub">用量历史曲线</h3><div class="muted" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas id="member-usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas>` +
-    `<h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}</div>`;
+    `<h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}${b.vncUrl ? `<br><a href="${esc(b.vncUrl)}" data-vnc-open="1" target="_blank" rel="noopener">打开浏览器画面</a>` : ''}</div>`;
   drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
   $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   // 成员档案编辑区事件：职位选“自定义…”时显示自定义输入；点保存调 POST /api/profiles。
@@ -1871,6 +1872,9 @@ let tplReq = 0;
 let tplMember = {}; // 模板 id -> 选中的派发成员
 let tplMsg = {};    // 模板 id -> 最近一次派发结果文案
 let tplVars = {};   // 模板 id -> {占位符名: 已填值}；重绘时照原样恢复，不丢已填内容
+let tplProfiles = null; // GET /api/profiles 的 profiles：[{name, position, ...}]；null = 未加载/失败
+let tplPositions = null; // GET /api/profiles 的 positions 列表；未加载时用 profilePositions 缺省值
+let tplFilter = {}; // 模板 id -> 当前按职位筛选（'' = 全部）
 // 模板派发占位符填值框（任务 #304）：占位符写法与服务端 renderTemplateBody
 // （#291）同一套——{{name}}，名字只认字母数字下划线（[A-Za-z_][A-Za-z0-9_]*，
 // 花括号内可有空白）；重复占位符合并为一个框。无占位符时不显示输入框，
@@ -1907,6 +1911,54 @@ function isSilentMember(name){
 function memberOptionLabel(name){
   return isSilentMember(name) ? name + '（离线）' : name;
 }
+// 职位与派活联动（任务 #323）：成员下拉按职位筛选；带 position 的模板自动
+// preselect 该职位成员（仍可手动改选）；无该职位成员时不 preselect、不报错——
+// 下拉显示“— 选择成员 —”占位（value 为空、处于选中态），点派发前须先手动选成员。
+// 成员职位取自 GET /api/profiles 的 profiles（取不到时退到 state.agents 的 position）；
+// 筛选用的职位列表取自同一接口的 positions（未加载时用 profilePositions 缺省值）。
+// 接口失败不阻塞派发：退回原有行为（全员下拉、默认首位成员）。
+function tplMemberPosition(name){
+  const p = (tplProfiles || []).find(x => x.name === name);
+  if (p && p.position) return p.position;
+  const a = ((state && state.agents) || []).find(x => x.name === name);
+  return (a && a.position) || '';
+}
+function tplPositionsList(){
+  return (Array.isArray(tplPositions) && tplPositions.length) ? tplPositions : profilePositions;
+}
+function tplVisibleMembers(id){
+  const f = tplFilter[id] || '';
+  if (!f) return TPL_MEMBERS.slice();
+  return TPL_MEMBERS.filter(m => tplMemberPosition(m) === f);
+}
+function tplDefaultMember(tpl, visible){
+  // 带 position 的模板：优先该职位成员；该职位在全员里存在、但当前筛选
+  // 可见列表里没有时，退回可见首位（原有默认行为）；
+  // 全员里都没有该职位成员时返回 null（不 preselect、不退回首位成员）。
+  // 无 position 的模板：默认可见首位（原有行为）。
+  if (tpl && tpl.position) {
+    const hit = visible.find(m => tplMemberPosition(m) === tpl.position);
+    if (hit) return hit;
+    if (!TPL_MEMBERS.some(m => tplMemberPosition(m) === tpl.position)) return null;
+  }
+  return visible[0] || null;
+}
+let tplProfReq = 0;
+async function loadTplProfiles(){
+  const my = ++tplProfReq;
+  try {
+    const r = await fetch('/api/profiles');
+    if (!r.ok) throw new Error('档案读取失败（' + r.status + '）');
+    const pj = await r.json();
+    if (my !== tplProfReq) return;
+    tplProfiles = Array.isArray(pj.profiles) ? pj.profiles : [];
+    if (Array.isArray(pj.positions) && pj.positions.length) tplPositions = pj.positions;
+    renderTemplates(); // 档案到手后重绘，带 position 的模板才有 preselect 依据
+  } catch (e) {
+    if (my !== tplProfReq) return;
+    // 档案不可用不阻塞派发：保持原有全员下拉与默认选择
+  }
+}
 function tplExcerpt(t){
   const b = String(t.body || '');
   return b.length > 80 ? b.slice(0, 80) + '…' : b;
@@ -1932,21 +1984,58 @@ function renderTemplates(){
   if (templates === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
   if (!templates.length) { box.innerHTML = '<span class="muted">暂无模板</span>'; return; }
   box.innerHTML = templates.map(t => {
-    const sel = tplMember[t.id] || TPL_MEMBERS[0];
+    const visible = tplVisibleMembers(t.id);
+    // 带 position 的模板：只有全员里有该职位成员时才有 preselect 依据；
+    // 全员里无该职位成员时不 preselect（sel 留空，下拉显示“— 选择成员 —”占位）。
+    // 按全员判断而非可见列表：筛选只是临时收窄可见范围，不改变该职位有无成员的事实。
+    const posMatch = !t.position || TPL_MEMBERS.some(m => tplMemberPosition(m) === t.position);
+    let sel = tplMember[t.id];
+    if (!sel || !visible.includes(sel)) {
+      if (posMatch) {
+        sel = tplDefaultMember(t, visible);
+        // 只有按模板 position 匹配到的成员才记为已选；纯默认首位不写死——
+        // 否则档案晚到时 preselect 再无机会纠正（首轮默认会锁死错误选择）。
+        if (sel && t.position && tplMemberPosition(sel) === t.position) tplMember[t.id] = sel;
+        else if (!sel) delete tplMember[t.id]; // 筛选后无成员：不留过期选择，派发时提示而非错派
+      } else {
+        sel = '';
+        delete tplMember[t.id]; // 无该职位成员：不留任何选择，派发前须手动选成员
+      }
+    }
+    const filter = tplFilter[t.id] || '';
+    let memberOpts;
+    if (!visible.length) {
+      memberOpts = '<option value="" disabled selected>无该职位成员</option>';
+    } else if (!posMatch && !sel) {
+      // 无该职位成员且未手动选成员：占位选项 value 为空、处于选中态，不 preselect 任何成员
+      memberOpts = '<option value="" selected>— 选择成员 —</option>' +
+        visible.map(m => `<option value="${m}">${esc(memberOptionLabel(m))}</option>`).join('');
+    } else {
+      memberOpts = visible.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('');
+    }
     const msg = tplMsg[t.id] || '';
     return `<div class="tpl" data-tpl="${t.id}">
-      <div><strong>${esc(t.name)}</strong> <span class="muted">#${t.id}</span></div>
+      <div><strong>${esc(t.name)}</strong> <span class="muted">#${t.id}</span>${t.position ? ` <span class="pill">${esc(t.position)}</span>` : ''}</div>
       <div class="tpl-title">${esc(t.title)}</div>
       <div class="tpl-body muted">${esc(tplExcerpt(t))}</div>
       ${tplVarBoxHtml(t)}
       <div class="tpl-row">
-        <select data-tpl-member="${t.id}">${TPL_MEMBERS.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('')}</select>
+        <select data-tpl-posfilter="${t.id}" title="按职位筛选成员"><option value="">全部职位</option>${tplPositionsList().map(p => `<option value="${esc(p)}"${p === filter ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <select data-tpl-member="${t.id}">${memberOpts}</select>
         <button class="pbtn" data-tpl-dispatch="${t.id}">派发</button>
         <button class="pbtn" data-tpl-delete="${t.id}">删除</button>
         <span class="muted" data-tpl-msg="${t.id}">${esc(msg)}</span>
       </div>
     </div>`;
   }).join('');
+  box.querySelectorAll('[data-tpl-posfilter]').forEach(el => el.onchange = e => {
+    const id = Number(el.dataset.tplPosfilter);
+    tplFilter[id] = e.target.value;
+    // 切筛选后，若当前所选成员不在筛选结果里，清除手动选择，交给重绘时的 preselect/默认逻辑
+    const vis = tplVisibleMembers(id);
+    if (tplMember[id] && !vis.includes(tplMember[id])) delete tplMember[id];
+    renderTemplates();
+  });
   box.querySelectorAll('[data-tpl-member]').forEach(el => el.onchange = e => { tplMember[el.dataset.tplMember] = e.target.value; });
   box.querySelectorAll('[data-tpl-var]').forEach(el => el.oninput = e => {
     const id = Number(el.dataset.tplVar);
@@ -1975,12 +2064,22 @@ async function createTemplate(){
   } catch (e) { msg.textContent = '新建失败：' + e.message; }
 }
 async function dispatchTemplate(id){
-  const member = tplMember[id] || TPL_MEMBERS[0];
   const setMsg = m => { tplMsg[id] = m; renderTemplates(); };
+  // 职位筛选后无成员时不提交（避免错派给筛选外的默认成员）。
+  const visible = tplVisibleMembers(id);
+  if (!visible.length) { setMsg('该职位暂无成员，无法派发'); return; }
+  const tpl = (templates || []).find(t => t.id === id);
+  // 带 position 且无该职位成员时：未手动选成员不得提交（不调派发接口、不报错，
+  // 页内提示先选成员）；手动选了成员后按所选派发。
+  if (tpl && tpl.position && !tplMember[id] && !TPL_MEMBERS.some(m => tplMemberPosition(m) === tpl.position)) {
+    setMsg('请先选择成员再派发'); return;
+  }
+  // 回退用可见列表内的默认/preselect 成员（而非全局首位），与下拉显示一致。
+  const member = tplMember[id] || tplDefaultMember(tpl, visible);
+  if (!member) { setMsg('请先选择成员再派发'); return; }
   // 占位符填值（任务 #304）：有占位符时把填的值随 vars 一起 POST；缺值时
   // 在框内提示（空框标红 + 文案列出缺的名字）不提交；无占位符时不带 vars，
   // 派发行为与现在一致。数字校验在服务端（#291），非数字时服务端回 400。
-  const tpl = (templates || []).find(t => t.id === id);
   const names = tpl ? templateVars(tpl.body) : [];
   let vars;
   if (names.length) {
@@ -2031,7 +2130,7 @@ async function refresh(){
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
-    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadAutoReassign();
+    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
     loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
@@ -2048,7 +2147,7 @@ $('inbox-jump').onclick = () => jumpInboxToId();
 $('inbox-jump-id').addEventListener('keydown', e => { if (e.key === 'Enter') jumpInboxToId(); });
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadAlertHistory(); loadSilences(); loadAuditLog();
+loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog();
 /* ---------- board filter ---------- */
 $('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
 let boardQTimer = null;

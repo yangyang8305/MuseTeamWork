@@ -1,0 +1,291 @@
+// 任务 #328 桩测试：控制台成员浏览器一键打开。
+// 运行：node tests/test_console_member_browser.mjs（在 work-328 目录下）
+// 覆盖（8 项）：
+//   服务端（起真实 server-v23.mjs，桩 ghostbus-data.json）：
+//     worker-01 的 vncUrl 为 6081、worker-02 的 vncUrl 为 6080、
+//     无浏览器成员 chovy 的 vncUrl 为 null、非法成员名回 404、
+//     browser-status.json 缺失时 vncUrl 仍在（pilot false）、
+//     状态文件有试点记录时 pilot/cdp 照常且 vncUrl 不变。
+//   界面（Node vm 跑 console-v23.html 内联 JS，假 DOM）：
+//     有 vncUrl 的成员详情页出现“打开浏览器画面”链接（href 与新标签页正确）、
+//     无 vncUrl 的成员详情页不出现该链接。
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+let rejections = 0;
+process.on('unhandledRejection', () => { rejections++; });
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WORK = path.join(HERE, '..');
+const html = fs.readFileSync(path.join(WORK, 'console-v23.html'), 'utf8');
+const js = html.match(/<script>([\s\S]*)<\/script>/)[1];
+if (!js) throw new Error('no inline script found');
+
+// ---------- 假 DOM（沿用 #323 测试的 harness） ----------
+class ClassList {
+  constructor() { this.s = new Set(); }
+  add(c) { this.s.add(c); }
+  remove(c) { this.s.delete(c); }
+  toggle(c, f) { if (f === undefined) f = !this.s.has(c); if (f) this.s.add(c); else this.s.delete(c); return f; }
+  contains(c) { return this.s.has(c); }
+}
+const ctxStub = new Proxy({}, {
+  get(t, k) { if (typeof k === 'symbol') return undefined; return (...a) => ({ width: 0 }); },
+  set() { return true; },
+});
+const KIND_KEY = {
+  'tpl-member': 'tplMember', 'tpl-posfilter': 'tplPosfilter', 'tpl-dispatch': 'tplDispatch',
+  'tpl-delete': 'tplDelete', 'tpl-var': 'tplVar', 'tpl-msg': 'tplMsg',
+  'vnc-open': 'vncOpen',
+  dir: 'dir', file: 'file',
+};
+function parseChildren(htmlStr) {
+  const out = [];
+  const re = /<([a-z]+)[^>]*?\bdata-(tpl-member|tpl-posfilter|tpl-dispatch|tpl-delete|tpl-var|tpl-msg|vnc-open|dir|file)="([^"]*)"(?:[^>]*?\bdata-name="([^"]*)")?[^>]*>/g;
+  let m;
+  while ((m = re.exec(htmlStr))) {
+    const el = new El('child:' + m[2] + ':' + m[3]);
+    el._tag = m[1]; el._kind = m[2];
+    el.dataset[KIND_KEY[m[2]]] = m[3];
+    if (m[4] !== undefined) el.dataset.name = m[4];
+    const close = htmlStr.indexOf('</' + m[1] + '>', re.lastIndex);
+    if (close !== -1) {
+      const inner = htmlStr.slice(re.lastIndex, close);
+      el._html = inner;
+      el.textContent = inner.replace(/<[^>]*>/g, '');
+      re.lastIndex = close + m[1].length + 3;
+    }
+    out.push(el);
+  }
+  return out;
+}
+class El {
+  constructor(id) {
+    this.id = id; this._html = ''; this.textContent = ''; this.value = '';
+    this.style = {}; this.dataset = {}; this.classList = new ClassList();
+    this.onclick = null; this.onchange = null; this.disabled = false; this.files = null;
+    this._kids = null; this._htmlCacheFor = null;
+  }
+  get innerHTML() { return this._html; }
+  set innerHTML(v) { this._html = String(v); this._kids = null; this._htmlCacheFor = null; }
+  querySelectorAll(sel) {
+    if (this._htmlCacheFor !== this._html) { this._kids = parseChildren(this._html); this._htmlCacheFor = this._html; }
+    const kids = this._kids || [];
+    for (const kind of Object.keys(KIND_KEY)) {
+      if (String(sel).includes('data-' + kind)) return kids.filter(k => k._kind === kind);
+    }
+    if (sel === 'a') return kids.filter(k => k._tag === 'a');
+    return kids;
+  }
+  querySelector() { return null; }
+  addEventListener() {}
+  getContext() { return ctxStub; }
+  getBoundingClientRect() { return { width: 600, height: 200 }; }
+  appendChild() {}
+  remove() {}
+  click() { if (this.onclick) return this.onclick(); }
+}
+const els = new Map();
+const documentStub = {
+  getElementById(id) { if (!els.has(id)) els.set(id, new El(id)); return els.get(id); },
+  querySelectorAll() { return []; },
+  querySelector() { return null; },
+  addEventListener() {},
+  createElement(tag) { return new El(tag); },
+  body: new El('body'),
+};
+const ls = new Map();
+const localStorageStub = {
+  getItem: k => (ls.has(k) ? ls.get(k) : null),
+  setItem: (k, v) => { ls.set(k, String(v)); },
+  removeItem: k => { ls.delete(k); },
+};
+
+// ---------- fetch 桩 ----------
+const NOW = new Date().toISOString();
+function memberDetailFixture(name) {
+  const vnc = { 'worker-01': 'http://100.126.115.63:6081/vnc.html', 'worker-02': 'http://100.126.115.63:6080/vnc.html' }[name] || null;
+  return {
+    member: { name, role: name === 'chovy' ? 'coordinator' : 'member', displayName: name, position: null, avatarUrl: '', lastSeenAt: NOW, online: true },
+    uptime24h: null, uptime7d: null,
+    tasks: { active: [], done: [] }, messages: [],
+    usage: { week_pct: null, extra: null, reset: null, asof: null, history: [] },
+    browser: { pilot: false, cdp: null, note: '未试点', vncUrl: vnc },
+  };
+}
+function resp(data, { ok = true, status = 200, text = null } = {}) {
+  return Promise.resolve({
+    ok, status,
+    json: async () => data,
+    text: async () => (text !== null ? text : JSON.stringify(data)),
+    arrayBuffer: async () => new ArrayBuffer(0),
+    headers: { get: () => '' },
+  });
+}
+async function stubFetch(url, opts = {}) {
+  const u = String(url);
+  const parsed = new URL(u, 'http://stub');
+  if (parsed.pathname === '/api/member') {
+    const name = parsed.searchParams.get('name') || '';
+    if (!['worker-01', 'worker-02', 'chovy'].includes(name)) return resp({ error: 'no member' }, { ok: false, status: 404 });
+    return resp(memberDetailFixture(name));
+  }
+  if (parsed.pathname === '/api/state') return resp({
+    seq: 1, counts: { total: 0, queued: 0, claimed: 0, done: 0, cancelled: 0 },
+    agents: [
+      { name: 'worker-01', role: 'member', present: true, lastSeenAt: NOW, currentTasks: [] },
+      { name: 'worker-02', role: 'member', present: true, lastSeenAt: NOW, currentTasks: [] },
+    ],
+    usage: { members: [], alert_at_pct: 80 },
+    queued: [], claimed: [], done: [], messages: [], events: [], wsCurrent: null,
+  });
+  if (parsed.pathname === '/api/profiles') return resp({ positions: ['技术', '管理', '财务'], profiles: [] });
+  if (parsed.pathname === '/api/templates') return resp([]);
+  if (parsed.pathname === '/api/ws' && !parsed.searchParams.has('q')) return resp([]);
+  if (parsed.pathname === '/api/ws/search') return resp([]);
+  if (parsed.pathname === '/api/ws/file') return resp(null, { text: '' });
+  if (parsed.pathname === '/api/ws/usage') return resp({ totalBytes: 0, totalFiles: 0, dirs: [] });
+  if (parsed.pathname === '/api/usage/history') return resp([]);
+  if (parsed.pathname === '/api/inbox') return resp({ messages: [] });
+  if (parsed.pathname === '/api/auto-reassign') return resp({ enabled: false, history: [] });
+  if (parsed.pathname === '/api/audit') return resp({ audit: [] });
+  if (parsed.pathname === '/api/alerts') return resp({ alerts: [] });
+  if (parsed.pathname === '/api/review') return resp({ counts: { pending: 0, approved: 0, rejected: 0 }, pending: [] });
+  if (parsed.pathname === '/api/alerts/history') return resp({ history: [] });
+  if (parsed.pathname === '/api/alerts/silence') return resp({ silences: [] });
+  if (parsed.pathname === '/api/projects') return resp([]);
+  if (parsed.pathname === '/api/outputs') return resp([]);
+  return resp({});
+}
+
+// ---------- vm 沙箱 ----------
+const sandbox = {
+  document: documentStub,
+  localStorage: localStorageStub,
+  fetch: stubFetch,
+  console,
+  URL,
+  Date, Math, JSON, Promise, Array, Object, String, Number, Set, Map,
+  isNaN, isFinite, parseInt, parseFloat, encodeURIComponent, decodeURIComponent,
+  window: { scrollTo() {}, devicePixelRatio: 1 },
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+  confirm: () => true,
+  prompt: () => '',
+  alert: () => {},
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(js, sandbox);
+
+// ---------- 断言 ----------
+let pass = 0, fail = 0;
+function check(name, cond, extra = '') {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (extra ? ' — ' + extra : '')); }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const $ = id => documentStub.getElementById(id);
+
+// ---------- 服务端：起真实 server-v23.mjs ----------
+const fixtureData = {
+  agents: [
+    { name: 'worker-01', role: 'member', lastSeenAt: NOW },
+    { name: 'worker-02', role: 'member', lastSeenAt: NOW },
+    { name: 'chovy', role: 'coordinator', lastSeenAt: NOW },
+  ],
+  tasks: [], messages: [], events: [], files: {}, seq: 0,
+};
+async function runServer(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(path.join(WORK, 'server-v23.mjs'), path.join(dir, 'server-v23.mjs'));
+  fs.writeFileSync(path.join(dir, 'ghostbus-data.json'), JSON.stringify(fixtureData));
+  const port = 18399;
+  const child = spawn('node', ['server-v23.mjs'], {
+    cwd: dir,
+    env: { ...process.env, GHOSTBUS_DATA: path.join(dir, 'ghostbus-data.json'), FLEET_CONSOLE_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const t0 = Date.now();
+  for (;;) {
+    try { const r = await fetch(base + '/api/member?name=worker-01'); if (r.status === 200) break; } catch { /* 未起好继续等 */ }
+    if (Date.now() - t0 > 10000) throw new Error('server did not start in ' + dir);
+    await sleep(100);
+  }
+  return { child, base };
+}
+async function stopServer(child) {
+  child.kill('SIGTERM');
+  await sleep(300);
+  if (!child.killed) child.kill('SIGKILL');
+}
+async function getMember(base, name) {
+  const r = await fetch(base + '/api/member?name=' + encodeURIComponent(name));
+  return { status: r.status, body: r.status === 200 ? await r.json() : await r.text() };
+}
+
+// A 组：browser-status.json 缺失
+const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'srv328-a-'));
+const srvA = await runServer(dirA);
+try {
+  const m01 = await getMember(srvA.base, 'worker-01');
+  check('worker-01 vncUrl 为 6081', m01.status === 200 && m01.body.browser.vncUrl === 'http://100.126.115.63:6081/vnc.html', JSON.stringify(m01.body.browser));
+  const m02 = await getMember(srvA.base, 'worker-02');
+  check('worker-02 vncUrl 为 6080', m02.status === 200 && m02.body.browser.vncUrl === 'http://100.126.115.63:6080/vnc.html', JSON.stringify(m02.body.browser));
+  const mc = await getMember(srvA.base, 'chovy');
+  check('无浏览器成员 chovy vncUrl 为 null', mc.status === 200 && mc.body.browser.vncUrl === null, JSON.stringify(mc.body.browser));
+  const bad = await getMember(srvA.base, '../evil');
+  check('非法成员名回 404 不变', bad.status === 404, 'status=' + bad.status + ' body=' + bad.body);
+  check('状态文件缺失时 vncUrl 仍在（pilot false、note 未试点）',
+    m02.body.browser.pilot === false && m02.body.browser.note === '未试点' && m02.body.browser.vncUrl === 'http://100.126.115.63:6080/vnc.html',
+    JSON.stringify(m02.body.browser));
+} finally {
+  await stopServer(srvA.child);
+}
+
+// B 组：browser-status.json 有试点记录
+const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'srv328-b-'));
+fs.writeFileSync(path.join(dirB, 'browser-status.json'), JSON.stringify({
+  members: {
+    'worker-01': { pilot: true, cdp: 9222, note: '试点中' },
+    'worker-02': { pilot: true, cdp: 9223, note: '试点中' },
+  },
+}));
+const srvB = await runServer(dirB);
+try {
+  const m01 = await getMember(srvB.base, 'worker-01');
+  check('试点记录照常：worker-01 pilot true、cdp 9222、vncUrl 仍为 6081',
+    m01.status === 200 && m01.body.browser.pilot === true && m01.body.browser.cdp === 9222 &&
+    m01.body.browser.vncUrl === 'http://100.126.115.63:6081/vnc.html',
+    JSON.stringify(m01.body.browser));
+} finally {
+  await stopServer(srvB.child);
+}
+
+// ---------- 界面：vm 里直接调 renderMemberDetail ----------
+function vncLinks() {
+  return $('member-detail').querySelectorAll('[data-vnc-open]');
+}
+sandbox.detailMember = 'worker-01';
+sandbox.renderMemberDetail(memberDetailFixture('worker-01'), null, null);
+const links01 = vncLinks();
+check('有 vncUrl 的成员详情页出现“打开浏览器画面”链接',
+  links01.length === 1 && links01[0].textContent.includes('打开浏览器画面'),
+  $('member-detail').innerHTML.slice(-400));
+check('链接 href 为 noVNC 地址且新标签页打开',
+  links01.length === 1 && $('member-detail').innerHTML.includes('href="http://100.126.115.63:6081/vnc.html"') &&
+  $('member-detail').innerHTML.includes('target="_blank"'),
+  $('member-detail').innerHTML.slice(-400));
+sandbox.detailMember = 'chovy';
+sandbox.renderMemberDetail(memberDetailFixture('chovy'), null, null);
+check('无 vncUrl 的成员详情页不出现该链接', vncLinks().length === 0, $('member-detail').innerHTML.slice(-400));
+
+console.log(`\n${pass} passed, ${fail} failed, unhandledRejections=${rejections}`);
+if (fail) process.exit(1);
