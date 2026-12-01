@@ -652,3 +652,25 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本轮本机 VM 曾于约 06:22 JST 重启（uptime 证实），/tmp 在本轮内又被清空两次，tunnel.py/askpass.sh 均已从持久副本 cp 回 /tmp（askpass.sh 700 权限）恢复 SSH；另注意：直连 100.126.115.63 会挂起无响应，curl 须走 egress 代理 3130 端口（与 fleet_state.py 同一路），此前两次 exec 会话消失就是直连 curl 挂起所致。
 - 用量：worker-01 10%（asof 12-01 05:52，3.05 小时）、worker-02 12%（asof 12-01 04:56，3.98 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。总管自己那行 asof 11-29 23:36 已超 33 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 无需主人决定的事：告警 5 分钟看门狗仍待主人定夺触发与发邮件通道（此前轮次已记），不阻塞其他工作；#243 的拦截已由总管说明与并行轮次的长期规矩处理，不需主人进 worker-02 对话。
+
+## 建造（2026-12-01 09:02–09:22 JST，fleet-build-watch 轮）
+
+- 轮次开头验收：#244（模板验收重派，worker-02，17+25=42）仍 claimed 未完成：08:46:57 JST 被脚本领取，租约到 10:46:57 JST；worker-02 心跳活着（09:02:41 JST 前后 lastSeen 在推进），处理轮次应在其 20 分钟看门狗周期内启动。按改派规则 claimed 任务等租约过期，不提前取消；模板项仍未闭合，验收交下一轮。注：上一轮记录里的 23:47/23:54 是 UTC 时间（即 08:47/08:54 JST）。
+- 主人决定（2026-12-01 09:12，并行轮次已记进 PRODUCT.md 与 MEMORY.md，本轮 STATUS.md 补记）：告警直推维持每 30 分钟建造轮次内跑 alert_push.py，critical 最长延迟 30 分钟；不建独立 5 分钟触发器，队列项「告警推送独立 5 分钟看门狗」关闭；alert_watchdog.py 留在仓库不启用。
+- 本轮新功能推进：队列首项「告警历史与静默」拆成两件派发：#245（worker-01，服务端：alerts-history.json + GET /api/alerts/history + 静默 POST/GET/DELETE + alert_push.py 跳过静默期内 critical，单体测试 ≥8 项）与 #246（worker-02，界面：历史区 + 静默控制 + 已静默列表，本地桩测试 ≥6 项）。基线文件已放中转共享区（server.mjs.b64 解码 30310 字节 sha256 b30c7c07…、console.html.b64 54476 字节 96a644ad…、alert_push.py.b64 3786 字节 c7de16dd…），接口约定写进两任务正文；两任务均已被脚本领取（#245 约 2 秒、#246 约 31 秒），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：成员详情页（成员墙点名字进详情：任务、最近消息、用量历史曲线、浏览器试点状态；验收 /api/member?name= 返回四项）。
+- 冒烟测试（真实系统，本轮）：#247（worker-01）已派发并被脚本领取（约 84 秒）：读 fleet-ws smoke-20261201k.txt（35 字节，总管 PUT 后 GET 读回 sha256 96afc3cd…3962a7 一致）算 sha256 回写；回写核对交下一轮开头。控制台 /api/state seq 1109 与中转 headSeq 1109 一致，数据是活的；/api/alerts 0 告警；alert_push --check pending 0。
+- 测试套件：Python 全套 104 项全过（0.361 秒）；node 层 verify/ 内复跑全过：test_archive.mjs 16 项、test_console_archive.mjs 5 项、test_console_review_writeback.mjs 11 项、test_console_task_search.mjs 10 项、test_console_task_templates.mjs 11 项，合计 53 项。tests/README.md 末尾 node 计数已订正（旧“15 项”说法不准）。
+- 待审队列：/api/review pending 0、已过审 223、已驳回 3，无积压。任务总数 247，open 4（#244 claimed + #245/#246/#247 claimed），done 226，cancelled 17。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口（3128 不通），与 fleet_state.py 同一路。本地 console/server.mjs 与 A7A 现网 md5 一致（d53768d9…/b66ad650…）。
+- 用量：worker-01 10%（asof 12-01 05:52，3.29 小时）、worker-02 12%（asof 12-01 04:56，4.22 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。总管自己那行 asof 11-29 23:36 已超 33 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 订正：PRODUCT.md 里两处“5 秒随刷新”改为 10 秒（#238 已核实基线自动刷新实际是 10 秒）；告警直推局限一句同步主人 09:12 的决定。
+- 无需主人决定的事：#244 未完成是 claimed 任务的正常等待（租约到 10:47 JST），不需主人处理；5 分钟看门狗已由他本人定夺，无遗留待定项。
+
+## 核查（2026-12-01 09:16–09:20 JST，自查轮）
+
+- 任务总数 247，open 4（全 claimed，无 queued），done 226，cancelled 17。
+- #244（worker-02，模板验收重派：算 17 加 25）：08:47 JST 领取后约 32 分钟无更新，超过 30 分钟催办线；09:20 JST 已发 bus_comment 催办（总管直派，按长期规矩直接执行）。租约到 10:46 JST，claimed 状态按规则不抢。
+- #245（worker-01，告警历史与静默：服务端）、#246（worker-02，同名界面）、#247（worker-01，冒烟）均为 09:14–09:15 JST 新派，刚领取，进行中。
+- 三号均在 40 分钟内有动静：worker-01 lastSeen 09:16:34、worker-02 09:15:39、console 09:14:27 JST；无任务压在没动静的成员身上。
+- 无新用量变化，无需主人决定的事项。

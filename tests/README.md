@@ -34,4 +34,4 @@
 
 ## 本轮单体结果
 
-104 项全过（`python3 -m unittest discover -s tests`，OK，0.354 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项、test_restore_drill.py 18 项、test_verify_restore.py 26 项、test_review_writeback.py 12 项。另有 node 层：verify/test_archive.mjs 16 项、verify/test_console_archive.mjs 5 项、verify/test_console_review_writeback.mjs 11 项、verify/test_console_task_search.mjs 10 项、verify/test_console_task_templates.mjs 11 项（本轮新增），在 verify/ 里独立复跑全过（node --test 15 项全过，0 失败）。
+104 项全过（`python3 -m unittest discover -s tests`，OK，0.361 秒）：test_alert_push.py 5 项、test_liveness_gate.py 7 项、test_retry_schedule.py 5 项、test_alert_watchdog.py 11 项、test_usage_freshness.py 9 项、test_usage_history.py 11 项、test_restore_drill.py 18 项、test_verify_restore.py 26 项、test_review_writeback.py 12 项。另有 node 层 53 项断言全过，在 verify/ 里独立复跑（node --test）：test_archive.mjs 16 项、test_console_archive.mjs 5 项、test_console_review_writeback.mjs 11 项、test_console_task_search.mjs 10 项、test_console_task_templates.mjs 11 项（旧“15 项”说法不准，已订正）。
