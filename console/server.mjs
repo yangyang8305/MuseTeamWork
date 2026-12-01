@@ -4,6 +4,8 @@
 //   历史存 alerts-history.json，静默存 alerts-silence.json）。
 // 任务 #248：成员详情页服务端（见 /api/member，详情含任务、消息、用量、浏览器试点）。
 // 任务 #251：操作审计日志（见 /api/audit，日志存控制台目录 audit.json）。
+// 任务 #256：控制台手动改派（见 POST /api/tasks/:id/reassign，先留言再取消
+//   原任务、建同标题同正文的新任务，成功后记审计 task.reassigned）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -118,7 +120,8 @@ function writeSilences(list) {
 }
 // 操作审计日志（任务 #251）：只存控制台目录 audit.json（数组，
 // 每条 {at, actor, action, target, detail}）；文件不存在或内容无效时视为空数组。
-// 模板派发、评审过审/驳回、静默建/删成功后各记一条；失败操作不记。
+// 模板派发、评审过审/驳回、静默建/删、任务改派成功后各记一条；失败操作不记。
+// 改派的审计 action 为 task.reassigned（template.dispatch 之外的第四类）。
 // actor 取调用方 by，缺失或空白时默认“总管”。
 function readAudit() {
   try {
@@ -806,6 +809,67 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(searchTasks(d,
       url.searchParams.get("agent") || "", url.searchParams.get("q") || "")));
+  }
+  // 任务改派（任务 #256）：POST /api/tasks/:id/reassign，入参 {agent, reason, by}。
+  // 经 console 身份先在原任务上留言改派原因（bus_comment_task），再取消原任务
+  // （bus_cancel_task），最后建同标题同正文的新任务给目标成员（bus_create_task）。
+  // 原任务不存在回 404；原任务已完成/已取消、目标成员不存在、agent/reason 为空
+  // 回 400；任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
+  // 成功后记一条审计 task.reassigned，actor 取 by，缺失时默认“总管”。
+  {
+    const m = url.pathname.match(/^\/api\/tasks\/(\d+)\/reassign$/);
+    if (m && req.method === "POST") {
+      const id = Number(m[1]);
+      readJsonBody(req, res, 10000, async (input) => {
+        const agent = typeof input.agent === "string" ? input.agent.trim() : "";
+        const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+        if (!agent || !reason) {
+          res.writeHead(400); return res.end('{"error":"need non-empty agent and reason"}');
+        }
+        const d = readData();
+        const t = (d.tasks || []).find((x) => x.id === id);
+        if (!t) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+        if (t.status === "done" || t.status === "cancelled") {
+          res.writeHead(400); return res.end('{"error":"task already finished"}');
+        }
+        if (!(d.agents || []).some((a) => a.name === agent)) {
+          res.writeHead(400); return res.end('{"error":"unknown agent"}');
+        }
+        const by = auditActor(input);
+        const at = new Date().toISOString();
+        const comment = `改派：${reason}\n${by} ${at}\n原指派 ${t.assignee}，改派给 ${agent}`;
+        try {
+          await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
+        } catch (e) {
+          console.error("task reassign comment failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
+        }
+        try {
+          await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id });
+        } catch (e) {
+          console.error("task reassign cancel failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
+        }
+        let created;
+        try {
+          created = await busCall("bus_create_task",
+            { agent: CONSOLE_AGENT, assignee: agent, title: t.title, body: t.body || "" });
+        } catch (e) {
+          console.error("task reassign create failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
+        }
+        const taskId = created && (created.id ?? (created.task && created.task.id));
+        if (!taskId) {
+          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
+        }
+        appendAudit("task.reassigned", `task:${id}`,
+          `任务 #${id} 由 ${t.assignee} 改派给 ${agent}（新任务 #${taskId}）：${reason}`, by);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, oldTaskId: id, id: taskId, taskId,
+          assignee: agent, fromAssignee: t.assignee, title: t.title, reason }));
+      });
+      return;
+    }
   }
   if (url.pathname === "/api/ws") {
     const items = wsList(url.searchParams.get("dir") || "");

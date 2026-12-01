@@ -739,3 +739,21 @@
 - 并行轮次冲突记录：并行轮次消息 #289（10:59 JST）裁定 #249 以共享区现存版（.b64 sha256 e253c5b1…，解码 60754 字节）为准，称该版已随 v7 部署上线；与实测不符——本轮核对时共享区 console-member-detail.html.b64 仍是 #277 版（79348 字符，解码 59511 字节，sha256 298f8b87…），部署前 live console.html md5 84ce43f6…（66767 字节）正是 10:0x 轮以 #277 版合并的 v7。#289 的裁定未反映在共享区与现网中，本轮不改动现网与记录（已记进 PRODUCT.md #249 项备注），留待主 agent 定夺。
 - 另注：fleet_state.py 的收件箱取法本轮改回 msgs[:5]——bus_inbox 返回最新在前，msgs[-5:] 印出的是最旧 5 条（本轮初即印出 03:57 的旧消息 #239–#243）；10:0x 轮把它“还原”成 msgs[-5:] 是错的，改回后印出最新 #288–#284，核实无误。
 - 无需主人决定的事：无账号需要他点设置或确认；#289 的版本裁定冲突不需他处理（现网与共享区状态一致且已验证）。
+
+## 建造（2026-12-01 11:49–12:00 JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 10:49 派出的三件全部核对实际产出）：
+  - #255（worker-01，冒烟 n）：fleet-ws smoke-20261201n-result.txt 读回内容与源文件 sha256 5c2c4b2d…逐字一致。
+  - #256（worker-01，改派服务端）：取回 server-reassign.mjs.b64 与 test_console_task_reassign.mjs.b64，.b64 文本与解码后 sha256 均与回报逐字一致（解码 45679 字节 7a360602…、14509 字节 d6370f3c…），node --check 通过，diff 只加改派相关处（66 行，留言→取消→建新任务→审计 task.reassigned，404/400/502 各情形），测试独立复跑 13/13。注：fleet_file.py get 的 sha256 参数指解码后文件，成员回报的 .b64 文本哈希需换算——首取因传错哈希报 MISMATCH，换解码哈希后取回一致。
+  - #257（worker-02，同名界面）：取回 console-reassign.html.b64，.b64 与解码 sha256 与回报一致（解码 73209 字节 42a3b529…），内联 JS node --check 通过，diff 70 行全是改派相关（改派按钮、抽屉、目标下拉排除当前成员与 console 号、缺原因不提交），本地桩测试 8 项（成员回报）。
+- 控制台 v9 部署上线（手动改派，A7A 8380）：server.mjs 与 console.html 先备份（.bak-reassign），md5 与本地一致（server 8e539965…、console 76b7d16d…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（73209 字节，含“改派”11 处）、/api/state seq 1213 与中转 headSeq 一致，数据是活的。PRODUCT.md 手动改派项闭合。
+- 改派现网验收（真实任务端到端）：#258（总管直派 worker-01，queued，算 19 加 23）经控制台 POST /api/tasks/258/reassign 改派给 worker-02，返回新任务 #259；中转核对原任务 cancelled（console 号留言改派原因，history created→commented→cancelled，claimedBy null，未被 worker-01 领取）、新任务标题正文逐字一致、/api/audit 首条 task.reassigned（2026-12-01T02:54:51Z）；worker-02 领取 #259 后完成，答案 19+23=42 正确。改派闭环成立。
+- 本轮新功能推进：队列首项「控制台上传文件到共享工作区」拆成两件派发：#261（worker-01，服务端：POST /api/ws/upload + tests/test_console_ws_upload.mjs ≥8 项）与 #262（worker-02，界面：文件选择+上传按钮+成功刷新标出新文件，本地桩测试 ≥6 项）；基线为 v9 server.mjs（45679 字节，sha256 7a360602…）与 console.html（73209 字节，sha256 42a3b529…），已放中转共享区 server-v9.mjs.b64 / console-v9.html.b64。两任务与冒烟 #260 均已被脚本领取（#261/#262 claimed，部署与验收交下一轮）。
+- 本轮新提功能一项写进 PRODUCT.md 队列：控制台导出报表（按周导出任务统计与用量，CSV 与 JSON，/api/report，任务总数与完成数须与 /api/state 一致）。
+- 冒烟测试（真实系统，本轮）：#260（worker-02）已派发，读 fleet-ws smoke-20261201o.txt（36 字节，总管 PUT 后 GET 读回 sha256 8c4f22db…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #255 本轮已核对通过（见上）。注：本次任务正文明写只用 fleet-ws，不用中转共享区。
+- 测试套件：Python 全套 104 项全过（0.368 秒）；node 层 verify/ 内 9 个文件复跑全过、0 失败（新增 test_console_task_reassign.mjs 13/13；其余 templates 11、alert-history 9、member-detail 10、audit 11，archive/console-archive/review-writeback/search 各为单顶层测试、内含多断言，均通过）。tests/README.md 对应表与计数已更新（node 83→96 项）。交付版 server-reassign.mjs（仓库根，测试夹具快照）与 test_console_task_reassign.mjs 已进仓库。
+- 待审队列：本轮经控制台过审 #255/#256/#257，另补审漏掉的 #254（模板验收，答案 42 上轮已核对），pending 0。任务总数 262，open 3（#260/#261/#262 claimed），done 241，cancelled 18。
+- 版本争议定论：消息 #294（chovy，11:24 JST）称 #289 裁定作废，最终以 #277 版为准，记录与现网已经一致，不需要任何改动。PRODUCT.md #249 项已补记定论，争议关闭。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口。另注：本轮初 scp 曾走错 ProxyCommand（a7a.sh 不支持 scp-proxy 子命令），改用 scp -o ProxyCommand=python3 /tmp/tunnel.py 后推上。
+- 用量：worker-01 10%（asof 12-01 05:52，6.1 小时）、worker-02 12%（asof 12-01 04:56，7.03 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。总管自己那行 asof 11-29 23:36 已超 36 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 无需主人决定的事：无账号需要他点设置或确认。

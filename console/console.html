@@ -64,7 +64,10 @@
   .col .items { overflow-y:auto; max-height:calc(100vh - 240px); min-height:120px; padding-right:4px; }
   .task { padding:7px 8px; border:1px solid transparent; border-bottom:1px dashed var(--line); border-radius:6px; font-size:13px; cursor:pointer; }
   .task:hover { background:var(--panel2); }
-  .task .ttl { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .task .ttl { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .task .ttl .t { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .task .rbtn { flex:none; background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer; }
+  .task .rbtn:hover { background:#2d2150; }
   .task .meta { color:var(--muted); font-size:12px; margin-top:2px; }
   .task .res { color:var(--muted); font-size:12px; margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-all; }
 
@@ -135,6 +138,8 @@
   .drawer .dhead .t { font-size:15px; font-weight:600; word-break:break-all; }
   .drawer .dbody { padding:14px 16px; overflow-y:auto; font-size:13px; }
   .drawer .x { margin-left:auto; flex:none; }
+  .drawer select, .drawer textarea { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; }
+  .drawer textarea { min-height:64px; resize:vertical; font-family:inherit; width:100%; box-sizing:border-box; }
 </style>
 </head>
 <body>
@@ -410,8 +415,58 @@ function renderMemberDetail(d){
 $('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
 /* ---------- board ---------- */
-function taskLine(t, meta, res){
-  return `<div class="task" data-task="${t.id}" title="点开看轨迹"><div class="ttl">#${t.id} ${esc(t.title)}</div><div class="meta">${meta}</div>${res ? `<div class="res">${res}</div>` : ''}</div>`;
+function taskLine(t, meta, res, reassign){
+  const btn = reassign ? `<button class="rbtn" data-reassign="${t.id}" data-current="${esc(t.claimedBy || t.assignee)}" title="把这个任务改派给其他成员">改派</button>` : '';
+  return `<div class="task" data-task="${t.id}" title="点开看轨迹"><div class="ttl"><span class="t">#${t.id} ${esc(t.title)}</span>${btn}</div><div class="meta">${meta}</div>${res ? `<div class="res">${res}</div>` : ''}</div>`;
+}
+/* ---------- board reassign (#257) ---------- */
+// 手动改派：看板每行（排队/进行中）一个“改派”按钮，点开在抽屉里选目标成员并填原因，
+// 确认后调服务端 POST /api/tasks/:id/reassign（入参 {agent, reason, by}，与 #256 同一约定，
+// 服务端本轮在做，接口未上线前按该约定写调用代码；by 取 console 号）。
+// 改派表单在抽屉里，不随 10 秒自动刷新重绘；成功后刷新看板并在抽屉里提示新任务号，
+// 失败只在抽屉里显示错误，看板内容不动，可改后重试。
+function reassignTargets(current){
+  const fromState = (state.agents || []).map(a => a.name).filter(n => n && n !== current && n !== 'console');
+  if (fromState.length) return fromState;
+  return TPL_MEMBERS.filter(n => n !== current);
+}
+function openReassign(id, current){
+  const targets = reassignTargets(current);
+  openDrawer('改派任务 #' + id, `<table>
+      <tr><th style="width:80px">当前成员</th><td>${esc(current || '—')}</td></tr>
+      <tr><th>目标成员</th><td><select id="reassign-target">${targets.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select></td></tr>
+      <tr><th>改派原因</th><td><textarea id="reassign-reason" placeholder="必填：为什么改派"></textarea></td></tr>
+    </table>
+    <div id="reassign-msg" class="muted" style="margin:8px 0"></div>
+    <button class="hbtn" id="reassign-confirm">确认改派</button>
+    <button class="hbtn" id="reassign-cancel">取消</button>`);
+  $('reassign-cancel').onclick = closeDrawer;
+  $('reassign-confirm').onclick = () => submitReassign(id);
+}
+async function submitReassign(id){
+  const target = $('reassign-target').value;
+  const reason = ($('reassign-reason').value || '').trim();
+  const msg = $('reassign-msg');
+  if (!target) { msg.textContent = '请选择目标成员。'; return; }
+  if (!reason) { msg.textContent = '请填写改派原因（必填），否则不提交。'; return; }
+  msg.textContent = '提交中…';
+  try {
+    const r = await fetch('/api/tasks/' + encodeURIComponent(id) + '/reassign', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent: target, reason, by: 'console' }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('改派失败（' + r.status + '）'));
+    const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
+    await refresh(); // 成功后刷新看板（读取失败时 refresh 内部保留已加载内容）
+    $('drawer-title').textContent = '改派成功';
+    $('drawer-body').innerHTML = `<div>任务 #${id} 已改派给 ${esc(target)}。${taskNo != null ? `新任务 <a class="xlink" data-newtask="${taskNo}">#${taskNo}</a> 已在看板排队。` : '看板已刷新。'}</div><div style="margin-top:10px"><button class="hbtn" id="reassign-close">关闭</button></div>`;
+    $('reassign-close').onclick = closeDrawer;
+    const link = document.querySelector('[data-newtask]');
+    if (link) link.onclick = () => showTask(link.dataset.newtask);
+  } catch (e) {
+    msg.textContent = '改派失败：' + e.message + '（看板内容未动，可修改后重试）';
+  }
 }
 /* ---------- board search/filter ---------- */
 // 筛选状态只存在内存里：自动刷新只重绘三列内容，不碰下拉框与输入框，所以刷新不丢条件。
@@ -461,8 +516,8 @@ function renderBoard(){
       $('col-c').innerHTML = '';
       $('col-d').innerHTML = '';
     } else {
-      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
-      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
+      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true)).join('') : '<span class="muted">空</span>';
+      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true)).join('') : '<span class="muted">空</span>';
       $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t))).join('') : '<span class="muted">空</span>';
     }
     $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
@@ -470,8 +525,8 @@ function renderBoard(){
     $('h-q').textContent = `排队（${state.counts.queued}）`;
     $('h-c').textContent = `进行中（${state.counts.claimed}）`;
     $('h-d').textContent = `已完成（${state.counts.done}，最近 20）`;
-    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`)).join('') : '<span class="muted">空</span>';
-    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`)).join('') : '<span class="muted">空</span>';
+    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : '<span class="muted">空</span>';
+    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`, undefined, true)).join('') : '<span class="muted">空</span>';
     $('col-d').innerHTML = state.done.length ? state.done.map(t => {
       const pill = t.review === 'approved' ? '<span class="pill green">已过审</span>' : t.review === 'rejected' ? '<span class="pill red">已驳回</span>' : '<span class="pill amber">待审</span>';
       return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} · 领取 ${secs(t.claimSecs)} · 执行 ${secs(t.workSecs)} ${pill}`, t.result ? '结果：' + esc(t.result) : '');
@@ -479,6 +534,7 @@ function renderBoard(){
     $('board-counts').textContent = '';
   }
   document.querySelectorAll('.task[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
+  document.querySelectorAll('[data-reassign]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openReassign(Number(b.dataset.reassign), b.dataset.current); });
 }
 async function showTask(id){
   openDrawer('任务 #' + id, '<span class="muted">读取中…</span>');
