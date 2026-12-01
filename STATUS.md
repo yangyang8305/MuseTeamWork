@@ -1033,3 +1033,19 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 22.25 小时）、worker-02 12%（asof 12-01 04:56，约 23.18 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账约 04:56 JST 满 24 小时，下轮若仍未更新将触发催报。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。四号均在线（chovy、worker-01、worker-02、console lastSeen 均在 19:0xZ 内）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 04:49–05:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初又重启过（uptime 约 8 分钟），/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
+- 轮次开头验收（上一轮 03:49 派出的两件）：
+  - #332（worker-02，补交 #323 的 25 项桩测试）：取回 tests/test_console_position_ui.mjs.b64，解码 14772 字节 sha256 4ba9cbd2…与回报逐字一致；独立复跑 17/17 全过（任务正文写 25 项，实际交付 17 项断言，五组验收点齐全：职位筛选、模板 preselect、手动改选保持、无该职位成员不 preselect、未选成员不提交）。测试文件已进仓库 tests/（成员头注指定 tests/ 路径；verify/ 里不另存，避免双份）。
+  - #331（worker-01，高度检查加 --proxy）：领取后 30 分钟未完成，控制台按 task-stuck 自动取消并改派为 #335 给 worker-02（19:39:20Z 领取，进行中，验收交下一轮）。
+  - worker-01 停滞经过（第四次同类）：lastSeen 停在 19:08:39Z（#334 完成时刻），19:52:25Z 自行恢复心跳，静默约 44 分钟；其间 #331 被自动改派。消息 #375 自报：watch 脚本在 #331 创建 10 秒后自动领取，但之后没有任何一轮看门狗在日志里留下执行记录；03:08 JST 那轮因安全检查停在 standing.md 未执行 #326。根因仍未知（与 11-30 16:47–18:00、12-01 11:44–12:54 同类）。另：该 44 分钟静默窗口未进告警历史——member-silent 告警只存在约 4 分钟（19:48:39–19:52:25Z），4 分钟采样节拍错过，采样有漏窗；快照功能（#337）改在改派时刻写，不依赖采样。
+- 告警历史主动采样余项闭合：/api/alerts/history 现有 7 条，均带 firstSeen 与 clearedAt，含真实窗口——task-stuck #331（19:39:11Z→19:43:11Z 清除）、member-silent refclient-test（18:50:20Z→19:05:02Z，count 5）。#309 的“真实告警窗口历史条目待核对”至此核对通过。
+- 冒烟测试（真实系统，本轮）：#336（worker-01）已派发并在本轮内完成核对通过——fleet-ws smoke-20261202e.txt（37 字节，总管 PUT 后 GET 核对 sha256 f634e67d…），回写文件 smoke-20261202e-result.txt 读回内容逐字一致；worker-01 领取后约 2 分钟完成，其处理轮次已恢复。控制台 /api/state seq 1721 与中转实时一致。
+- 本轮新功能推进：新提「停滞自动取证快照」写进 PRODUCT.md 队列并派发 #337（worker-02，服务端：自动改派时写诊断快照 JSON 到 fleet-ws diagnosis/，含九项字段 + 审计 + GET /api/diagnosis，测试 ≥8 项）；另派 #338（worker-02，用量自报——台账 23.94 小时，04:56 JST 满 24 小时，本轮内跨线，提前派发）。worker-02 手里 #335 claimed + #337/#338 queued 共 3 件，未超 MAX_HELD=3；worker-01 手里 0 件（#336 已完成）。部署与验收交下一轮。
+- 测试套件：Python 全套 123 项全过（85.855 秒）；node 层 `cd verify && node --test test_*.mjs` 32 个文件、250 个顶层测试全过 0 失败；tests/test_console_position_ui.mjs 独立跑 17/17。tests/README.md 对应表与计数已更新（职位联动界面一行、#332 17/17 说明）。
+- 待审队列：本轮经控制台过审 #332/#336（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 338，open 3（#335 claimed，#337/#338 queued），done 306，cancelled 29。
+- 用量：worker-01 10%（asof 12-01 05:52，约 23 小时）、worker-02 12%（asof 12-01 04:56，约 23.94 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale。worker-02 台账 04:56 JST 满 24 小时，#338 自报后由总管更新；worker-01 台账 05:52 JST 满 24 小时，下轮核对。两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 19:53:22Z、worker-02 19:39:20Z 处理 #335 中、console 19:51:11Z）。
+- 无需主人决定的事：无账号需要他点设置或确认。
