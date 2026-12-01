@@ -936,3 +936,27 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 16 小时）、worker-02 12%（asof 12-01 04:56，约 17 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。总管自己那行 asof 12-01 17:52（约 4 小时），不 stale。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 22:49–23:05 JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 21:49 派出的五件全部核对实际产出）：
+  - #305（worker-01，删文件后旧版本不可达）：取回 fleet-ws-orphan-fix.mjs.b64（解码 9570 字节，sha256 51b4e806…43792）与 tests/test_fleet_ws_orphan_fix.mjs.b64（解码 6934 字节，sha256 eff98314…78600），均与回报逐字一致；node --check 通过；diff 11 行只改 /versions 判空逻辑（修法 (a)）；测试独立复跑 22/22。
+  - #307（worker-01，头像界面）：取回 console-avatar.html.b64（解码 117587 字节，sha256 d244c948…fd2418），与回报一致；diff 83 行只加头像相关；内联 JS node --check 通过；桩测试 15 项（成员回报，未独立复跑）。
+  - #309（worker-01，告警历史主动采样）：取回 server-alert-sample.mjs.b64（解码 98105 字节，sha256 affd59bb…a2456e）与 tests/test_console_alert_sample.mjs.b64（解码 11782 字节，sha256 01987a5d…c2a03e），均与回报一致；node --check 通过；diff 68 行只加采样相关；测试独立复跑 11/11。
+  - #310（worker-01，头像服务端，由 #306 自动改派而来）：取回 server-avatar.mjs.b64（解码 101498 字节，sha256 6ae1db0c…98e3b）与 tests/test_console_avatar.mjs.b64（解码 8920 字节，sha256 aff36567…aa89df9），均与回报一致；node --check 通过；diff 103 行只加头像相关；测试独立复跑 8/8。
+  - #311（worker-01，冒烟，由 #308 自动改派而来）：fleet-ws smoke-20261201y-result.txt 读回即源文件 sha256 6cc4489b…b731b，与源文件自算一致。
+  - 注：#306（worker-02，头像服务端）与 #308（worker-02，冒烟）均在 13:33:41–44Z 由控制台自动改派触发（task-stuck，领取后超 30 分钟无完成），新任务 #310/#311 指派 worker-01；#307/#309 同一时刻也触发 task-stuck，但“无在岗成员可接手”只告警未改派。worker-02 约 13:0x–13:33 间又一次处理轮次没起来（与 11-30 16:47–18:00、12-01 11:44–12:54 同类停滞表象，根因仍未知），现已恢复（lastSeen 13:58:53Z，#313/#314 已领取）。
+- 控制台 v19 与 fleet-ws 孤儿修复部署上线：总管把 #309 采样与 #310 头像三向合并为 server-v19.mjs（103570 字节，sha256 d67f39d0…，与两交付版的 diff 各只含对方改动，5 处冲突均为相邻加块、两边全留；node --check 通过；合并版两套测试复跑 11/11 与 8/8）；界面用 #307 交付版 console-avatar.html（117587 字节）；fleet-ws 用 #305 交付版 fleet-ws-orphan-fix.mjs。部署前现网 md5 与本地 v18 基线一致无漂移，备份 .bak-v19/.bak-orphan，推上后 md5 一致，fleet-console 与 fleet-ws 经 sudo -n 重启后 active。
+- 现网验收（真实系统）：
+  - 控制台 v19：首页 200（117587 字节）、/api/state seq 1565 与中转 headSeq 一致，数据是活的；/api/member 返回含 avatarUrl 字段（未设为空串）、uptime24h/uptime7d 均为 1。
+  - 头像：POST /api/avatar 上传 worker-01 头像 200（草原图 211634 字节 JPEG，sha256 bc7b5638…82d9 与源文件一致）、GET 取回字节一致、/api/member avatarUrl 已设、审计 avatar.updated 在列。注：上传的图是草原图占位（功能验证用），正式头像待成员或主人换上；worker-02 的生成头像仍待做。
+  - 孤儿版本修复：PUT v1→覆盖 v2→DELETE 后 /versions 仍列出 1 个旧版（orphan-live.txt.20261201-135617）、/version 取回内容与 v1 一致（orphan live version one）。
+  - 告警历史主动采样：/api/alerts/history 200（当前 0 告警，历史为空）；定时器跑动现网证实——console 号 lastSeen 在重启后 4 分钟整点推进到 13:58:47Z，且 alerts-history.json mtime 在无人调 /api/alerts 的窗口内推进到 14:02:47Z（重启后第二个 4 分钟整点），采样定时器本身在写历史文件。真实告警窗口的历史条目（带 firstSeen 与 clearedAt）仍待一次自然告警出现后核对。
+- 本轮新功能推进：队列首项「成员 SOUL 编辑与下发」拆成两件派发：#312（worker-01，服务端：souls.json + GET/POST /api/soul + POST /api/soul/dispatch 经中转派任务 + 回执置已生效 + 审计，测试 ≥8 项）与 #313（worker-02，界面：详情页 SOUL 编辑区 + 下发按钮 + 状态显示，桩测试 ≥6 项）；基线 server-v19.mjs.b64 / console-v19.html.b64 已放中转共享区。三件（#312/#313/#314）派发后数秒内均被脚本领取（#312/#313/#314 claimed），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：共享工作区文件搜索（按文件名全局搜 + 文本文件内容搜，GET /api/ws/search?q=，.versions/ 下旧版不混进结果）。
+- 冒烟测试（真实系统，本轮）：#314（worker-02）已派发，读 fleet-ws smoke-20261201z.txt（36 字节，总管 PUT 后 GET 读回 sha256 4fc2e960…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #311 本轮已核对通过（见上）。
+- 测试套件：Python 全套 114 项全过（0.468 秒）；node 层 `cd verify && node --test test_*.mjs` 25 个文件、202 个顶层测试全过 0 失败（新增 test_fleet_ws_orphan_fix.mjs 1 个顶层测试内含 22 项断言、test_console_alert_sample.mjs 11 项、test_console_avatar.mjs 8 项）。tests/README.md 对应表与计数已更新。注：avatar/alert-sample 两测试各自 import 仓库根的 server-avatar.mjs / server-alert-sample.mjs 夹具快照，缺失时报 ENOENT copyfile——本轮初跑即因此失败，补放夹具后通过，已记进 README。
+- 待审队列：本轮经控制台过审 #305/#307/#309/#310/#311（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 314，open 3（#312/#313/#314 claimed），done 285，cancelled 26。
+- 用量：worker-01 10%（asof 12-01 05:52，约 17 小时）、worker-02 12%（asof 12-01 04:56，约 18 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初又重启过，/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 须 chmod 700 否则 ssh_askpass 报 Permission denied），SSH 恢复；curl 走 egress 代理 3130 端口会回 407，控制台检查改用 python urllib 同一路。
+- 无需主人决定的事：无账号需要他点设置或确认。
