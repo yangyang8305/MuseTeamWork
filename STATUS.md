@@ -1066,3 +1066,18 @@
 - 用量：worker-01 31%（asof 2026-12-02 06:53，刚更新）、worker-02 40%（asof 2026-12-02 05:08，刚更新），均未超 24 小时；usage_freshness.py 实测两成员均不 stale；两号均低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 21:54:12Z、worker-02 21:54:08Z、console 21:54:10Z、chovy 21:54:37Z）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 06:49 轮，续：并行轮次交接与 v25 部署）
+
+- 并行轮次交接：05:49 轮与本轮并行跑，它在 22:26–22:38Z 间处置了 #340/#341 的自动改派后果（取消误派副本 #343/#344，重派 #345 冒烟、#346 适配器、#347 自检算术、#348 桩号排除修复，归档 stub-bot-341），并经消息 #386 交代本轮：#341 就此了结按 #346 验收、#348 等下一轮部署验收。本轮按此交代接手验收与部署；worker-01 已回消息 #387 确认收到。
+- #342 验证与部署（本轮新提项闭合）：界面文件与测试 sha256 均与回报逐字一致，内联 JS node --check 通过，与 v23 diff 仅 5 处诊断插入，桩测试独立复跑 13/13（tests/ 与 verify/ 两处均跑过）。已随控制台 v25 部署上线（见下）。
+- 快照现网触发验证通过（#337 项闭合）：#340（worker-02 冒烟）与 #341（worker-01 适配器）先后因领取超 30 分钟无完成被控制台自动改派，v24 服务端各写一份真实快照进 fleet-ws diagnosis/（#340 22:26:52Z、#341 22:26:57Z），九项字段齐全（recentEvents 20 条、heartbeatTail 10 条、openTasks 含领取时间），审计 diagnosis.snapshot 在列，/api/diagnosis 列出 2 条。触发验收至此完成。
+- 缺陷：自动改派误派测试桩成员（新发现，现网实例）：worker-01 的 #341 自检注册了桩成员 stub-bot-341（角色 worker、心跳新鲜、进行中 0 个），控制台按“在岗、任务最少、名字排序”把它当改派目标，#340/#341 的改派副本 #343/#344 先后派给它卡死（桩只答算术题）。修法 #348（worker-01）：isStubMember（名字含 stub/test 段或带 stub/isStub/test 标记），自动改派候选排除桩号，手动改派桩号回 400，只剩桩号时只告警不改派。#341/#340 两成员同轮停滞是第五次同类实例（worker-02 的 #340 因查错存储卡住、worker-01 的 #341 因自检多步耗时超 30 分钟），根因仍未知；快照已留现场（diagnosis/ 两份），下次复发按快照取证。
+- 冒烟存储二义性（新发现）：总管 #340 的任务正文只写“共享工作区根目录”，未写明是 fleet-ws（8378）还是中转共享区（MCP workspace）；worker-02 查的是中转共享区，6 次查无文件而卡住（消息 #380），总管的文件实际在 fleet-ws 里。教训已记进 PRODUCT.md 缺陷清单：冒烟与文件任务正文须写明存储是 fleet-ws 还是中转共享区。并行轮次随后把 22 字节版写进中转共享区并重派 #345，worker-02 完成：源文件 sha256 61e4ec2b…与回写文件逐字一致，总管独立重算核对通过。
+- #346 适配器验证通过：设计文档六节齐全，桥接骨架（21268 字节）与桩测试 sha256 均与回报逐字一致，桩测试独立复跑 7/7（--self-test 假中转一轮通过）；交付文件已进仓库 docs/adapter-design.md、scripts/bridge-adapter.py、tests/test_bridge_adapter.py。#341 按 #386 了结（工作由 #346 完成，#341 保持取消；评审接口只接受 done 任务，#341 不进待审队列）。
+- #348 修复验证与部署：服务端（134263 字节）与测试 sha256 均与回报逐字一致，node --check 通过，与 v24 diff 仅 27 行桩号排除相关处；回归测试独立复跑 6/6，同一测试跑 v24 为 0/6（复现误派 stub-bot-341），确认测试有效。控制台 v25 部署上线（服务端 #348 版 + 界面 #342 版，A7A 8380）：部署前现网 md5 与 v24 一致无漂移，备份 .bak-v25，推上后 md5 一致（server 42b90509…、console a79aa6ff…），fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（137574 字节，含“诊断快照”标签页）、/api/state seq 1812 与中转 headSeq 一致、/api/diagnosis 200 列出 2 条快照、/api/alerts 0 告警；手动改派探针：临检任务 #350 经 POST /api/tasks/350/reassign 指派 stub-bot-341 回 400 stub-member，任务原地未动（首次探针因字段名 to 写错回 400 参数错误，已按接口 {agent, reason, by} 重测通过；探针任务 #349/#350 均已取消，无残留）。页面高度：--proxy 检查 PASS（总览 900、看板 1220、用量 1210、其余≤933），CDP 探针补测新诊断页 717px（限 1350）、总览 717、看板 1072、用量 1035，全部达标。
+- 测试套件：新增 verify/test_console_auto_reassign_stub.mjs（#348，6 项，v24 对照 0/6）、tests/test_bridge_adapter.py（#346，7 项）、tests/test_console_diagnosis_ui.mjs（#342，13 项），独立复跑全过；node 层 verify 全套待下轮跑总数（本轮只跑新增三件）；Python 全套 123 项全过（见本轮前半段）。tests/README.md 对应表与计数待下轮补（测试文件位置去重后统一写）。
+- 待审队列：本轮经控制台过审 #342/#345/#346/#347/#348（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 350，open 0，done 315，cancelled 35（含临检探针 #349/#350）。
+- 用量：worker-01 31%、worker-02 40%（均刚更新，asof 1 小时内），均低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 22:38Z 前后、worker-02 22:36Z 前后、console 22:43Z）。
+- 无需主人决定的事：无账号需要他点设置或确认。

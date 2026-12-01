@@ -19,6 +19,11 @@
 // 任务 #275：自动改派修缺陷（见 onDutyWorkers 与 POST /api/tasks/:id/reassign）：
 //   console 服务号按名字排除在改派目标之外（它只发心跳、不会领任务）；手动改派
 //   以 console 为目标回 400；候选只剩服务号时视为无在岗成员，只告警不改派。
+// 任务 #348：自动改派候选排除测试桩成员（见 isStubMember、onDutyWorkers 与
+//   POST /api/tasks/:id/reassign）：#340/#341 被误派给 stub-bot-341（只答算术题、
+//   不领真实任务）后卡死。候选只限真实成员：role=worker、未归档、非 stub/test
+//   桩号（名字含 stub/test 段，或带 stub/isStub/test 标记）；手动改派以桩号为
+//   目标回 400；候选只剩桩号时视为无在岗成员，只告警不改派。
 // 任务 #277：共享工作区用量与清理（见 wsUsage、wsCleanupTopDir 与
 //   GET /api/ws/usage、POST /api/ws/cleanup）：用量对 WS_ROOT 递归汇总，
 //   与 fleet-ws listing 同源；清理删指定顶层目录下超期文件并记审计 ws.cleanup。
@@ -585,6 +590,16 @@ function readUsage() {
 // 任务与消息历史仍可查（/api/task 不受影响）。老记录无 archived 字段按未归档处理。
 function isArchived(a) {
   return !!(a && a.archived);
+}
+// 任务 #348：测试桩成员识别——名字含 stub/test 段（如 stub-bot-341、test-bot-1），
+// 或带 stub/isStub/test 标记的成员都是测试桩，只做算术自检、不会领真实任务，
+// 不得当自动改派目标（#340/#341 实测误派后卡死）。名字段匹配不分大小写，
+// 段以 - 或 _ 分隔；真实成员名（worker-01、chovy、console）不受影响。
+const STUB_NAME_RE = /(^|[-_])(stub|test)([-_]|$)/i;
+function isStubMember(a) {
+  if (!a) return false;
+  if (a.stub === true || a.isStub === true || a.test === true) return true;
+  return typeof a.name === "string" && STUB_NAME_RE.test(a.name);
 }
 // 紧急度：老消息无 urgency 字段一律按 normal 处理（设计稿第 5 节）。
 function urgencyOf(m) {
@@ -1310,7 +1325,9 @@ function autoReassignHistory(state) {
 }
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
 // 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
-// 它只发心跳、永远不会领取任务，不能当改派目标；候选只剩它时视为无在岗成员。
+// 它只发心跳、永远不会领取任务，不能当改派目标；测试桩成员同样排除
+// （任务 #348：stub-bot-341 只答算术题，误派后任务卡死）；候选只剩它
+// 们时视为无在岗成员。
 function onDutyWorkers(d, now, exclude) {
   const active = {};
   for (const t of d.tasks || []) {
@@ -1320,7 +1337,7 @@ function onDutyWorkers(d, now, exclude) {
     }
   }
   return (d.agents || [])
-    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !exclude.has(a.name))
+    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !isStubMember(a) && !exclude.has(a.name))
     .filter((a) => {
       const last = Date.parse(a.lastSeenAt || 0);
       return Number.isFinite(last) && last > 0 && now - last <= AUTO_REASSIGN_PRESENT_MS;
@@ -2210,6 +2227,7 @@ const server = http.createServer((req, res) => {
   // （bus_cancel_task），最后建同标题同正文的新任务给目标成员（bus_create_task）。
   // 原任务不存在回 404；原任务已完成/已取消、目标成员不存在、agent/reason 为空
   // 回 400；目标为 console 服务号同样回 400（它只发心跳、不会领任务，任务 #275）；
+  // 目标为测试桩成员同样回 400（只做算术自检、不领真实任务，任务 #348）；
   // 任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
   // 成功后记一条审计 task.reassigned，actor 取 by，缺失时默认“总管”。
   {
@@ -2235,6 +2253,11 @@ const server = http.createServer((req, res) => {
           res.writeHead(400);
           return res.end(JSON.stringify({ error: "service-account",
             reason: "console 是服务号，只发心跳不领取任务，不得当改派目标" }));
+        }
+        if (isStubMember((d.agents || []).find((a) => a.name === agent))) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "stub-member",
+            reason: `${agent} 是测试桩成员，只做算术自检、不领取真实任务，不得当改派目标` }));
         }
         // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计；
         // 拒绝时不留言、不取消原任务、不建新任务。
