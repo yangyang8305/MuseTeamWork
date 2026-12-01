@@ -37,6 +37,11 @@
 //   {{b}} 等数字占位符，派发时入参 vars 给出取值，替换后再建任务；缺值或
 //   非数字回 400 不建任务；审计 template.dispatch 的 detail 记替换后的值；
 //   无占位符的模板行为不变（不读 vars、不改审计与响应）。
+// 任务 #296：工作区文件版本保留——控制台代理（见 GET /api/ws/versions 与
+//   GET /api/ws/version，见 fleetWsGet）：原样透传到 fleet-ws 的同名
+//   接口（令牌走 fleetWsToken，沿用 /api/ws/upload 的读法）；fleet-ws 的
+//   版本接口由另一任务实现，本任务用假 fleet-ws 测透传，400/404 原样回；
+//   非法路径/版本名在控制台侧先拦 400，不透传；fleet-ws 不可达回 502。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -143,6 +148,45 @@ function safeUploadName(name) {
   const base = parts.filter((p) => p !== "" && p !== ".").pop();
   if (!base || base === "." || base === "..") return null;
   return base;
+}
+
+// 工作区文件版本保留（任务 #296）：版本接口只做透传，不读本地 WS_ROOT。
+// safeWsRelPath：工作区相对路径校验——非空、无 NUL、不以 / 或 \ 开头、
+//   不含 .. 段、不含反斜杠；合法返回清洗后的路径（去掉空段与 . 段），
+//   否则返回 null。safeVersionName：版本文件名必须是单个文件名——
+//   非空、无 NUL、无 / 与 \、不是 . 或 ..。
+function safeWsRelPath(rel) {
+  if (typeof rel !== "string") return null;
+  const raw = rel.trim();
+  if (!raw || raw.includes("\0")) return null;
+  if (raw.startsWith("/") || raw.startsWith("\\")) return null;
+  const parts = raw.split("/");
+  if (parts.some((p) => p === ".." || p.includes("\\"))) return null;
+  const clean = parts.filter((p) => p !== "" && p !== ".");
+  if (!clean.length) return null;
+  return clean.join("/");
+}
+function safeVersionName(name) {
+  if (typeof name !== "string") return null;
+  const raw = name.trim();
+  if (!raw || raw.includes("\0")) return null;
+  if (raw.includes("/") || raw.includes("\\")) return null;
+  if (raw === "." || raw === "..") return null;
+  return raw;
+}
+// 向 fleet-ws 发一个 GET，返回 { status, contentType, buf }；
+// fleet-ws 不可达时抛错（调用方回 502）。状态码与正文原样透传，
+// 不做任何改写——fleet-ws 的 400/404 也原样回给界面。
+async function fleetWsGet(pathQuery) {
+  const token = fleetWsToken();
+  if (!token) throw new Error("missing fleet-ws token");
+  const res = await fetch(`${FLEET_WS_URL}${pathQuery}`, {
+    headers: { "x-fleet-token": token },
+    signal: AbortSignal.timeout(30000),
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { status: res.status,
+    contentType: res.headers.get("content-type") || "application/octet-stream", buf };
 }
 
 // 审批与质量门：已完成任务先进待审区，主人或总管过审才算完成。
@@ -1616,6 +1660,35 @@ const server = http.createServer((req, res) => {
         `上传 ${name}（${buf.length} 字节，sha256 ${sha256}）`, auditActor(input));
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, name, size: buf.length, sha256 }));
+    });
+    return;
+  }
+  // 工作区文件版本保留（任务 #296）：GET /api/ws/versions?path= 与
+  // GET /api/ws/version?path=&name=，原样透传到 fleet-ws 的同名接口。
+  // 校验顺序：path/name 缺失或非法 400（不透传）→ fleet-ws 不可达 502 →
+  // 其余状态码与正文（含 400/404）原样回。版本取回返回原始字节。
+  if (url.pathname === "/api/ws/versions" && req.method === "GET") {
+    const rel = safeWsRelPath(url.searchParams.get("path") || "");
+    if (!rel) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
+    fleetWsGet(`/versions?path=${encodeURIComponent(rel)}`).then((up) => {
+      res.writeHead(up.status, { "Content-Type": up.contentType });
+      res.end(up.buf);
+    }).catch((e) => {
+      console.error("ws versions failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/ws/version" && req.method === "GET") {
+    const rel = safeWsRelPath(url.searchParams.get("path") || "");
+    const name = safeVersionName(url.searchParams.get("name") || "");
+    if (!rel || !name) { res.writeHead(400); return res.end('{"error":"bad path or name"}'); }
+    fleetWsGet(`/version?path=${encodeURIComponent(rel)}&name=${encodeURIComponent(name)}`).then((up) => {
+      res.writeHead(up.status, { "Content-Type": up.contentType });
+      res.end(up.buf);
+    }).catch((e) => {
+      console.error("ws version failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
     });
     return;
   }

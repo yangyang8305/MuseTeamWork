@@ -896,3 +896,23 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 14 小时）、worker-02 12%（asof 12-01 04:56，约 15 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 20:49–21:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初又重启过（uptime 约 10 分钟），/tmp 被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
+- 轮次开头验收（上一轮 19:49 派出的四件全部核对实际产出）：
+  - #295（worker-01，工作区文件版本保留：fleet-ws 服务端）：取回 fleet-ws-versions.mjs.b64 与 tests/test_fleet_ws_versions.mjs.b64，解码后 8991 字节 sha256 b9624aa1…与 7768 字节 sha256 477a65f1…均与回报逐字一致；node --check 通过；与 v1 基线 diff 只加版本相关处（PUT 覆盖存旧版到 .versions/、原名.YYYYMMDD-HHMMSS、同秒加 -N、每文件留最近 5 个、GET /versions 与 /version）；测试独立复跑 28/28。注：任务结果称执行中另一 worker-01 实例在并行改同一任务文件，且实现中曾有同秒快照名复用导致版本丢失的 bug，已修复并经测试验证。
+  - #296（worker-02，同名：控制台代理与界面）：取回 server-ws-versions.mjs.b64、console-ws-versions.html.b64、tests/test_console_ws_versions.mjs.b64，解码后 93786 字节 sha256 93296501…、103542 字节 sha256 c7313a11…、23072 字节 sha256 e403d6e4…均与回报逐字一致；node --check 通过；与 v16 diff 只动版本相关处（服务端透传两接口、非法路径控制台侧拦 400；界面每行文件“版本”按钮、抽屉列旧版与取回、确认后经上传口写回）；测试独立复跑 16/16（服务端 9 项 + 界面桩 7 项）。
+  - #297（worker-01，看门狗防重叠加固）：取回 watch-template-lock.sh.b64，解码 928 字节 sha256 1c0c2f02…与回报逐字一致；bash -n 通过；watch.sh 已加 flock 锁（锁文件 /home/hatch/workspace/muse-fleet/.watch.lock，抢不到锁立即退出 0）；两轮模拟均证明第二个实例立即退出 0、同一时刻只有一个 watch 实例在跑。注：模拟期间仍观察到并行实例在跑旧版（无锁）watch.sh（bash PID 9984、python3 PID 9986，11:04 UTC 起）与另一并行会话在查 #297/#298 状态——旧实例随其 55 分钟守听周期结束自然退出，新版锁只防两个新实例重叠。
+  - #298（worker-02，冒烟 w）：fleet-ws smoke-20261201w-result.txt 读回内容即源文件 sha256 6d43072b…，与任务给定值逐字一致（总管独立重算核对）。
+- 控制台 v17 部署上线（工作区文件版本保留，A7A 8380 + fleet-ws 8378）：部署前现网 md5 与本地 v16 基线一致无漂移（console server 34d6931f…/console 94f38b5b…；fleet-ws 与 v1 基线 md5 b0d864ae…一致，4231 字节，含 /onboard 路由在内）；备份 .bak-versions/.bak-v17，推上后 md5 与核对过的文件一致（fleet-ws 93ea956b…、server 77ff7b31…、console b0d19c87…），node --check 通过，fleet-ws 与 fleet-console 重启后 active。现网验收：fleet-ws 覆盖写后 /versions 列出 1 个旧版（名字、时间、大小齐全）、旧版内容与覆盖前一致、当前为新版；控制台 /api/ws/versions 与 /api/ws/version 透传通过（非法路径 400、不存在的版本 404）；经控制台取旧版再经上传口写回，根目录文件恢复为旧版内容；首页 200（103542 字节，含“版本”按钮）、/api/state seq 1484 与中转 headSeq 一致，数据是活的；/api/alerts 0 告警。PRODUCT.md 版本保留项与看门狗加固项闭合。本地 console/server.mjs 与 console.html、fleet-ws.mjs 已同步为部署版（注：仓库根 fleet-ws.mjs 此前是旧版、无 /onboard 路由，已同步）；v17 基线已放中转共享区 server-v17.mjs.b64 / console-v17.html.b64。
+- 局限两条（已记进 PRODUCT.md）：① 子目录文件取回后落在工作区根目录（上传口只认 basename），根目录文件即原位覆盖；② 删文件后旧版不可达——/versions 对不存在的文件返回空列表（成员测试第 25 项即此断言），旧版文件仍留在磁盘 .versions/ 里，见新队列项「删文件后旧版本不可达」。
+- join-setup.sh 合并暂缓（需主人确认）：#297 交付的带锁模板（watch-template-lock.sh.b64）尚未合并进 join-setup.sh（其 watch.sh heredoc 目前无锁）。总管侧读取该文件内容时触发执行风险检查，合并这一步本轮不做，等主人确认后再由总管合并；模板文件本身已在共享区，合并只差这一动作。已记进 PRODUCT.md 看门狗加固项。
+- 本轮新功能推进：队列首项「收件箱分页与按 seq 取消息」拆成两件派发：#299（worker-01，中转侧：bus_inbox 加 since 参数，测试 ≥8 项）与 #300（worker-02，控制台侧：GET /api/inbox + 翻页与按消息号定位界面，测试 ≥8 项、桩测试 ≥6 项）；基线为总管从 A7A 取回的现网 core.mjs（69805 字节 sha256 41957c6c…）与 tools.mjs（28802 字节 sha256 bc23f6a8…，即归档版）及 server-v17/console-v17，已放中转共享区。另派 #301（worker-02，模板派发界面占位符填值框）与冒烟 #302（worker-01，smoke-20261201x.txt 36 字节 sha256 d381bed4…，已 PUT 进 fleet-ws）。四件分属两号各 2 件，未超 MAX_HELD=3；#299 派发后约 3 秒被脚本领取，其余排队中。部署与验收交下一轮。
+- 本轮新提功能两项写进 PRODUCT.md 队列：模板派发界面占位符填值框（#301 已派发，见上）；删文件后旧版本不可达（小修，修法二选一：/versions 不判文件存在、或 DELETE 时一并删 .versions/）。
+- 冒烟测试（真实系统，本轮）：#302 已派发（见上），回写核对交下一轮开头；上轮冒烟 #298 本轮已核对通过（见上）。另：本轮冒烟与版本验收共用 fleet-ws 真实读写；控制台 /api/state seq 与中转 headSeq 一致（1484，/api/wait 核对 0 新事件）。
+- 测试套件：Python 全套 114 项全过（0.502 秒）；node 层 `cd verify && node --test test_*.mjs` 20 个文件、165 个顶层测试全过 0 失败（新增 test_fleet_ws_versions.mjs 28 项断言计 1 个顶层测试、test_console_ws_versions.mjs 16 项）。tests/README.md 对应表与计数已更新（版本保留一行新增）。交付版 fleet-ws-versions.mjs、server-ws-versions.mjs、console-ws-versions.html 已按头注约定放仓库根目录（测试夹具快照），两测试已进 verify/。
+- 待审队列：本轮经控制台过审 #295/#296/#297/#298（写回路径，中转任务记录里均有 console 号「评审：过审」留言，抽查 #295/#298 确认），pending 0。注：#295 被总管多审了一次（第二次 note 写了“dup”，终态仍为过审，属操作失误，记下不改数据）。任务总数 302，open 4（#299 claimed，#300/#301/#302 queued），done 276，cancelled 22。
+- 用量：worker-01 10%（asof 12-01 05:52，约 15 小时）、worker-02 12%（asof 12-01 04:56，约 16 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。总管自己那行 asof 12-01 17:52（3.05 小时），不 stale。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。
+- 无需主人决定的事：无账号需要他点设置或确认；join-setup.sh 合并一项待他确认后总管再做（见上）。

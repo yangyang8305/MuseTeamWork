@@ -123,6 +123,9 @@
   .ws-new { background:var(--panel2); outline:1px solid var(--accent); }
   .ws-new-tag { color:var(--accent); font-size:12px; }
   #ws-upload-msg.err { color:#ff9a9a; }
+  .vbtn { background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:99px; padding:1px 10px; font-size:12px; cursor:pointer; margin-left:6px; }
+  .vrow { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:6px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .vrow .restored { color:var(--accent); font-size:12px; }
   .report-msg.err { color:#ff9a9a; }
   .ar-msg.err { color:#ff9a9a; }
   #preview img, #preview video, .drawer img, .drawer video { max-width:100%; border-radius:8px; }
@@ -804,10 +807,11 @@ function renderWs(){
     const rel = curDir ? curDir + '/' + f.name : f.name;
     if (f.type === 'dir') return `<div class="file" data-dir="${esc(rel)}">📁 ${esc(f.name)}</div>`;
     const isNew = rel === wsNewFile;
-    return `<div class="file${isNew ? ' ws-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}">📄 ${esc(f.name)}${isNew ? ' <span class="ws-new-tag">新上传</span>' : ''} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
+    return `<div class="file${isNew ? ' ws-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}">📄 ${esc(f.name)}${isNew ? ' <span class="ws-new-tag">新上传</span>' : ''} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="vbtn" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
   }).join('') || '<span class="muted">空目录</span>';
   $('wslist').querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; loadWs(); });
   $('wslist').querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
+  $('wslist').querySelectorAll('[data-versions]').forEach(el => el.onclick = ev => { ev.stopPropagation(); showWsVersions(el.dataset.versions, el.dataset.name); });
 }
 async function loadWs(){
   try {
@@ -861,6 +865,56 @@ async function uploadWsFile(){
 }
 $('ws-file').onchange = wsUploadRefreshBtn;
 $('ws-upload-btn').onclick = uploadWsFile;
+
+/* ---------- workspace versions ---------- */
+// 工作区文件版本保留（任务 #296）：每行文件一个“版本”按钮，点开在抽屉里列出
+// 该文件的旧版本（名字、时间、大小），每条带“取回”按钮；取回前 confirm
+// 确认（会覆盖当前文件），确认后调 GET /api/ws/version 取旧版原始字节，
+// 再经现有上传口 POST /api/ws/upload 写回（上传口只认 basename，写回的
+// 文件落在工作区根目录；根目录文件即原位覆盖，子目录文件取回后在根目录
+// 多一份同名文件），成功后刷新列表并在抽屉里标出已恢复的版本；无版本
+// 时显示“无旧版本”。服务端只做透传，见 server-ws-versions.mjs。
+function arrayBufferToBase64(buf){
+  const bytes = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return btoa(s);
+}
+async function showWsVersions(rel, name, restoredName){
+  openDrawer('版本：' + name, '<span class="muted">读取中…</span>');
+  try {
+    const r = await fetch('/api/ws/versions?path=' + encodeURIComponent(rel));
+    const list = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((list && list.error) || ('读取失败（' + r.status + '）'));
+    if (!Array.isArray(list)) throw new Error('版本列表格式错误');
+    if (!list.length) { $('drawer-body').innerHTML = '<span class="muted">无旧版本</span>'; return; }
+    $('drawer-body').innerHTML = `<div class="muted" style="margin-bottom:8px">共 ${list.length} 个旧版本，取回会覆盖当前文件。</div>` + list.map(v =>
+      `<div class="vrow"><span>${esc(v.name)} <span class="muted">${v.size != null ? v.size + ' 字节' : ''} · ${v.mtime ? jst(v.mtime) : ''}</span>${v.name === restoredName ? ' <span class="restored">已恢复</span>' : ''}</span><button class="vbtn" data-restore="${esc(v.name)}">取回</button></div>`
+    ).join('');
+    $('drawer-body').querySelectorAll('[data-restore]').forEach(b => b.onclick = () => restoreWsVersion(rel, name, b.dataset.restore));
+  } catch (e) {
+    $('drawer-body').innerHTML = '<span class="muted">版本读取失败：' + esc(e.message) + '</span>';
+  }
+}
+async function restoreWsVersion(rel, name, versionName){
+  if (!confirm('取回该版本会覆盖当前文件，确定吗？')) return;
+  $('drawer-body').innerHTML = '<span class="muted">取回中…</span>';
+  try {
+    const r = await fetch('/api/ws/version?path=' + encodeURIComponent(rel) + '&name=' + encodeURIComponent(versionName));
+    if (!r.ok) throw new Error('取回失败（' + r.status + '）');
+    const data = arrayBufferToBase64(await r.arrayBuffer());
+    const base = rel.split('/').pop();
+    const up = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: base, data }) });
+    const d = await up.json().catch(() => ({}));
+    if (!up.ok) throw new Error(d.error || ('写回失败（' + up.status + '）'));
+    wsNewFile = base;
+    await loadWs(); // 成功后刷新列表；renderWs 会标出新文件
+    await showWsVersions(rel, name, versionName); // 刷新版本列表并标出已恢复的版本
+  } catch (e) {
+    $('drawer-body').innerHTML = '<span class="muted">取回失败：' + esc(e.message) + '</span>';
+  }
+}
 
 function previewInto(box, relPath, name){
   const ext = name.split('.').pop().toLowerCase();
