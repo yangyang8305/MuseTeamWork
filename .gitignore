@@ -18,3 +18,6 @@ chovy-last-event.json
 
 # 告警直推去重状态（运行时生成）
 alert_push_state.json
+
+# 本轮取回的共享区文件暂存（已核对的交付件另有正式位置）
+incoming/

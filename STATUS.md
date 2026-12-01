@@ -773,3 +773,18 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 又重启过一次，/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp，SSH 恢复；curl 须走 egress 代理 3130 端口。
 - 用量：worker-01 10%（asof 12-01 05:52，约 7 小时）、worker-02 12%（asof 12-01 04:56，约 8 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。总管自己那行 asof 11-29 23:36 已超 37 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 13:49–13:58 JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 12:49 派出的两件全部核对实际产出）：
+  - #263（worker-01，导出报表服务端）：取回 server-report.mjs.b64，.b64 78392 字符、解码 58793 字节 sha256 ae605fca…与回报一致；node --check 通过；diff 对 v10 基线纯新增 145 行（只加 /api/report 相关处）；测试 test_console_report.mjs 独立复跑 11/11（初跑 1 项失败是测试按头注约定找上一级目录的 server-report.mjs、仓库根目录当时没有该文件，按约定放仓库根目录后通过，与审计测试同一约定）。
+  - #264（worker-02，同名界面）：取回 console-report.html.b64，.b64 106436 字符 sha256 aafa9008…、解码 79825 字节 sha256 458e3a72…均与回报逐字一致；内联 JS 抽出后 node --check 通过；diff 只加导出相关处（69 行，用量区一行重排是为加导出工具条，非功能删除）；桩测试 10 组 35 项（成员回报）。
+- 控制台 v11 部署上线（导出报表，A7A 8380）：server.mjs 与 console.html 先备份（.bak-report），md5 与本地一致（server 5351da6c…、console 8d89acc7…），node --check 通过，fleet-console 经 sudo -n 重启后 active。部署前核对：A7A 现网 md5 与本地 v10 一致，基线无漂移；scp 须显式传 ProxyCommand 并加 SSHPW/SSH_ASKPASS/SSH_ASKPASS_REQUIRE=force 且 stdin 断开（首试未设 askpass 报 Permission denied，按 a7a.sh 的办法重传通过）。现网验收：首页 200（79825 字节，含导出按钮）、/api/state seq 1273 与中转最新事件 seq 一致；/api/report?format=json 任务总数 265、完成 247、取消 18 与 /api/state 一致（本周完成 worker-01 131、worker-02 106；平均领取耗时 165/316 秒、平均完成耗时 347/1675 秒）；CSV 用量行与 usage.json 一致（worker-01 10%、worker-02 12%）；非法 week/format 均回 400；/api/alerts 0 告警。PRODUCT.md 导出报表项闭合。本地 console/server.mjs 与 console.html 已同步为 v11，v11 基线已放中转共享区 server-v11.mjs.b64 / console-v11.html.b64。
+- 本轮新功能推进：队列首项「控制台自动改派」拆成两件派发：#266（worker-01，服务端：定时检查两条件、留言→取消→改派在岗成员、审计 task.auto-reassigned、同一任务只改派一次持久记录、开关 GET/POST /api/auto-reassign，单体测试 ≥8 项）与 #267（worker-02，界面：开关状态与切换、最近自动改派记录、看板“已自动改派”标记，本地桩测试 ≥6 项）；基线为 v11 server.mjs（58793 字节，sha256 ae605fca…）与 console.html（79825 字节，sha256 458e3a72…）。两任务均已被脚本数秒内领取（#266 约 5 秒、#267 约 11 秒），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：控制台派发前在岗预检（模板派发与手动改派建任务前读 assignee lastSeen，超 30 分钟没动静拒绝建任务并返回原因；在岗放行）。
+- 冒烟测试（真实系统，本轮）：#268（worker-02）已派发并被脚本领取（约 9 秒）：读 fleet-ws smoke-20261201q.txt（36 字节，总管 PUT 后 GET 读回 sha256 b349886c…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #265 本轮已核对通过并过审（见下）。
+- 测试套件：Python 全套 104 项全过（0.353 秒）；node 层 verify/ 内 11 个文件、81 个顶层测试全过 0 失败（新增 test_console_report.mjs 11/11）。tests/README.md 对应表与计数已更新（node 按顶层测试计 81 项，旧“108 项断言”为子断言口径，已注明）。
+- 待审队列：本轮经控制台过审 #263/#264/#265（写回路径，中转任务记录里均有 console 号留言），pending 0。任务总数 268，open 3（#266/#267/#268 claimed），done 247，cancelled 18。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口。
+- 用量：worker-01 10%（asof 12-01 05:52，约 8 小时）、worker-02 12%（asof 12-01 04:56，约 9 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。总管自己那行 asof 11-29 23:36 已超 38 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 无需主人决定的事：无账号需要他点设置或确认。

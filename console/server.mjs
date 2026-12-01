@@ -11,6 +11,7 @@
 //   返工（#261-rework）：v1 经中转 workspace_put_file 文本通道写，只能存 UTF-8
 //   文本且落不到 fleet-ws 的 WS_ROOT；现直接向 fleet-ws（8378）PUT 原始字节，
 //   二进制（图片/视频）可上传，工作区浏览器可列出、可预览（见 wsPutFile）。
+// 任务 #263：导出报表（见 GET /api/report，按周任务统计与用量，JSON/CSV）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -654,6 +655,132 @@ function memberDetail(name) {
     usage: memberUsage(name), browser: memberBrowser(name) };
 }
 
+// 导出报表（任务 #263）：GET /api/report?week=YYYY-Www&format=json|csv。
+// week 缺省为本周（ISO 周）；week 非法或 format 非 json|csv 回 400。
+// JSON 含全量任务数（与 /api/state 的 counts 一致）与本周统计；
+// CSV 为用量行（表头 + 每成员一行，与 usage.json 数据一致）。
+// 统计口径：完成数按任务完成时间（done 的 updatedAt）落在本周计，归属
+// claimedBy（无则 assignee）；平均领取耗时 = 领取时间 - 创建时间，
+// 只计领取时间（task.claim 事件）落在本周且有两端时间戳的任务；
+// 平均完成耗时 = 完成时间 - 领取时间，只计本周完成且有领取时间戳的任务；
+// 失败 = 本周取消的任务数（按 updatedAt 落在本周计）；改派数 = 任务
+// comments 里以“改派”开头的留言条数（改派流程先在原任务留言，见 #256），
+// 按留言时间落在本周计，归属原任务的 assignee；用量直接取 usage.json。
+function isoWeekMonday(year, week) {
+  // ISO 周 1 包含当年 1 月 4 日；周一 = 1 月 4 日所在周的周一。
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const dow = (jan4.getUTCDay() + 6) % 7; // 周一=0
+  const mondayWeek1 = new Date(jan4.getTime() - dow * 86400000);
+  return new Date(mondayWeek1.getTime() + (week - 1) * 7 * 86400000);
+}
+function isoWeekOf(date) {
+  // 取该日所在 ISO 周的周四定年份，再算周数。
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dow = (d.getUTCDay() + 6) % 7;
+  const thu = new Date(d.getTime() + (3 - dow) * 86400000);
+  const year = thu.getUTCFullYear();
+  const mondayWeek1 = isoWeekMonday(year, 1);
+  const week = Math.floor((thu.getTime() - mondayWeek1.getTime()) / (7 * 86400000)) + 1;
+  return { year, week, label: `${year}-W${String(week).padStart(2, "0")}` };
+}
+function parseWeekParam(raw) {
+  if (raw === null || raw === undefined || raw === "") {
+    const now = isoWeekOf(new Date());
+    const start = isoWeekMonday(now.year, now.week);
+    return { label: now.label, start, end: new Date(start.getTime() + 7 * 86400000) };
+  }
+  const m = String(raw).match(/^(\d{4})-W(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]), week = Number(m[2]);
+  if (week < 1 || week > 53) return null;
+  const start = isoWeekMonday(year, week);
+  // 53 周不存在的年份：该周周一的 ISO 周会落到下一年第 1 周，借此校验。
+  if (isoWeekOf(start).label !== `${year}-W${String(week).padStart(2, "0")}`) return null;
+  return { label: `${year}-W${String(week).padStart(2, "0")}`,
+    start, end: new Date(start.getTime() + 7 * 86400000) };
+}
+function inWeek(iso, startMs, endMs) {
+  const t = Date.parse(iso || "");
+  return Number.isFinite(t) && t >= startMs && t < endMs;
+}
+function buildReport(weekParam) {
+  const d = readData();
+  const usage = readUsage();
+  const startMs = weekParam.start.getTime();
+  const endMs = weekParam.end.getTime();
+  const claimAt = claimTimes(d);
+  const tasks = d.tasks || [];
+  const memberNames = new Set();
+  for (const a of d.agents || []) if (!isArchived(a)) memberNames.add(a.name);
+  for (const t of tasks) {
+    if (t.assignee) memberNames.add(t.assignee);
+    if (t.claimedBy) memberNames.add(t.claimedBy);
+  }
+  const byMember = [...memberNames].sort().map((name) => {
+    const mine = (t) => (t.claimedBy || t.assignee) === name;
+    const completed = tasks.filter((t) => t.status === "done" && mine(t)
+      && inWeek(t.updatedAt, startMs, endMs));
+    const claimSecs = tasks.filter((t) => claimAt[t.id] && mine(t)
+      && inWeek(claimAt[t.id], startMs, endMs))
+      .map((t) => (Date.parse(claimAt[t.id]) - Date.parse(t.createdAt)) / 1000)
+      .filter((s) => Number.isFinite(s) && s >= 0);
+    const workSecs = completed.filter((t) => claimAt[t.id])
+      .map((t) => (Date.parse(t.updatedAt) - Date.parse(claimAt[t.id])) / 1000)
+      .filter((s) => Number.isFinite(s) && s >= 0);
+    const cancelled = tasks.filter((t) => t.status === "cancelled" && mine(t)
+      && inWeek(t.updatedAt, startMs, endMs));
+    const reassigned = tasks.filter((t) => t.assignee === name)
+      .flatMap((t) => t.comments || [])
+      .filter((c) => typeof c.body === "string" && c.body.startsWith("改派")
+        && inWeek(c.at, startMs, endMs));
+    const avg = (arr) => arr.length
+      ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+    return { member: name, completed: completed.length,
+      avgClaimSecs: avg(claimSecs), avgWorkSecs: avg(workSecs),
+      cancelled: cancelled.length, reassigned: reassigned.length };
+  });
+  const weekReassigned = tasks.flatMap((t) => (t.comments || [])
+      .filter((c) => typeof c.body === "string" && c.body.startsWith("改派")))
+    .filter((c) => inWeek(c.at, startMs, endMs)).length;
+  return {
+    week: weekParam.label,
+    weekStart: weekParam.start.toISOString(),
+    weekEnd: weekParam.end.toISOString(),
+    tasks: {
+      total: tasks.length,
+      queued: tasks.filter((t) => t.status === "queued").length,
+      claimed: tasks.filter((t) => t.status === "claimed").length,
+      done: tasks.filter((t) => t.status === "done").length,
+      cancelled: tasks.filter((t) => t.status === "cancelled").length,
+      week: {
+        created: tasks.filter((t) => inWeek(t.createdAt, startMs, endMs)).length,
+        claimed: tasks.filter((t) => claimAt[t.id] && inWeek(claimAt[t.id], startMs, endMs)).length,
+        completed: tasks.filter((t) => t.status === "done" && inWeek(t.updatedAt, startMs, endMs)).length,
+        cancelled: tasks.filter((t) => t.status === "cancelled" && inWeek(t.updatedAt, startMs, endMs)).length,
+        reassigned: weekReassigned,
+      },
+      byMember,
+    },
+    usage: {
+      alert_at_pct: usage.alert_at_pct ?? null,
+      members: (usage.members || []).map((m) => ({ name: m.name ?? null,
+        week_pct: m.week_pct ?? null, extra: m.extra ?? null,
+        reset: m.reset ?? null, asof: m.asof ?? null })),
+    },
+  };
+}
+function csvCell(v) {
+  if (v === null || v === undefined) return "";
+  const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function reportToCsv(report) {
+  const lines = ["member,week_pct,extra,reset,asof"];
+  for (const m of report.usage.members)
+    lines.push([m.name, m.week_pct, m.extra, m.reset, m.asof].map(csvCell).join(","));
+  return lines.join("\n") + "\n";
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -711,6 +838,24 @@ const server = http.createServer((req, res) => {
     const uf = url.searchParams.get("urgency");
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(buildState(uf === "urgent" ? "urgent" : null)));
+  }
+  // 导出报表（任务 #263）：week 缺省本周，format 缺省 json；非法回 400。
+  if (url.pathname === "/api/report") {
+    const format = url.searchParams.get("format") || "json";
+    if (format !== "json" && format !== "csv") {
+      res.writeHead(400); return res.end('{"error":"format must be json|csv"}');
+    }
+    const weekParam = parseWeekParam(url.searchParams.get("week"));
+    if (!weekParam) {
+      res.writeHead(400); return res.end('{"error":"bad week, use YYYY-Www"}');
+    }
+    const report = buildReport(weekParam);
+    if (format === "csv") {
+      res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8" });
+      return res.end(reportToCsv(report));
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(report));
   }
   if (url.pathname === "/api/usage/history") {
     const u = readUsage();

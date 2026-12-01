@@ -123,6 +123,7 @@
   .ws-new { background:var(--panel2); outline:1px solid var(--accent); }
   .ws-new-tag { color:var(--accent); font-size:12px; }
   #ws-upload-msg.err { color:#ff9a9a; }
+  .report-msg.err { color:#ff9a9a; }
   #preview img, #preview video, .drawer img, .drawer video { max-width:100%; border-radius:8px; }
   #preview pre, .drawer pre { background:#0e0c14; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:60vh; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
   table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-size:12px; }
@@ -202,6 +203,9 @@
       <span class="muted">成员：</span><select id="board-agent"><option value="">全部</option><option value="worker-01">worker-01</option><option value="worker-02">worker-02</option></select>
       <input type="search" id="board-q" placeholder="搜标题 / 正文">
       <span class="muted" id="board-counts"></span>
+      <span class="muted">导出：</span><select id="report-format-board"><option value="json">JSON</option><option value="csv">CSV</option></select>
+      <button class="pbtn" id="report-btn-board">导出报表</button>
+      <span class="muted report-msg" id="report-msg-board"></span>
     </div>
     <div class="board">
       <div class="col"><h3 id="h-q">排队</h3><div class="items" id="col-q">—</div></div>
@@ -263,7 +267,11 @@
   </div>
 
   <div class="pane" data-pane="usage">
-    <section><h2>用量台账</h2><div id="usage">—</div></section>
+    <section><h2>用量台账</h2><div class="toolbar">
+      <span class="muted">导出：</span><select id="report-format-usage"><option value="json">JSON</option><option value="csv">CSV</option></select>
+      <button class="pbtn" id="report-btn-usage">导出报表</button>
+      <span class="muted report-msg" id="report-msg-usage"></span>
+    </div><div id="usage">—</div></section>
     <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas></section>
     <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 320px)">—</div></section>
   </div>
@@ -804,6 +812,65 @@ async function loadUsageHistory(){
     $('usage-chart-note').textContent = '历史曲线读取失败：' + e.message;
   }
 }
+
+/* ---------- report export (#264) ---------- */
+// 导出报表：GET /api/report?week=YYYY-Www&format=json|csv，周次默认本周（ISO 周）。
+// 按钮在用量页与看板各一份（静态 DOM：10 秒自动刷新只重绘 #usage 与看板列表，不碰工具条）。
+// 成功按返回 Content-Type 下载为文件（文件名含周次）；失败只在按钮旁显示错误、不跳页。
+function currentIsoWeek(d = new Date()){
+  const dt = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = (dt.getUTCDay() + 6) % 7; // 周一=0
+  dt.setUTCDate(dt.getUTCDate() - day + 3); // 移到本周四
+  const firstThu = new Date(Date.UTC(dt.getUTCFullYear(), 0, 4));
+  const fday = (firstThu.getUTCDay() + 6) % 7;
+  firstThu.setUTCDate(firstThu.getUTCDate() - fday + 3);
+  const week = 1 + Math.round((dt - firstThu) / 604800000);
+  return dt.getUTCFullYear() + '-W' + String(week).padStart(2, '0');
+}
+function reportFormatOf(contentType, fallback){
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('csv')) return 'csv';
+  if (ct.includes('json')) return 'json';
+  return fallback === 'csv' ? 'csv' : 'json';
+}
+function reportFileName(week, format){ return 'report-' + week + '.' + (format === 'csv' ? 'csv' : 'json'); }
+function reportUrl(week, format){ return '/api/report?week=' + encodeURIComponent(week) + '&format=' + encodeURIComponent(format); }
+async function exportReport(btnId, fmtId, msgId){
+  const btn = $(btnId), fmtSel = $(fmtId), msg = $(msgId);
+  if (!btn || !fmtSel || !msg || btn.disabled) return;
+  const format = fmtSel.value === 'csv' ? 'csv' : 'json';
+  const week = currentIsoWeek();
+  btn.disabled = true;
+  msg.classList.remove('err');
+  msg.textContent = '导出中…';
+  try {
+    const r = await fetch(reportUrl(week, format));
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error || ('导出失败（' + r.status + '）'));
+    }
+    const ct = (r.headers && r.headers.get) ? r.headers.get('content-type') : '';
+    const ext = reportFormatOf(ct, format);
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = reportFileName(week, ext);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    msg.textContent = '已下载 ' + a.download;
+  } catch (e) {
+    msg.classList.add('err');
+    msg.textContent = '导出失败：' + e.message; // 只在按钮旁显示错误，不跳页
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('report-btn-board').onclick = () => exportReport('report-btn-board', 'report-format-board', 'report-msg-board');
+$('report-btn-usage').onclick = () => exportReport('report-btn-usage', 'report-format-usage', 'report-msg-usage');
+/* ---------- end report export ---------- */
 
 /* ---------- projects & outputs ---------- */
 let outKind = '';
