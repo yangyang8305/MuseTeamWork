@@ -7,7 +7,16 @@ document.documentElement.scrollHeight；总览超过 1080px 或其余标签页�
 
 用法：
     console_height_check.py [--url http://100.126.115.63:8380]
-    [--viewport 1600x900] [--timeout 120]
+    [--viewport 1600x900] [--timeout 120] [--proxy]
+
+--proxy：经组网代理访问现网控制台。开启后脚本在本机起一个只用标准库的
+转发代理（127.0.0.1 随机端口），Chrome 以 --proxy-server 连本机转发代理，
+再由它经组网代理转发；组网代理地址只从环境变量 HTTPS_PROXY 推导（端口
+改 3130，与 bus-call.sh 同款推导），不写进任何文件。之所以要经本机转发：
+实测 Chrome 直连组网代理行不通——--proxy-server 里带认证信息报
+ERR_NO_SUPPORTED_PROXIES，不带认证则被断连（ERR_EMPTY_RESPONSE），而同一
+请求经本机转发正常。不开 --proxy 时行为与原来完全一致（--no-proxy-server）。
+未开启 --proxy 时不要用它测现网控制台（控制台只经组网代理到达）。
 
 退出码：0 = PASS，1 = FAIL（有超限页），2 = 无法执行
 （无浏览器、浏览器起不来、连不上目标页、导航被拦等），并说明原因。
@@ -45,7 +54,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -279,15 +290,189 @@ def _webgl_policy_args(chrome_path):
             "--hatch-webgl-allowed-domains-sha256=" + sha]
 
 
-def launch_chrome(chrome_path, port, profile_dir):
+def tunnel_proxy_from_env():
+    """从环境变量 HTTPS_PROXY 推导组网代理（端口改 3130，与 bus-call.sh
+    同款推导）。返回 (host, port, proxy_auth_header_or_None)。
+    代理地址只从环境变量读；未设置或无法解析则抛 CannotRun。"""
+    raw = os.environ.get("HTTPS_PROXY")
+    if not raw:
+        raise CannotRun(
+            "已开启 --proxy，但环境变量 HTTPS_PROXY 未设置："
+            "代理地址只从环境变量读，请设置 HTTPS_PROXY 后重试。")
+    u = urllib.parse.urlparse(raw)
+    if not u.hostname:
+        raise CannotRun("HTTPS_PROXY 无法解析出代理主机，请检查环境变量格式。")
+    auth = None
+    if u.username:
+        creds = f"{u.username}:{u.password or ''}"
+        auth = "Basic " + base64.b64encode(creds.encode()).decode()
+    return u.hostname, 3130, auth
+
+
+class _ForwardProxy:
+    """本机转发代理（只用标准库）：监听 127.0.0.1 随机端口，把 Chrome 的
+    绝对 URI 请求原样经组网代理转发（普通 HTTP 请求转发，CONNECT 建隧道）。
+    上游一律强制 Connection: close、读到 EOF 为止，避免半关闭连接挂住。
+    只在 --proxy 模式下由 measure() 启动，测完即停；不记任何日志。"""
+
+    def __init__(self, upstream_host, upstream_port, auth=None):
+        self.upstream = (upstream_host, upstream_port)
+        self.auth = auth
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(50)
+        self._srv.settimeout(0.5)
+        self.port = self._srv.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *a):
+        self._stop.set()
+        try:
+            self._srv.close()
+        except Exception:
+            pass
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,),
+                             daemon=True).start()
+
+    def _handle(self, conn):
+        try:
+            conn.settimeout(30)
+            f = conn.makefile("rb")
+            line = f.readline().decode("iso-8859-1", "replace").strip()
+            if not line:
+                return
+            parts = line.split(" ", 2)
+            if len(parts) != 3:
+                return
+            method, target, _ver = parts
+            headers = []
+            while True:
+                h = f.readline().decode("iso-8859-1", "replace")
+                if h in ("\r\n", "\n", ""):
+                    break
+                headers.append(h.rstrip("\r\n"))
+            if method.upper() == "CONNECT":
+                self._handle_connect(conn, target)
+                return
+            up = socket.create_connection(self.upstream, timeout=20)
+            try:
+                out = [line]
+                sent_auth = False
+                for h in headers:
+                    low = h.lower()
+                    if (low.startswith("proxy-connection:") or
+                            low.startswith("connection:")):
+                        continue
+                    if low.startswith("proxy-authorization:"):
+                        sent_auth = True
+                    out.append(h)
+                if self.auth and not sent_auth:
+                    out.append("Proxy-Authorization: " + self.auth)
+                out.append("Connection: close")
+                up.sendall(("\r\n".join(out) + "\r\n\r\n")
+                           .encode("iso-8859-1"))
+                while True:
+                    chunk = up.recv(65536)
+                    if not chunk:
+                        break
+                    conn.sendall(chunk)
+            finally:
+                up.close()
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _handle_connect(self, conn, target):
+        try:
+            up = socket.create_connection(self.upstream, timeout=20)
+        except Exception:
+            try:
+                conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            except Exception:
+                pass
+            return
+        try:
+            up.settimeout(30)
+            req = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
+            if self.auth:
+                req += "Proxy-Authorization: " + self.auth + "\r\n"
+            req += "Connection: close\r\n\r\n"
+            up.sendall(req.encode("iso-8859-1"))
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = up.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            head, rest = buf.split(b"\r\n\r\n", 1)
+            if b" 200 " not in head.split(b"\r\n", 1)[0]:
+                conn.sendall(head + b"\r\n\r\n" + rest)
+                return
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            if rest:
+                conn.sendall(rest)
+
+            def pump(src, dst):
+                try:
+                    while True:
+                        chunk = src.recv(65536)
+                        if not chunk:
+                            break
+                        dst.sendall(chunk)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        dst.shutdown(socket.SHUT_WR)
+                    except Exception:
+                        pass
+
+            t = threading.Thread(target=pump, args=(up, conn), daemon=True)
+            t.start()
+            pump(conn, up)
+            t.join(timeout=5)
+        except Exception:
+            pass
+        finally:
+            try:
+                up.close()
+            except Exception:
+                pass
+
+
+def launch_chrome(chrome_path, port, profile_dir, proxy_server=None):
+    """启动 chrome。proxy_server 为 --proxy-server 的取值（如
+    127.0.0.1:端口）时走代理；为 None 时行为与原来完全一致
+    （--no-proxy-server）。"""
     args = [chrome_path]
     if os.path.basename(chrome_path) == "chrome-headless-shell":
         pass  # headless-only 二进制，不加 --headless
     else:
         args.append("--headless=new")
+    proxy_arg = (f"--proxy-server={proxy_server}" if proxy_server
+                 else "--no-proxy-server")
     args += [
         "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-        "--hide-scrollbars", "--no-proxy-server",
+        "--hide-scrollbars", proxy_arg,
         "--disable-features=LocalNetworkAccessChecks",
         f"--remote-debugging-port={port}",
         f"--window-size={VIEWPORT_WIDTH},{VIEWPORT_HEIGHT}",
@@ -331,10 +516,11 @@ def free_port():
 # ---------------------------------------------------------------------------
 # 测量
 # ---------------------------------------------------------------------------
-def measure(url, timeout=120):
+def measure(url, timeout=120, use_proxy=False):
     """返回 (viewport, heights, skipped, failures)。
     heights: {页名: scrollHeight}；skipped: [缺失的标签/元素说明]。
-    失败时抛 CannotRun。"""
+    失败时抛 CannotRun。use_proxy=True 时先起本机转发代理，Chrome 经
+    它走组网代理；转发代理在整个 measure() 期间存活，结束即停。"""
     candidates = discover_browsers()
     if not candidates:
         raise CannotRun(
@@ -343,6 +529,21 @@ def measure(url, timeout=120):
             "~/.cache/ms-playwright 下的 headless shell，均不存在。"
             "请安装 Chromium 或设置 CHROME_PATH 后重试。")
     attempts = []
+    if use_proxy:
+        host, port, auth = tunnel_proxy_from_env()
+        try:
+            with _ForwardProxy(host, port, auth) as fwd:
+                return _measure_with_candidates(
+                    url, timeout, candidates, f"127.0.0.1:{fwd.port}",
+                    attempts)
+        except OSError as e:
+            raise CannotRun(f"本机转发代理启动失败：{e}")
+    return _measure_with_candidates(url, timeout, candidates, None,
+                                    attempts)
+
+
+def _measure_with_candidates(url, timeout, candidates, proxy_server,
+                             attempts):
     for chrome_path in candidates:
         if not (os.path.isfile(chrome_path)
                 and os.access(chrome_path, os.X_OK)):
@@ -352,7 +553,7 @@ def measure(url, timeout=120):
         profile_dir = tempfile.mkdtemp(prefix="chrome-height-check-")
         proc = None
         try:
-            proc = launch_chrome(chrome_path, port, profile_dir)
+            proc = launch_chrome(chrome_path, port, profile_dir, proxy_server)
             ws_url = wait_for_devtools(port)
             if not ws_url:
                 attempts.append(f"{chrome_path}：DevTools 端点未在 20 秒内起来")
@@ -451,6 +652,8 @@ def main(argv=None):
     ap.add_argument("--viewport", default=f"{VIEWPORT_WIDTH}x{VIEWPORT_HEIGHT}",
                     help="视口 WxH（默认 1600x900）")
     ap.add_argument("--timeout", type=int, default=120, help="总超时秒数")
+    ap.add_argument("--proxy", action="store_true",
+                    help="经 $HTTPS_PROXY 代理访问目标（现网控制台用）")
     args = ap.parse_args(argv)
     try:
         VIEWPORT_WIDTH, VIEWPORT_HEIGHT = (
@@ -461,7 +664,8 @@ def main(argv=None):
         return EXIT_CANNOT_RUN
 
     try:
-        viewport, heights, skipped, _attempts = measure(args.url, args.timeout)
+        viewport, heights, skipped, _attempts = measure(
+            args.url, args.timeout, args.proxy)
     except CannotRun as e:
         print(f"无法执行：{e}", file=sys.stderr)
         return EXIT_CANNOT_RUN

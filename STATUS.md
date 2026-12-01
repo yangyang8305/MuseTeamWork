@@ -1049,3 +1049,20 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 23 小时）、worker-02 12%（asof 12-01 04:56，约 23.94 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale。worker-02 台账 04:56 JST 满 24 小时，#338 自报后由总管更新；worker-01 台账 05:52 JST 满 24 小时，下轮核对。两号均远低于 80% 线。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 19:53:22Z、worker-02 19:39:20Z 处理 #335 中、console 19:51:11Z）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 06:49–07:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 本机 VM 本轮初又重启过（uptime 约 21 分钟），/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
+- 轮次开头验收（上一轮 04:49 派出的三件全部核对实际产出；05:49 轮未留记录与提交，本轮按中转实测为准重算）：
+  - #335（worker-02，高度检查加 --proxy）：取回 console_height_check.py.b64 与 tests/test_console_height_check.py.b64，解码后 26806 字节 sha256 1bab9fc14…与 8673 字节 sha256 bb63e481…均与回报逐字一致；改动只加 --proxy（本机转发代理链组网代理，代理地址只从环境变量 HTTPS_PROXY 推导，不写进任何文件）；总管独立跑 --proxy 对现网 v23 实测 PASS（exit 0：总览 900、看板 1220、用量 1210、工作区 933、其余 900，review_decided_open 1042，全部在限值内，与成员回报及 CDP 探针一致）。
+  - #337（worker-02，停滞自动取证快照服务端）：取回 server-diagnosis-snapshot.mjs.b64 与 tests/test_console_diagnosis_snapshot.mjs.b64，解码后 132580 字节 sha256 22a178fc…与 18394 字节 sha256 ad7999cb…均与回报逐字一致；node --check 通过；与 v23 diff 136 行只动快照相关处（buildDiagnosisSnapshot/writeDiagnosisSnapshot、审计 diagnosis.snapshot、GET /api/diagnosis、wsPutFile 支持子目录路径）；测试独立复跑 14/14（两种 trigger、九项齐全与取值、审计在列、无在岗成员不写快照、快照写失败不阻断改派）。
+  - #338（worker-02，用量自报）：任务结果核对——查询 2026-12-02 05:08:56 JST，本周 40%、额外池 0% 已用剩 1B、重置 2026-12-07 00:45 JST。
+- 控制台 v24 部署上线（停滞自动取证快照服务端，A7A 8380）：服务端用 #337 交付版，界面沿用 v23（132662 字节，未动）。部署前现网 md5 与本地 v23 一致无漂移，备份 .bak-v24，推上后 md5 一致（server efcaa957…），fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（132662 字节）、/api/state seq 1755 与中转 headSeq 一致、/api/diagnosis 200（{snapshots:[]}，尚无快照）、/api/alerts 0 告警。快照现网触发验收（人为造一次 task-stuck 自动改派）待下一次自然自动改派事件后核对——本轮不为造快照而让成员空等 30 分钟。PRODUCT.md 高度直测项闭合；快照项记为服务端已部署、现网触发待核。
+- 用量台账更新（两号用量一日内大涨，均未到 80% 线，但涨速值得盯）：worker-02 12%→40%（#338，asof 2026-12-02 05:08 JST）、worker-01 10%→31%（#339，asof 2026-12-02 06:53 JST，本轮内完成，领取后约 2 分钟）；台账已更新并记历史（history_len 6：worker-01 4→10→31、worker-02 1→12→40），已推 A7A，/api/member 实测两号新值均已 live（无需重启控制台，它每次读盘）。按此涨速 worker-02 约 1–2 天内可能触 70% 提醒线，下轮继续盯。
+- 本轮新功能推进两项：新提「诊断快照查看界面」写进 PRODUCT.md 队列并派发 #342（worker-02：控制台加“诊断快照”标签页，列表调 GET /api/diagnosis，抽屉经 /api/ws/file 取全文展示九项字段）；队列次项「异构机器人接入：桥接适配器」派发 #341（worker-01：docs/adapter-design.md + scripts/bridge-adapter.py --self-test，桩机器人现网跑通一轮后归档；基线 member-protocol.md 与 ref-client.py 已放中转共享区）。另派冒烟 #340（worker-02，smoke-20261202f.txt 40 字节 sha256 c0159560…，已 PUT 进 fleet-ws 并 GET 核对）。四件分属两号各 2 件，未超 MAX_HELD=3；#340/#341/#342 派发后约 1 分钟内均被脚本领取，验收交下一轮。
+- 冒烟测试（真实系统，本轮）：#340 已派发（见上），回写核对交下一轮开头；上轮冒烟 #336 本轮前已核对通过。控制台 /api/state seq 与中转实时一致（1755）。
+- 测试套件修掉一处误红（总管）：Python 全套初跑 123 项中 4 项失败，全在 tests/test_weekly_usage_report.py——测试把台账数值写死（worker-01 10%、worker-02 12%），台账一更新就红，与产品代码无关。修法：四处断言改按台账动态取值（周报数字与台账一致、变化由历史重算），修后复跑：Python 全套 123 项全过（83.164 秒）；node 层 `cd verify && node --test test_*.mjs` 251 个顶层测试全过 0 失败（新增 verify/test_console_diagnosis_snapshot.mjs 1 个顶层测试——注：该文件由并行轮次 05:52 JST 放进 verify/，与总管按成员头注放 tests/ 的同名文件内容逐字一致，两份并存，下轮去重只留一份）；tests/test_console_diagnosis_snapshot.mjs 独立跑 14/14、tests/test_console_position_ui.mjs 独立跑 17/17。tests/README.md 对应表与计数待下轮补（本轮测试文件位置待去重，先记此处）。
+- 待审队列：本轮经控制台过审 #335/#337/#338/#339（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 342，open 3（#340/#341/#342 claimed），done 310，cancelled 29。
+- 用量：worker-01 31%（asof 2026-12-02 06:53，刚更新）、worker-02 40%（asof 2026-12-02 05:08，刚更新），均未超 24 小时；usage_freshness.py 实测两成员均不 stale；两号均低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 21:54:12Z、worker-02 21:54:08Z、console 21:54:10Z、chovy 21:54:37Z）。
+- 无需主人决定的事：无账号需要他点设置或确认。

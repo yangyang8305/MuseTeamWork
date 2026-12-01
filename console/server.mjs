@@ -70,6 +70,17 @@
 //   server.mjs 顶部常量，来源为 A7A 浏览器分配表。
 //   /api/member 的 uptime24h/uptime7d 字段形状不变；不新增进程与触发器；
 //   采样失败只记日志。
+// 任务 #337：停滞自动取证快照（见 buildDiagnosisSnapshot、writeDiagnosisSnapshot
+//   与 GET /api/diagnosis）：自动改派成功后立刻写一份诊断快照 JSON 到 fleet-ws
+//   的 diagnosis/ 目录（文件名 diagnosis-<UTC时间戳>-<原任务号>.json，走已有的
+//   wsPutFile 与 fleet-ws 令牌）；快照含 at、agent、taskId、trigger、
+//   silentSeconds、lastSeen、recentEvents（该成员最近 20 条中转事件）、
+//   heartbeatTail（heartbeat-log.json 里该成员最近 10 条采样）、openTasks
+//   （该成员当时未完成的任务 id/标题/领取时间）；成功记一条审计
+//   diagnosis.snapshot。快照写入失败不得阻断改派本身（见 writeDiagnosisSnapshot
+//   的约定：只记审计 diagnosis.snapshot-failed 与日志，改派照常完成）。
+//   GET /api/diagnosis 返回快照列表（文件名、时间、成员、原任务号），
+//   与 /api/ws 同源：读本地 WS_ROOT 的 diagnosis/ 目录并解析各快照内容。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -179,6 +190,8 @@ async function sendHeartbeat() {
 // 地址取环境变量 FLEET_WS_URL，默认 http://100.126.115.63:8378。
 // 测试时把 FLEET_WS_URL 指向假 fleet-ws 即可替换写入目标，无需改代码。
 // path 为工作区相对路径（调用方已清洗为 basename），写同名文件会覆盖旧内容。
+// 任务 #337：name 可带一层相对子目录（如 diagnosis/<快照文件名>），按段编码
+// 后 PUT，fleet-ws 按相对路径落盘；只传 basename 时行为与原来完全一致。
 const FLEET_WS_URL = (process.env.FLEET_WS_URL || "http://100.126.115.63:8378").replace(/\/+$/, "");
 const FLEET_WS_TOKEN_FILE = process.env.FLEET_WS_TOKEN_FILE || path.join(DIR, "fleet-ws-token.txt");
 function fleetWsToken() {
@@ -189,7 +202,8 @@ function fleetWsToken() {
 async function wsPutFile(name, buf) {
   const token = fleetWsToken();
   if (!token) throw new Error("missing fleet-ws token");
-  const res = await fetch(`${FLEET_WS_URL}/files/${encodeURIComponent(name)}`, {
+  const encoded = String(name).split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  const res = await fetch(`${FLEET_WS_URL}/files/${encoded}`, {
     method: "PUT",
     headers: { "x-fleet-token": token, "Content-Type": "application/octet-stream" },
     body: buf,
@@ -1265,6 +1279,8 @@ function reportToCsv(report) {
 // POST /api/auto-reassign/run 立刻跑一次检查（供控制台手动触发与测试）。
 // 成功改派记一条审计 task.auto-reassigned（actor“系统”）；中转任一步失败则
 // 该任务本次跳过、不记审计、不记入只改派一次的记录，下轮再试。
+// 任务 #337：成功改派后立刻写诊断快照（见 writeDiagnosisSnapshot），
+// 快照失败不阻断改派，只记审计 diagnosis.snapshot-failed 与日志。
 const AUTO_REASSIGN_FILE = path.join(DIR, "auto_reassign.json");
 const AUTO_REASSIGN_SILENT_MS = SILENT_MS;
 const AUTO_REASSIGN_QUEUED_MS = QUEUED_MS;
@@ -1313,6 +1329,105 @@ function onDutyWorkers(d, now, exclude) {
       || String(a.name).localeCompare(String(b.name)))
     .map((a) => a.name);
 }
+// 停滞自动取证快照（任务 #337）：自动改派成功后立刻写一份诊断快照，
+// 供事后取证停滞根因。快照六项缺一不可：at（快照时刻，ISO）、agent（停滞
+// 成员）、taskId（原任务号）、trigger（member-silent 或 task-stuck）、
+// silentSeconds（快照时刻距该成员 lastSeen 的秒数，未知记 null）、
+// lastSeen（该成员 lastSeenAt，未知记 null）、recentEvents（该成员最近
+// 20 条中转事件，取自本次检查读到的中转数据文件 d.events，按 actor 匹配）、
+// heartbeatTail（heartbeat-log.json 里该成员最近 10 条采样，见
+// readHeartbeatLog）、openTasks（按同一份 d，该成员当时未完成的任务，
+// 每条 {id, title, claimedAt}，claimedAt 取领取事件时间，未领取记 null）。
+// 另附 to（改派目标）、newTaskId（改派产生的新任务号）、reason（改派原因）。
+// 文件名 diagnosis-<UTC紧凑时间戳>-<原任务号>.json，写 fleet-ws 的
+// diagnosis/ 目录（走 wsPutFile 与 fleet-ws 令牌）。
+// 约定：快照写入失败不得阻断改派本身——writeDiagnosisSnapshot 永不抛错，
+// 失败时记一条审计 diagnosis.snapshot-failed 并记日志，改派照常完成；
+// 成功时记一条审计 diagnosis.snapshot。无在岗成员只告警不改派时不写快照。
+const DIAGNOSIS_DIR = "diagnosis";
+const DIAGNOSIS_FILE_RE = /^diagnosis-(\d{8}T\d{6,9}Z)-(\d+)\.json$/;
+function diagnosisTimestamp(nowMs) {
+  return new Date(nowMs).toISOString().replace(/[-:.]/g, "");
+}
+function diagnosisFileName(at, taskId) {
+  return `diagnosis-${diagnosisTimestamp(Date.parse(at))}-${taskId}.json`;
+}
+function buildDiagnosisSnapshot(d, info) {
+  const { agent, taskId, trigger, nowMs, newTaskId, to, reason } = info;
+  const at = new Date(nowMs).toISOString();
+  const member = (d.agents || []).find((a) => a.name === agent) || null;
+  const lastSeen = (member && typeof member.lastSeenAt === "string" && member.lastSeenAt) || null;
+  const lastMs = lastSeen ? Date.parse(lastSeen) : NaN;
+  const silentSeconds = Number.isFinite(lastMs) && lastMs > 0
+    ? Math.max(0, Math.floor((nowMs - lastMs) / 1000)) : null;
+  const claimAt = claimTimes(d);
+  return {
+    at, agent, taskId, trigger, silentSeconds, lastSeen,
+    recentEvents: (d.events || []).filter((e) => e.actor === agent).slice(-20)
+      .map((e) => ({ seq: e.seq ?? null, at: e.at ?? null, actor: e.actor ?? null,
+        type: e.type ?? null, summary: e.summary ?? null })),
+    heartbeatTail: readHeartbeatLog().filter((s) => s.name === agent).slice(-10)
+      .map((s) => ({ at: s.at ?? null, name: s.name ?? null, lastSeenAt: s.lastSeenAt ?? null })),
+    openTasks: (d.tasks || [])
+      .filter((t) => (t.assignee === agent || t.claimedBy === agent)
+        && (t.status === "queued" || t.status === "claimed"))
+      .map((t) => ({ id: t.id, title: t.title ?? "", claimedAt: claimAt[t.id] || null })),
+    to: to || null, newTaskId: newTaskId ?? null, reason: reason || "",
+  };
+}
+async function writeDiagnosisSnapshot(d, info) {
+  const snapshot = buildDiagnosisSnapshot(d, info);
+  const file = diagnosisFileName(snapshot.at, snapshot.taskId);
+  try {
+    await wsPutFile(`${DIAGNOSIS_DIR}/${file}`,
+      Buffer.from(JSON.stringify(snapshot, null, 2), "utf8"));
+  } catch (e) {
+    // 快照失败不阻断改派：只记审计与日志，调用方继续完成改派流程。
+    console.error("diagnosis snapshot failed:", e.message);
+    appendAudit("diagnosis.snapshot-failed", `task:${snapshot.taskId}`,
+      `任务 #${snapshot.taskId}（${snapshot.trigger}）诊断快照 ${file} 写入失败：${e.message}`, "系统");
+    return { ok: false, file, error: e.message };
+  }
+  appendAudit("diagnosis.snapshot", `task:${snapshot.taskId}`,
+    `任务 #${snapshot.taskId}（${snapshot.trigger}）诊断快照 ${file} 已写入 fleet-ws diagnosis/`, "系统");
+  return { ok: true, file, snapshot };
+}
+// GET /api/diagnosis 的列表来源：与 /api/ws 同源，读本地 WS_ROOT 的
+// diagnosis/ 目录并逐个解析快照内容；文件名不合格式的跳过，内容损坏的
+// 只取文件名里的时间与原任务号、成员记 null。目录不存在时返回空列表。
+function listDiagnosisSnapshots() {
+  const items = wsList(DIAGNOSIS_DIR);
+  if (!items) return [];
+  const out = [];
+  for (const f of items) {
+    if (f.type !== "file") continue;
+    const m = DIAGNOSIS_FILE_RE.exec(f.name);
+    if (!m) continue;
+    let agent = null, trigger = null, newTaskId = null, at = null;
+    try {
+      const p = resolveSafe(`${DIAGNOSIS_DIR}/${f.name}`);
+      if (p) {
+        const snap = JSON.parse(fs.readFileSync(p, "utf8"));
+        if (snap && typeof snap === "object") {
+          agent = typeof snap.agent === "string" ? snap.agent : null;
+          trigger = typeof snap.trigger === "string" ? snap.trigger : null;
+          newTaskId = snap.newTaskId ?? null;
+          at = typeof snap.at === "string" ? snap.at : null;
+        }
+      }
+    } catch {}
+    if (!at) {
+      // 文件名时间戳为 UTC 紧凑格式，转回 ISO；转失败则用文件 mtime。
+      const ts = m[1];
+      const iso = `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T${ts.slice(9, 11)}:${ts.slice(11, 13)}:${ts.slice(13, 15)}Z`;
+      at = Number.isNaN(Date.parse(iso)) ? (f.mtime || null) : iso;
+    }
+    out.push({ file: f.name, at, agent, taskId: Number(m[2]), trigger, newTaskId });
+  }
+  out.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
+  return out;
+}
+
 let autoReassignRunning = false;
 async function runAutoReassign() {
   if (autoReassignRunning)
@@ -1421,6 +1536,10 @@ async function runAutoReassign() {
         newTaskId, reason, condition, outcome: "reassigned", count: 1 });
       appendAudit("task.auto-reassigned", `task:${t.id}`,
         `任务 #${t.id} 由 ${from} 自动改派给 ${target}（新任务 #${newTaskId}）：${reason}`, "系统");
+      // 任务 #337：改派成功后立刻写诊断快照；快照失败不阻断改派本身
+      // （writeDiagnosisSnapshot 内部消化错误，只记审计与日志）。
+      await writeDiagnosisSnapshot(d, { agent: from || t.assignee, taskId: t.id,
+        trigger: condition, nowMs: Date.now(), newTaskId, to: target, reason });
       changed = true;
       results.push({ taskId: t.id, outcome: "reassigned", condition, from: from || null, to: target, newTaskId });
     }
@@ -1606,6 +1725,13 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(r));
     });
     return;
+  }
+  // 停滞自动取证快照（任务 #337）：GET /api/diagnosis 返回快照列表
+  // （文件名、时间、成员、原任务号，另附 trigger 与新任务号），
+  // 来源见 listDiagnosisSnapshots；目录不存在时返回空列表，不报错。
+  if (url.pathname === "/api/diagnosis" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ snapshots: listDiagnosisSnapshots() }));
   }
   if (url.pathname === "/api/usage/history") {
     const u = readUsage();

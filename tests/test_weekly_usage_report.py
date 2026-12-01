@@ -32,28 +32,37 @@ def synthetic(members, history=None):
             "history": history or []}
 
 
+def _real_ledger():
+    with open(REAL_USAGE, encoding="utf-8") as f:
+        data = json.load(f)
+    return data, {m["name"]: m for m in data.get("members", [])
+                  if isinstance(m, dict)}
+
+
 class TestWeeklyUsageReport(unittest.TestCase):
     def test_real_usage_numbers_match_ledger(self):
-        with open(REAL_USAGE, encoding="utf-8") as f:
-            data = json.load(f)
+        # 断言只看“周报数字与台账一致”，不把台账数值写死——台账每次
+        # 成员自报都会变，写死数值会让测试随台账更新而误红。
+        data, ledger = _real_ledger()
         report = MOD.build_report(data)
         by_name = {m["name"]: m for m in report["members"]}
-        self.assertEqual(by_name["worker-01"]["week_pct"], 10)
-        self.assertEqual(by_name["worker-02"]["week_pct"], 12)
-        self.assertIn("worker-01 10%", report["subject"])
-        self.assertIn("worker-02 12%", report["subject"])
+        for name in ("worker-01", "worker-02"):
+            pct = ledger[name]["week_pct"]
+            self.assertEqual(by_name[name]["week_pct"], pct)
+            self.assertIn(f"{name} {pct}%", report["subject"])
         self.assertIn("worker-01", report["body"])
-        self.assertIn("10%", report["body"])
+        self.assertIn(f"{ledger['worker-01']['week_pct']}%", report["body"])
 
     def test_week_change_from_history(self):
-        with open(REAL_USAGE, encoding="utf-8") as f:
-            data = json.load(f)
+        data, ledger = _real_ledger()
         report = MOD.build_report(data)
         by_name = {m["name"]: m for m in report["members"]}
-        self.assertEqual(by_name["worker-01"]["prev_week_pct"], 4)
-        self.assertEqual(by_name["worker-01"]["change_pp"], 6)
-        self.assertEqual(by_name["worker-02"]["prev_week_pct"], 1)
-        self.assertEqual(by_name["worker-02"]["change_pp"], 11)
+        for name in ("worker-01", "worker-02"):
+            current = ledger[name]["week_pct"]
+            prev = MOD._prev_pct(name, data.get("history") or [], current)
+            self.assertEqual(by_name[name]["prev_week_pct"], prev)
+            self.assertEqual(by_name[name]["change_pp"],
+                             current - prev if prev is not None else None)
 
     def test_alert_at_70_or_above(self):
         data = synthetic(
@@ -110,7 +119,9 @@ class TestWeeklyUsageReport(unittest.TestCase):
         report = json.loads(out.stdout)
         self.assertIn("subject", report)
         self.assertIn("body", report)
-        self.assertIn("worker-01 10%", report["subject"])
+        _, ledger = _real_ledger()
+        self.assertIn(f"worker-01 {ledger['worker-01']['week_pct']}%",
+                      report["subject"])
 
     def test_send_cli_hands_off_without_sending(self):
         out = subprocess.run(
@@ -120,7 +131,8 @@ class TestWeeklyUsageReport(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         payload = json.loads(out.stdout)
         self.assertEqual(payload["handoff"], "to mail worker")
-        self.assertIn("worker-01 10%",
+        _, ledger = _real_ledger()
+        self.assertIn(f"worker-01 {ledger['worker-01']['week_pct']}%",
                       payload["report"]["subject"])
 
     def test_synthetic_high_usage_end_to_end(self):
