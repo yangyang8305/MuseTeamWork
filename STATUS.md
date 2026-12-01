@@ -692,3 +692,30 @@
 - 用量：worker-01 10%（asof 12-01 05:52，3.84 小时）、worker-02 12%（asof 12-01 04:56，4.77 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。总管自己那行 asof 11-29 23:36 已超 34 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 主人决定（2026-12-01 09:43，并行轮次已记进 PRODUCT.md 与 MEMORY.md）：建造轮次由每 30 分钟改为每小时一轮（30 分钟太紧）；告警直推仍在建造轮次里跑 alert_push.py，critical 最长延迟随之变为 1 小时。本轮 STATUS.md 补记。
 - 无需主人决定的事：#246 完成时 worker-02 又发了一条消息 #275（重复 #244 答案 42），是重复回报，无新信息；无账号需要他点设置或确认。
+
+## 核查（2026-12-01 09:49 JST，事件钩子核查，headSeq 1136 唤醒，实测 headSeq 1155）
+
+- 唤醒数据 headSeq 1136、2 条 message.send 是旧序号；实测中转当前 headSeq 1155，seq 1137–1155 的新内容即 09:27–09:50 建造轮留待验收的三件，09:49:07–22 JST 全部完成，队列至此归零：任务总数 250，open 0，done 233，cancelled 17。
+- #248（worker-01，成员详情页：服务端）：完成。消息 #278 称已交付 server-member-detail.mjs.b64 与 test_console_member_detail.mjs.b64，测试 10 项全过。未部署到 A7A，部署与验收交下一建造轮（按 09:43 新规矩每小时一轮）。
+- #249（worker-02，同名：界面）：完成。消息 #277 称 console-member-detail.html.b64 已交付（.b64 79348 字节，sha256 74cd7bed…；解码 59511 字节，sha256 298f8b87…），本地桩测试 11 项全过；未部署到 A7A，部署与验收交下一建造轮。
+- #250（worker-01，冒烟 l）：完成。消息 #279 称 smoke-20261201l.txt（35 字节）sha256 3af1b54a… 已写回 smoke-20261201l-result.txt 并读回核对一致。
+- 三号均在线（lastSeen 09:50 JST 前后）。无新用量变化（worker-01 10%、worker-02 12%，均远低于 80% 线），无需主人决定的事项：无账号需要他点设置或确认。例行建造轮进度，未向主聊天报。
+- 附记：核查中发现 fleet_state.py 的“inbox latest 5”取的是 msgs[-5:]，而 bus_inbox 返回的是最新在前，实际印出的是最旧 5 条，已改成 msgs[:5]。
+
+## 建造（2026-12-01 09:52–10:15 JST，fleet-build-watch 轮，每小时一轮首轮）
+
+- 轮次开头验收（上一轮 09:27 派出的三件全部核对实际产出）：
+  - #248（worker-01，成员详情页服务端）：取回 server-member-detail.mjs.b64 与 test_console_member_detail.mjs.b64，.b64 文本与解码后 sha256 均与回报逐字一致（39680 字节 7b2e4045…、14096 字节 7b6de268…），node --check 通过，diff 只加 /api/member 相关处（80 行纯新增），测试独立复跑 10/10。
+  - #249（worker-02，同名界面）：取回 console-member-detail.html.b64，.b64 与解码 sha256 与回报一致（59511 字节 298f8b87…），diff 只动成员详情相关处，桩测试 11 项。但交付基线是旧版 console.html（54476 字节，v5 时代），直接部署会丢 v6 告警历史区；总管把改动并入当前 v6 console.html（66767 字节）：7 个 hunk 中 6 个直接合入，第 7 个因 v6 同行追加了 loadAlertHistory/loadSilences 而手工合入，合并后内联 JS node --check 通过。
+  - #250（worker-01，冒烟 l）：fleet-ws GET smoke-20261201l-result.txt 内容与源文件 sha256 3af1b54a…逐字一致。
+- 控制台 v7 部署上线（成员详情页，A7A 8380）：server.mjs 与 console.html 先备份（.bak-member-detail），md5 与本地一致（server 3f149224…、console 84ce43f6…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（66767 字节，与本地合并文件逐字节一致，含成员详情与告警历史两区）、/api/member?name=worker-01 与 worker-02 均 200（任务 active/done、最近 10 条消息、用量、浏览器试点四项齐全）、不存在的成员 404、/api/state seq 与中转一致（1158）、/api/alerts 0 告警。A7A 控制台目录新建 browser-status.json（worker-02 试点：Chrome 158，CDP 9223，登录态存活，2026-12-01 核查），详情页浏览器试点状态据此显示；worker-01 无试点，显示“未试点”。PRODUCT.md 成员详情页项闭合，待审 #248/#249/#250 已过审（写回路径，pending 0、已过审 230）。
+- 并行轮次冲突处理：worker-02 另一轮也做了 #249 界面并覆盖了共享区文件（60754 字节，消息 #280/#281，自称桩测试 8 项）。总管以任务记录 #249 所述的 #277 版为准（已部署、现网验证通过），把验证过的 #277 版重新放回共享区并核对 sha256 一致；并行版未采用、未部署。教训：并行轮次同名交付会互相覆盖共享区文件，验收以任务记录为准、部署前重核 sha256。
+- 本轮新功能推进：队列首项「控制台操作审计日志」拆成两件派发：#251（worker-01，服务端：audit.json + GET /api/audit + 三类操作记日志，单体测试 ≥8 项）、#252（worker-02，界面：审计区最新在前，本地桩测试 ≥6 项）；基线 server.mjs（39680 字节，sha256 7b2e4045…）与 console.html（66767 字节，sha256 ddc5d221…）已放中转共享区。两任务与冒烟 #253 均已被脚本领取（#251 约 3 秒、#252/#253 约 2 分钟），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：控制台手动改派（任务行加改派按钮，中转取消原任务并建同内容新任务，原任务留改派原因）。
+- 冒烟测试（真实系统，本轮）：#253（worker-02）已派发，读 fleet-ws smoke-20261201m.txt（35 字节，总管 PUT 后 GET 读回 sha256 78b356c3…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #250 本轮已核对通过（见上）。
+- 测试套件：Python 全套 104 项全过（0.348 秒）；node 层 verify/ 内复跑全过，7 个文件子测试合计 72 项（16+5+11+10+11+9+10，新增 test_console_member_detail.mjs 10 项；node --test 摘要只计顶层文件数，子测试数以 ok 行计）。交付版 server-member-detail.mjs 与 test_console_member_detail.mjs 已进 verify/，本地 console/server.mjs 与 console.html 已同步为部署版。
+- 待审队列：本轮经控制台过审 #248/#249/#250，pending 0。任务总数 253，open 3（#251/#252/#253 claimed），done 233，cancelled 17。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 /tmp 的 tunnel.py/askpass.sh 本轮仍在，SSH 正常；curl 须走 egress 代理 3130 端口。
+- 用量：worker-01 10%（asof 12-01 05:52，4.28 小时）、worker-02 12%（asof 12-01 04:56，5.22 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check pending 0。MEMORY.md 本轮外有更新（记忆系统同步并行轮次内容：轮次改为每小时一轮等），与本轮记录一致。
+- 无需主人决定的事：无账号需要他点设置或确认。
+- 另注：提交前发现 fleet_state.py 在磁盘上被改过一行（msgs[-5:] 改成 msgs[:5:]，会把“最新 5 条”变成“最早 5 条”），不是本轮改的，总管已还原并记下：并行轮次若有意改它，请先说明理由再改。

@@ -1,0 +1,803 @@
+// fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
+// 任务 #240：新增任务模板接口（见 /api/templates，模板存 templates.json）。
+// 任务 #245：告警历史与静默（见 /api/alerts/history 与 /api/alerts/silence，
+//   历史存 alerts-history.json，静默存 alerts-silence.json）。
+// 任务 #248：成员详情页服务端（见 /api/member，详情含任务、消息、用量、浏览器试点）。
+// 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
+// 本机只经 Tailscale 组网可达，不再额外做鉴权。
+// 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
+// 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
+// 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
+const DATA_FILE = process.env.GHOSTBUS_DATA || "/home/radxa/ghostbus/ghostbus-data.json";
+const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
+const USAGE_FILE = path.join(DIR, "usage.json");
+const REVIEWS_FILE = path.join(DIR, "reviews.json");
+const TEMPLATES_FILE = path.join(DIR, "templates.json");
+const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
+const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
+const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
+const HTML_FILE = path.join(DIR, "console.html");
+// 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
+// relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
+// 都是 600 权限；读文件时 trim，只用于请求头/参数，绝不回传、不写进任何回报。
+const BUS_URL = process.env.GHOSTBUS_MCP_URL || "http://100.126.115.63:8377/mcp";
+const BUS_KEY_FILE = process.env.RELAY_KEY_FILE || path.join(DIR, "relay-key.txt");
+const BUS_TOKEN_FILE = process.env.CONSOLE_AGENT_TOKEN_FILE || path.join(DIR, "console-agent-token.txt");
+const CONSOLE_AGENT = "console";
+const HEARTBEAT_MS = 4 * 60 * 1000;
+function readSecret(file) {
+  try { return fs.readFileSync(file, "utf8").trim() || null; }
+  catch { return null; }
+}
+async function busCall(tool, args) {
+  const key = readSecret(BUS_KEY_FILE);
+  const token = readSecret(BUS_TOKEN_FILE);
+  if (!key || !token) throw new Error("missing console bus credentials");
+  const res = await fetch(BUS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-bus-key": key, "x-agent-token": token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: tool, arguments: { ...args, token } } }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`bus ${tool} HTTP ${res.status}`);
+  const d = await res.json();
+  const text = d?.result?.content?.[0]?.text;
+  if (d?.result?.isError) throw new Error(`bus ${tool}: ${String(text || "").slice(0, 300)}`);
+  if (typeof text !== "string") throw new Error(`bus ${tool}: empty result`);
+  try { return JSON.parse(text); } catch { return text; }
+}
+async function sendHeartbeat() {
+  try { await busCall("bus_heartbeat", { agent: CONSOLE_AGENT }); }
+  catch (e) { console.error("console heartbeat failed:", e.message); }
+}
+
+// 审批与质量门：已完成任务先进待审区，主人或总管过审才算完成。
+// 评审记录只存在控制台自己的 reviews.json 里，不写中转数据文件；
+// 中转任务状态仍为 done，门是控制台层的过审视图。
+function readReviews() {
+  try { return JSON.parse(fs.readFileSync(REVIEWS_FILE, "utf8")); }
+  catch { return {}; }
+}
+function writeReviews(r) {
+  fs.writeFileSync(REVIEWS_FILE, JSON.stringify(r, null, 2));
+}
+// 任务模板：GET/POST/DELETE /api/templates 与 POST /api/templates/:id/dispatch（任务 #240）。
+// 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
+// name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
+// 派发失败（中转返回错误）不写本地、不改模板。
+function readTemplates() {
+  try {
+    const v = JSON.parse(fs.readFileSync(TEMPLATES_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeTemplates(list) {
+  fs.writeFileSync(TEMPLATES_FILE, JSON.stringify(list, null, 2));
+}
+function templateById(list, id) {
+  return list.find((t) => t.id === id) || null;
+}
+// 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
+// 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
+// taskId 从标题里的 #数字取。
+function alertTaskId(a) {
+  const m = String(a.title || "").match(/#(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+function alertFingerprint(a) {
+  const taskId = alertTaskId(a);
+  return `${a.level}:${a.kind}:${a.agent ?? ""}${taskId !== null ? ":" + taskId : ""}`;
+}
+function readAlertsHistory() {
+  try {
+    const v = JSON.parse(fs.readFileSync(ALERTS_HISTORY_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeAlertsHistory(list) {
+  fs.writeFileSync(ALERTS_HISTORY_FILE, JSON.stringify(list, null, 2));
+}
+function readSilences() {
+  try {
+    const v = JSON.parse(fs.readFileSync(ALERTS_SILENCE_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeSilences(list) {
+  fs.writeFileSync(ALERTS_SILENCE_FILE, JSON.stringify(list, null, 2));
+}
+// 每次算 /api/alerts 时更新历史：仍在报的只更新 lastSeen/count（clearedAt
+// 清回 null，复发也按此处理）；本轮已消失的写 clearedAt 并保留记录。
+function updateAlertsHistory(alerts, now) {
+  const history = readAlertsHistory();
+  const byFp = new Map(history.map((h) => [h.fingerprint, h]));
+  const current = new Set();
+  for (const a of alerts) {
+    const fp = alertFingerprint(a);
+    current.add(fp);
+    const taskId = alertTaskId(a);
+    const prev = byFp.get(fp);
+    if (prev) {
+      prev.lastSeen = now;
+      prev.count = (prev.count || 0) + 1;
+      prev.clearedAt = null;
+    } else {
+      const rec = { fingerprint: fp, level: a.level, kind: a.kind,
+        agent: a.agent ?? null, taskId, firstSeen: now, lastSeen: now,
+        clearedAt: null, count: 1 };
+      history.push(rec);
+      byFp.set(fp, rec);
+    }
+  }
+  for (const h of history) {
+    if (!current.has(h.fingerprint) && !h.clearedAt) h.clearedAt = now;
+  }
+  writeAlertsHistory(history);
+  return history;
+}
+function listAlertsHistory() {
+  return readAlertsHistory().slice()
+    .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))
+      || String(b.firstSeen).localeCompare(String(a.firstSeen)));
+}
+function listSilences(nowMs) {
+  const live = readSilences().filter((s) => Date.parse(s.until) > nowMs);
+  return live;
+}
+function nonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+function readJsonBody(req, res, limit, onData) {
+  let body = "";
+  req.on("data", (c) => { body += c; if (body.length > limit) req.destroy(); });
+  req.on("end", () => {
+    let input = {};
+    try { input = JSON.parse(body || "{}"); }
+    catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    onData(input);
+  });
+}
+function reviewOf(reviews, id) {
+  const r = reviews[String(id)];
+  return r ? r.status : "pending";
+}
+// 任务关联的产出文件：文件名出现在标题/结果里，或顶层目录名出现在标题/结果里
+function taskOutputs(t, allFiles) {
+  const hay = ((t.title || "") + " " + (t.result || "")).toLowerCase();
+  const out = [];
+  for (const f of allFiles) {
+    const top = f.path.split("/")[0].toLowerCase();
+    if (hay.includes(f.name.toLowerCase()) || (top && hay.includes(top)))
+      out.push(f);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+function buildReview() {
+  const d = readData();
+  const reviews = readReviews();
+  const allFiles = wsWalk("") || [];
+  const done = (d.tasks || []).filter((t) => t.status === "done")
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const item = (t) => {
+    const r = reviews[String(t.id)];
+    return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
+      completedAt: t.updatedAt, result: (t.result || "").slice(0, 300),
+      status: r ? r.status : "pending", by: r ? r.by : null, at: r ? r.at : null,
+      note: r ? r.note : null, history: r ? (r.history || []) : [],
+      outputs: taskOutputs(t, allFiles) };
+  };
+  const pending = done.filter((t) => reviewOf(reviews, t.id) === "pending").map(item);
+  const decided = done.filter((t) => reviewOf(reviews, t.id) !== "pending").map(item).slice(0, 20);
+  return { pending, decided,
+    counts: { pending: pending.length, approved: done.filter((t) => reviewOf(reviews, t.id) === "approved").length,
+      rejected: done.filter((t) => reviewOf(reviews, t.id) === "rejected").length } };
+}
+
+const PRESENT_MS = 10 * 60 * 1000; // 10 分钟内有心跳/活动算在岗
+const ONLINE_MS = 120 * 1000; // 中转 online 字段的 120 秒阈值
+
+function readData() {
+  try { return JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); }
+  catch { return { agents: [], tasks: [], messages: [], events: [], files: {}, seq: 0 }; }
+}
+function readUsage() {
+  try { return JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")); }
+  catch { return { members: [], alert_at_pct: 80 }; }
+}
+// 成员归档：成员记录 archived 为 true 即已归档。归档只隐藏不删除：
+// 1）/api/state 成员墙不再列出；2）/api/alerts 不再为它触发 member-silent；
+// 任务与消息历史仍可查（/api/task 不受影响）。老记录无 archived 字段按未归档处理。
+function isArchived(a) {
+  return !!(a && a.archived);
+}
+// 紧急度：老消息无 urgency 字段一律按 normal 处理（设计稿第 5 节）。
+function urgencyOf(m) {
+  return m && m.urgency === "urgent" ? "urgent" : "normal";
+}
+// 收件箱排序：urgent 在前，组内按时间倒序（设计稿第 3/4 节）。
+function sortMessages(list) {
+  return list.slice().sort((a, b) => {
+    const ua = urgencyOf(a), ub = urgencyOf(b);
+    if (ua !== ub) return ua === "urgent" ? -1 : 1;
+    return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
+  });
+}
+function resolveSafe(rel) {
+  const p = path.resolve(WS_ROOT, "." + path.sep + (rel || ""));
+  if (p !== WS_ROOT && !p.startsWith(WS_ROOT + path.sep)) return null;
+  return p;
+}
+function wsList(rel) {
+  const dir = resolveSafe(rel);
+  if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+  return fs.readdirSync(dir, { withFileTypes: true }).map((e) => {
+    const full = path.join(dir, e.name);
+    let st = null;
+    try { st = fs.statSync(full); } catch {}
+    return { name: e.name, type: e.isDirectory() ? "dir" : "file",
+             size: e.isFile() && st ? st.size : null,
+             mtime: st ? st.mtime.toISOString() : null };
+  }).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+}
+const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+  ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+  ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8", ".js": "text/plain; charset=utf-8",
+  ".mjs": "text/plain; charset=utf-8", ".json": "application/json", ".html": "text/html; charset=utf-8" };
+
+const IMG_EXT = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
+const VID_EXT = new Set([".mp4", ".webm", ".mov"]);
+const DOC_EXT = new Set([".txt", ".md", ".py", ".js", ".mjs", ".json", ".html"]);
+function fileKind(name) {
+  const e = path.extname(name).toLowerCase();
+  if (IMG_EXT.has(e)) return "image";
+  if (VID_EXT.has(e)) return "video";
+  if (DOC_EXT.has(e)) return "doc";
+  return "other";
+}
+// 递归列出工作区某个目录下的全部文件（相对路径）
+function wsWalk(rel) {
+  const dir = resolveSafe(rel);
+  if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+  const out = [];
+  (function walk(d, prefix) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, e.name);
+      const rp = prefix ? prefix + "/" + e.name : e.name;
+      if (e.isDirectory()) walk(full, rp);
+      else if (e.isFile()) {
+        let st = null;
+        try { st = fs.statSync(full); } catch {}
+        out.push({ path: rp, name: e.name, size: st ? st.size : null,
+          mtime: st ? st.mtime.toISOString() : null, kind: fileKind(e.name) });
+      }
+    }
+  })(dir, rel || "");
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+// 项目 = 工作区顶层目录
+function listProjects() {
+  const items = wsList("") || [];
+  return items.filter((i) => i.type === "dir").map((d) => {
+    const files = wsWalk(d.name) || [];
+    return { name: d.name, files: files.length,
+      images: files.filter((f) => f.kind === "image").length,
+      videos: files.filter((f) => f.kind === "video").length,
+      docs: files.filter((f) => f.kind === "doc").length };
+  });
+}
+// 项目详情：该目录下全部文件 + 标题/结果提到项目名、子目录名或文件名的任务和消息
+function projectDetail(name) {
+  const files = wsWalk(name);
+  if (!files) return null;
+  const d = readData();
+  const keys = new Set([name, ...name.split("/")]);
+  for (const f of files) {
+    keys.add(f.name);
+    const parts = f.path.split("/");
+    for (let i = 1; i < parts.length; i++) keys.add(parts.slice(0, i).join("/"));
+  }
+  const hit = (s) => { s = s || ""; for (const k of keys) if (k && s.includes(k)) return true; return false; };
+  const tasks = (d.tasks || []).filter((t) => hit(t.title) || hit(t.result)).map((t) => ({
+    id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
+    status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt,
+    result: (t.result || "").slice(0, 200) }));
+  const messages = (d.messages || []).filter((m) => hit(m.body || m.text || "")).slice(-10)
+    .map((m) => ({ id: m.id, from: m.from, at: m.createdAt, body: (m.body || m.text || "").slice(0, 300), urgency: urgencyOf(m) }));
+  return { name, files, tasks, messages };
+}
+// 产出库：全工作区按类型汇总（默认图片+视频+文档）
+function listOutputs(kind) {
+  const files = wsWalk("") || [];
+  if (kind === "image" || kind === "video" || kind === "doc")
+    return files.filter((f) => f.kind === kind);
+  return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc");
+}
+
+function buildState(urgencyFilter) {
+  const d = readData();
+  const now = Date.now();
+  const claimAt = {};
+  for (const e of d.events || []) {
+    if (e.type === "task.claim" && typeof e.summary === "string") {
+      const m = e.summary.match(/^task #(\d+) claimed by (.+)$/);
+      if (m) claimAt[Number(m[1])] = e.at;
+    }
+  }
+  const tasks = d.tasks || [];
+  const agents = (d.agents || []).filter((a) => !isArchived(a)).map((a) => {
+    const last = Date.parse(a.lastSeenAt || 0);
+    const current = tasks.filter((t) => t.status === "claimed" && t.claimedBy === a.name)
+      .map((t) => ({ id: t.id, title: t.title, claimedAt: claimAt[t.id] || t.updatedAt }));
+    return { name: a.name, role: a.role, joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
+             online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS,
+             currentTasks: current };
+  });
+  const done = tasks.filter((t) => t.status === "done")
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 20)
+    .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy,
+      createdAt: t.createdAt, claimedAt: claimAt[t.id] || null, completedAt: t.updatedAt,
+      claimSecs: claimAt[t.id] ? Math.round((Date.parse(claimAt[t.id]) - Date.parse(t.createdAt)) / 1000) : null,
+      workSecs: claimAt[t.id] ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimAt[t.id])) / 1000) : null,
+      result: (t.result || "").slice(0, 120),
+      review: reviewOf(readReviews(), t.id) }));
+  const relayFiles = Object.entries(d.files || {}).map(([name, v]) => ({
+    name, bytes: typeof v === "number" ? v : (v && v.bytes) || null,
+    updatedBy: (v && v.updatedBy) || null, updatedAt: (v && v.updatedAt) || null }));
+  return { now: new Date(now).toISOString(), seq: d.seq, workspace: d.workspace || null,
+    agents,
+    counts: { queued: tasks.filter((t) => t.status === "queued").length,
+      claimed: tasks.filter((t) => t.status === "claimed").length,
+      done: tasks.filter((t) => t.status === "done").length,
+      cancelled: tasks.filter((t) => t.status === "cancelled").length, total: tasks.length },
+    queued: tasks.filter((t) => t.status === "queued")
+      .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, createdAt: t.createdAt })),
+    claimed: tasks.filter((t) => t.status === "claimed")
+      .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy,
+        createdAt: t.createdAt, claimedAt: claimAt[t.id] || t.updatedAt, claimExpiresAt: t.claimExpiresAt || null })),
+    done, relayFiles,
+    messages: sortMessages((d.messages || [])
+      .filter((m) => !urgencyFilter || urgencyOf(m) === urgencyFilter))
+      .slice(0, 10).map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt,
+        body: (m.body || m.text || "").slice(0, 200), urgency: urgencyOf(m) })),
+    events: (d.events || []).slice(-25).map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary })),
+    usage: readUsage(),
+    wsRoot: wsList("") || [] };
+}
+
+// 告警：成员无动静、任务卡住/排队超时、用量到线、租约将过期。
+// 阈值与 DESIGN.md 总管监督一致：成员 40 分钟没动静、领取后 30 分钟没更新、排队超 15 分钟；
+// 用量警戒线取 usage.json 的 alert_at_pct（80%）。
+const SILENT_MS = 40 * 60 * 1000;
+const STUCK_MS = 30 * 60 * 1000;
+const QUEUED_MS = 15 * 60 * 1000;
+const LEASE_WARN_MS = 30 * 60 * 1000;
+function buildAlerts() {
+  const d = readData();
+  const now = Date.now();
+  const usage = readUsage();
+  const alertAt = usage.alert_at_pct || 80;
+  const alerts = [];
+  const claimAt = {};
+  for (const e of d.events || []) {
+    if (e.type === "task.claim" && typeof e.summary === "string") {
+      const m = e.summary.match(/^task #(\d+) claimed by (.+)$/);
+      if (m) claimAt[Number(m[1])] = e.at;
+    }
+  }
+  for (const a of d.agents || []) {
+    if (a.role !== "worker" || isArchived(a)) continue;
+    const last = Date.parse(a.lastSeenAt || 0);
+    if (!last || now - last > SILENT_MS)
+      alerts.push({ level: "critical", kind: "member-silent", agent: a.name,
+        title: `成员 ${a.name} 超 ${Math.round(SILENT_MS / 60000)} 分钟没动静`,
+        detail: `最近出现 ${a.lastSeenAt || "无记录"}，心跳与任务活动均已停`, at: a.lastSeenAt || null });
+  }
+  for (const m of usage.members || []) {
+    if (typeof m.week_pct !== "number") continue;
+    if (m.week_pct >= alertAt)
+      alerts.push({ level: "critical", kind: "usage-line", agent: m.name,
+        title: `成员 ${m.name} 本周用量 ${m.week_pct}% 已到警戒线 ${alertAt}%`,
+        detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}；已自动停派`, at: m.asof || null });
+    else if (m.week_pct >= alertAt - 10)
+      alerts.push({ level: "warning", kind: "usage-near", agent: m.name,
+        title: `成员 ${m.name} 本周用量 ${m.week_pct}%，接近警戒线 ${alertAt}%`,
+        detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}`, at: m.asof || null });
+  }
+  for (const t of d.tasks || []) {
+    if (t.status === "queued" && now - Date.parse(t.createdAt) > QUEUED_MS)
+      alerts.push({ level: "warning", kind: "task-queued-long", agent: t.assignee,
+        title: `任务 #${t.id} 排队超 ${Math.round(QUEUED_MS / 60000)} 分钟未被领取`,
+        detail: `${t.title}，指派 ${t.assignee}，派发于 ${t.createdAt}`, at: t.createdAt });
+    if (t.status === "claimed") {
+      const cAt = claimAt[t.id] || t.updatedAt;
+      if (now - Date.parse(cAt) > STUCK_MS)
+        alerts.push({ level: "warning", kind: "task-stuck", agent: t.claimedBy || t.assignee,
+          title: `任务 #${t.id} 领取后超 ${Math.round(STUCK_MS / 60000)} 分钟无完成`,
+          detail: `${t.title}，领取者 ${t.claimedBy || t.assignee}，领取于 ${cAt}`, at: cAt });
+      if (t.claimExpiresAt && Date.parse(t.claimExpiresAt) - now < LEASE_WARN_MS && Date.parse(t.claimExpiresAt) > now)
+        alerts.push({ level: "warning", kind: "lease-expiring", agent: t.claimedBy || t.assignee,
+          title: `任务 #${t.id} 租约 ${Math.max(0, Math.round((Date.parse(t.claimExpiresAt) - now) / 60000))} 分钟后过期`,
+          detail: `${t.title}，领取者 ${t.claimedBy || t.assignee}`, at: t.claimExpiresAt });
+    }
+  }
+  const rank = { critical: 0, warning: 1 };
+  alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
+  // 任务 #245：每次算告警都记历史（仍在报的更新、消失的写 clearedAt）。
+  updateAlertsHistory(alerts, new Date(now).toISOString());
+  return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: alerts.length,
+    critical: alerts.filter((a) => a.level === "critical").length,
+    warning: alerts.filter((a) => a.level === "warning").length, alerts };
+}
+
+function taskTimeline(id) {
+  const d = readData();
+  const t = (d.tasks || []).find((x) => x.id === id);
+  if (!t) return null;
+  let claimedAt = null;
+  for (const e of d.events || []) {
+    if (e.type === "task.claim" && typeof e.summary === "string") {
+      const m = e.summary.match(/^task #(\d+) claimed by (.+)$/);
+      if (m && Number(m[1]) === id) claimedAt = e.at;
+    }
+  }
+  const re = new RegExp(`#${id}\\b`);
+  const events = (d.events || []).filter((e) => typeof e.summary === "string" && re.test(e.summary))
+    .map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary }));
+  const messages = (d.messages || []).filter((m) => re.test(m.body || m.text || ""))
+    .map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt, body: (m.body || m.text || "").slice(0, 500), urgency: urgencyOf(m) }));
+  return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
+    status: t.status, createdAt: t.createdAt, claimedAt, updatedAt: t.updatedAt,
+    completedAt: t.status === "done" ? t.updatedAt : null,
+    claimExpiresAt: t.claimExpiresAt || null, result: t.result || null,
+    claimSecs: claimedAt ? Math.round((Date.parse(claimedAt) - Date.parse(t.createdAt)) / 1000) : null,
+    workSecs: (claimedAt && t.status === "done") ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimedAt)) / 1000) : null,
+    events, messages,
+    comments: (t.comments || []).map((c) => ({ by: c.by ?? null, body: c.body ?? "", at: c.at ?? null })) };
+}
+
+// 任务搜索：GET /api/tasks?agent=&q=
+// agent 按 assignee 精确匹配；q 按标题与正文子串匹配，不区分大小写；
+// 两个参数都可选，都不给返回全部；空结果返回 []，不报错。
+function claimTimes(d) {
+  const claimAt = {};
+  for (const e of d.events || []) {
+    if (e.type === "task.claim" && typeof e.summary === "string") {
+      const m = e.summary.match(/^task #(\d+) claimed by (.+)$/);
+      if (m) claimAt[Number(m[1])] = e.at;
+    }
+  }
+  return claimAt;
+}
+function searchTasks(d, agent, q) {
+  const claimAt = claimTimes(d);
+  const needle = q ? String(q).toLowerCase() : "";
+  return (d.tasks || []).filter((t) => {
+    if (agent && t.assignee !== agent) return false;
+    if (needle) {
+      const hay = ((t.title || "") + "\n" + (t.body || "")).toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  }).map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, status: t.status,
+    createdAt: t.createdAt, claimedAt: claimAt[t.id] || null,
+    completedAt: t.status === "done" ? t.updatedAt : null }));
+}
+
+// 成员详情（任务 #248）：GET /api/member?name=X。
+// 数据与 /api/state 同一路读中转数据文件；用量读控制台目录 usage.json（含
+// history，按 member 过滤后只留 asof 与 week_pct）；browser 读控制台目录
+// browser-status.json，文件缺失或无效时返回 {pilot:false, cdp:null, note:"未试点"}。
+// browser-status.json 两种写法都认：整文件就是一份状态
+// （{pilot, cdp, note}），或按成员名分键（{members:{<name>:{...}}} /
+// {<name>:{...}}）。name 不存在返回 null，调用处回 404。
+function readBrowserStatus() {
+  try { return JSON.parse(fs.readFileSync(BROWSER_STATUS_FILE, "utf8")); }
+  catch { return null; }
+}
+function memberBrowser(name) {
+  const missing = { pilot: false, cdp: null, note: "未试点" };
+  const raw = readBrowserStatus();
+  if (!raw || typeof raw !== "object") return missing;
+  let entry = null;
+  if (raw.members && typeof raw.members === "object") entry = raw.members[name] || null;
+  else if (raw[name] && typeof raw[name] === "object") entry = raw[name];
+  else if (typeof raw.pilot !== "undefined" || typeof raw.cdp !== "undefined" || typeof raw.note !== "undefined") entry = raw;
+  if (!entry || typeof entry !== "object") return missing;
+  const pilot = entry.pilot === true;
+  let cdp = null;
+  if (typeof entry.cdp === "number" && Number.isFinite(entry.cdp)) cdp = entry.cdp;
+  else if (typeof entry.cdp === "string" && entry.cdp.trim() !== "" && Number.isFinite(Number(entry.cdp))) cdp = Number(entry.cdp);
+  const note = typeof entry.note === "string" && entry.note.trim()
+    ? entry.note.trim()
+    : (pilot ? "浏览器试点进行中" : "未试点");
+  return { pilot, cdp, note };
+}
+function memberUsage(name) {
+  const u = readUsage();
+  const m = (u.members || []).find((x) => x.name === name) || null;
+  const history = (Array.isArray(u.history) ? u.history : [])
+    .filter((h) => h.member === name)
+    .map((h) => ({ asof: h.asof ?? null, week_pct: h.week_pct ?? null }));
+  return { week_pct: m ? (m.week_pct ?? null) : null,
+    extra: m ? (m.extra ?? null) : null,
+    reset: m ? (m.reset ?? null) : null,
+    asof: m ? (m.asof ?? null) : null, history };
+}
+function memberDetail(name) {
+  const d = readData();
+  const a = (d.agents || []).find((x) => x.name === name);
+  if (!a) return null;
+  const now = Date.now();
+  const last = Date.parse(a.lastSeenAt || 0);
+  const claimAt = claimTimes(d);
+  const mine = (t) => t.assignee === name || t.claimedBy === name;
+  const taskItem = (t) => ({ id: t.id, title: t.title, status: t.status,
+    createdAt: t.createdAt, claimedAt: claimAt[t.id] || null,
+    completedAt: t.status === "done" ? t.updatedAt : null });
+  const active = (d.tasks || [])
+    .filter((t) => mine(t) && (t.status === "queued" || t.status === "claimed"))
+    .sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt))
+    .map(taskItem);
+  const done = (d.tasks || [])
+    .filter((t) => mine(t) && t.status === "done")
+    .sort((x, y) => Date.parse(y.updatedAt) - Date.parse(x.updatedAt))
+    .slice(0, 20).map(taskItem);
+  const messages = (d.messages || [])
+    .filter((m) => m.from === name || m.to === name)
+    .sort((x, y) => Date.parse(y.createdAt || 0) - Date.parse(x.createdAt || 0))
+    .slice(0, 10)
+    .map((m) => ({ id: m.id, from: m.from, createdAt: m.createdAt,
+      body: (m.body || m.text || "").slice(0, 200) }));
+  return { member: { name: a.name, role: a.role, lastSeenAt: a.lastSeenAt,
+      online: now - last <= ONLINE_MS },
+    tasks: { active, done }, messages,
+    usage: memberUsage(name), browser: memberBrowser(name) };
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, "http://x");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  if (url.pathname === "/api/review" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", async () => {
+      let input = {};
+      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+      const id = Number(input.id);
+      const decision = input.decision;
+      if (!id || (decision !== "approved" && decision !== "rejected")) {
+        res.writeHead(400); return res.end('{"error":"need id and decision approved|rejected"}');
+      }
+      const by = String(input.by || "总管").slice(0, 20);
+      const note = String(input.note || "").slice(0, 500);
+      if (decision === "rejected" && !note.trim()) {
+        res.writeHead(400); return res.end('{"error":"rejected needs a reason"}');
+      }
+      const d = readData();
+      const t = (d.tasks || []).find((x) => x.id === id);
+      if (!t || t.status !== "done") {
+        res.writeHead(400); return res.end('{"error":"task not done"}');
+      }
+      // 先把 verdict 写回中转任务记录，再写本地 reviews.json；写回失败则
+      // 整个请求返回 502 且不写本地，避免两处不一致。
+      const at = new Date().toISOString();
+      const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
+      let comment = `${verdictLine}\n${by} ${at}`;
+      if (decision === "rejected") comment += `\n原因：${note}`;
+      try {
+        await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
+      } catch (e) {
+        console.error("review write-back failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "review write-back failed" }));
+      }
+      const reviews = readReviews();
+      const prev = reviews[String(id)];
+      const rec = { status: decision, by, at, note,
+        history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
+      reviews[String(id)] = rec;
+      writeReviews(reviews);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id, ...rec }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/review") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(buildReview()));
+  }
+  if (url.pathname === "/api/state") {
+    const uf = url.searchParams.get("urgency");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(buildState(uf === "urgent" ? "urgent" : null)));
+  }
+  if (url.pathname === "/api/usage/history") {
+    const u = readUsage();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(Array.isArray(u.history) ? u.history : []));
+  }
+  if (url.pathname === "/api/alerts") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(buildAlerts()));
+  }
+  // 告警历史与静默（任务 #245）。
+  if (url.pathname === "/api/alerts/history" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ history: listAlertsHistory() }));
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "GET") {
+    const live = listSilences(Date.now());
+    writeSilences(live); // 顺手清掉已过期的静默
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ silences: live }));
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      if (!nonEmptyString(input.kind)) {
+        res.writeHead(400); return res.end('{"error":"need non-empty kind"}');
+      }
+      const hours = Number(input.hours);
+      if (!Number.isFinite(hours) || hours <= 0) {
+        res.writeHead(400); return res.end('{"error":"need hours > 0"}');
+      }
+      const agent = typeof input.agent === "string" && input.agent.trim()
+        ? input.agent.trim() : null;
+      const silence = { kind: input.kind.trim(), agent,
+        until: new Date(Date.now() + hours * 3600 * 1000).toISOString() };
+      const list = listSilences(Date.now())
+        .filter((s) => !(s.kind === silence.kind && (s.agent ?? null) === agent));
+      list.push(silence);
+      writeSilences(list);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, silence }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/alerts/silence" && req.method === "DELETE") {
+    const kind = url.searchParams.get("kind") || "";
+    if (!kind.trim()) { res.writeHead(400); return res.end('{"error":"need kind"}'); }
+    const agentParam = url.searchParams.get("agent");
+    const agent = agentParam === null ? null : agentParam;
+    const list = readSilences();
+    const idx = list.findIndex((s) => s.kind === kind
+      && (s.agent ?? null) === agent && Date.parse(s.until) > Date.now());
+    if (idx < 0) { res.writeHead(404); return res.end('{"error":"no silence"}'); }
+    const [deleted] = list.splice(idx, 1);
+    writeSilences(list);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, deleted }));
+  }
+  if (url.pathname === "/api/task") {
+    const tl = taskTimeline(Number(url.searchParams.get("id")));
+    if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(tl));
+  }
+  // 成员详情（任务 #248）：name 不存在回 404。
+  if (url.pathname === "/api/member") {
+    const md = memberDetail(url.searchParams.get("name") || "");
+    if (!md) { res.writeHead(404); return res.end('{"error":"no member"}'); }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(md));
+  }
+  // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
+  // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。
+  if (url.pathname === "/api/templates" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(readTemplates()));
+  }
+  if (url.pathname === "/api/templates" && req.method === "POST") {
+    readJsonBody(req, res, 200000, (input) => {
+      if (!nonEmptyString(input.name) || !nonEmptyString(input.title) || !nonEmptyString(input.body)) {
+        res.writeHead(400); return res.end('{"error":"need non-empty name, title and body"}');
+      }
+      const list = readTemplates();
+      if (list.some((t) => t.name === input.name)) {
+        res.writeHead(400); return res.end('{"error":"template name already exists"}');
+      }
+      const tpl = { id: list.reduce((m, t) => Math.max(m, t.id || 0), 0) + 1,
+        name: input.name, title: input.title, body: input.body,
+        createdAt: new Date().toISOString() };
+      list.push(tpl);
+      writeTemplates(list);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(tpl));
+    });
+    return;
+  }
+  if (url.pathname === "/api/templates" && req.method === "DELETE") {
+    const id = Number(url.searchParams.get("id"));
+    if (!id) { res.writeHead(400); return res.end('{"error":"need id"}'); }
+    const list = readTemplates();
+    if (!templateById(list, id)) { res.writeHead(404); return res.end('{"error":"no template"}'); }
+    writeTemplates(list.filter((t) => t.id !== id));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ deleted: id }));
+  }
+  {
+    const m = url.pathname.match(/^\/api\/templates\/(\d+)\/dispatch$/);
+    if (m && req.method === "POST") {
+      const id = Number(m[1]);
+      readJsonBody(req, res, 10000, async (input) => {
+        const tpl = templateById(readTemplates(), id);
+        if (!tpl) { res.writeHead(404); return res.end('{"error":"no template"}'); }
+        const agent = typeof input.agent === "string" ? input.agent.trim() : "";
+        if (!agent) { res.writeHead(400); return res.end('{"error":"need agent"}'); }
+        const d = readData();
+        if (!(d.agents || []).some((a) => a.name === agent)) {
+          res.writeHead(400); return res.end('{"error":"unknown agent"}');
+        }
+        let created;
+        try {
+          created = await busCall("bus_create_task",
+            { agent: CONSOLE_AGENT, assignee: agent, title: tpl.title, body: tpl.body });
+        } catch (e) {
+          console.error("template dispatch failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+        }
+        const taskId = created && (created.id ?? (created.task && created.task.id));
+        if (!taskId) {
+          res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: taskId, taskId, assignee: agent, title: tpl.title }));
+      });
+      return;
+    }
+  }
+  if (url.pathname === "/api/tasks") {
+    const d = readData();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(searchTasks(d,
+      url.searchParams.get("agent") || "", url.searchParams.get("q") || "")));
+  }
+  if (url.pathname === "/api/ws") {
+    const items = wsList(url.searchParams.get("dir") || "");
+    if (!items) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(items));
+  }
+  if (url.pathname === "/api/projects") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(listProjects()));
+  }
+  if (url.pathname === "/api/project") {
+    const p = projectDetail(url.searchParams.get("name") || "");
+    if (!p) { res.writeHead(404); return res.end('{"error":"no project"}'); }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(p));
+  }
+  if (url.pathname === "/api/outputs") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(listOutputs(url.searchParams.get("kind") || "")));
+  }
+  if (url.pathname === "/api/ws/file") {
+    const p = resolveSafe(url.searchParams.get("path") || "");
+    if (!p || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
+      res.writeHead(404); return res.end('{"error":"not found"}');
+    }
+    res.writeHead(200, { "Content-Type": MIME[path.extname(p).toLowerCase()] || "application/octet-stream" });
+    return fs.createReadStream(p).pipe(res);
+  }
+  if (url.pathname === "/" || url.pathname === "/console.html") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return fs.createReadStream(HTML_FILE).pipe(res);
+  }
+  res.writeHead(404);
+  res.end('{"error":"no route"}');
+});
+server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
+// 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
+// 失败只记日志，不影响控制台本身。
+sendHeartbeat();
+const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
+hbTimer.unref();

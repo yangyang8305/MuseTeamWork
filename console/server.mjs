@@ -2,6 +2,7 @@
 // 任务 #240：新增任务模板接口（见 /api/templates，模板存 templates.json）。
 // 任务 #245：告警历史与静默（见 /api/alerts/history 与 /api/alerts/silence，
 //   历史存 alerts-history.json，静默存 alerts-silence.json）。
+// 任务 #248：成员详情页服务端（见 /api/member，详情含任务、消息、用量、浏览器试点）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -21,6 +22,7 @@ const REVIEWS_FILE = path.join(DIR, "reviews.json");
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
+const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
@@ -491,6 +493,77 @@ function searchTasks(d, agent, q) {
     completedAt: t.status === "done" ? t.updatedAt : null }));
 }
 
+// 成员详情（任务 #248）：GET /api/member?name=X。
+// 数据与 /api/state 同一路读中转数据文件；用量读控制台目录 usage.json（含
+// history，按 member 过滤后只留 asof 与 week_pct）；browser 读控制台目录
+// browser-status.json，文件缺失或无效时返回 {pilot:false, cdp:null, note:"未试点"}。
+// browser-status.json 两种写法都认：整文件就是一份状态
+// （{pilot, cdp, note}），或按成员名分键（{members:{<name>:{...}}} /
+// {<name>:{...}}）。name 不存在返回 null，调用处回 404。
+function readBrowserStatus() {
+  try { return JSON.parse(fs.readFileSync(BROWSER_STATUS_FILE, "utf8")); }
+  catch { return null; }
+}
+function memberBrowser(name) {
+  const missing = { pilot: false, cdp: null, note: "未试点" };
+  const raw = readBrowserStatus();
+  if (!raw || typeof raw !== "object") return missing;
+  let entry = null;
+  if (raw.members && typeof raw.members === "object") entry = raw.members[name] || null;
+  else if (raw[name] && typeof raw[name] === "object") entry = raw[name];
+  else if (typeof raw.pilot !== "undefined" || typeof raw.cdp !== "undefined" || typeof raw.note !== "undefined") entry = raw;
+  if (!entry || typeof entry !== "object") return missing;
+  const pilot = entry.pilot === true;
+  let cdp = null;
+  if (typeof entry.cdp === "number" && Number.isFinite(entry.cdp)) cdp = entry.cdp;
+  else if (typeof entry.cdp === "string" && entry.cdp.trim() !== "" && Number.isFinite(Number(entry.cdp))) cdp = Number(entry.cdp);
+  const note = typeof entry.note === "string" && entry.note.trim()
+    ? entry.note.trim()
+    : (pilot ? "浏览器试点进行中" : "未试点");
+  return { pilot, cdp, note };
+}
+function memberUsage(name) {
+  const u = readUsage();
+  const m = (u.members || []).find((x) => x.name === name) || null;
+  const history = (Array.isArray(u.history) ? u.history : [])
+    .filter((h) => h.member === name)
+    .map((h) => ({ asof: h.asof ?? null, week_pct: h.week_pct ?? null }));
+  return { week_pct: m ? (m.week_pct ?? null) : null,
+    extra: m ? (m.extra ?? null) : null,
+    reset: m ? (m.reset ?? null) : null,
+    asof: m ? (m.asof ?? null) : null, history };
+}
+function memberDetail(name) {
+  const d = readData();
+  const a = (d.agents || []).find((x) => x.name === name);
+  if (!a) return null;
+  const now = Date.now();
+  const last = Date.parse(a.lastSeenAt || 0);
+  const claimAt = claimTimes(d);
+  const mine = (t) => t.assignee === name || t.claimedBy === name;
+  const taskItem = (t) => ({ id: t.id, title: t.title, status: t.status,
+    createdAt: t.createdAt, claimedAt: claimAt[t.id] || null,
+    completedAt: t.status === "done" ? t.updatedAt : null });
+  const active = (d.tasks || [])
+    .filter((t) => mine(t) && (t.status === "queued" || t.status === "claimed"))
+    .sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt))
+    .map(taskItem);
+  const done = (d.tasks || [])
+    .filter((t) => mine(t) && t.status === "done")
+    .sort((x, y) => Date.parse(y.updatedAt) - Date.parse(x.updatedAt))
+    .slice(0, 20).map(taskItem);
+  const messages = (d.messages || [])
+    .filter((m) => m.from === name || m.to === name)
+    .sort((x, y) => Date.parse(y.createdAt || 0) - Date.parse(x.createdAt || 0))
+    .slice(0, 10)
+    .map((m) => ({ id: m.id, from: m.from, createdAt: m.createdAt,
+      body: (m.body || m.text || "").slice(0, 200) }));
+  return { member: { name: a.name, role: a.role, lastSeenAt: a.lastSeenAt,
+      online: now - last <= ONLINE_MS },
+    tasks: { active, done }, messages,
+    usage: memberUsage(name), browser: memberBrowser(name) };
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -608,6 +681,13 @@ const server = http.createServer((req, res) => {
     if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(tl));
+  }
+  // 成员详情（任务 #248）：name 不存在回 404。
+  if (url.pathname === "/api/member") {
+    const md = memberDetail(url.searchParams.get("name") || "");
+    if (!md) { res.writeHead(404); return res.end('{"error":"no member"}'); }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(md));
   }
   // 任务模板（任务 #240）：GET 列出全部；POST 新建；DELETE ?id= 删除；
   // POST /api/templates/:id/dispatch 按模板经 bus_create_task 派发新任务。

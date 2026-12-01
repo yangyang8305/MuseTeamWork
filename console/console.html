@@ -249,6 +249,10 @@
     <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas></section>
     <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 320px)">—</div></section>
   </div>
+  <div class="pane" data-pane="member">
+    <div><button class="pbtn" id="member-back">← 返回成员墙</button></div>
+    <section><h2>成员详情</h2><div id="member-detail">—</div></section>
+  </div>
 </main>
 
 <div id="backdrop"></div>
@@ -269,6 +273,7 @@ let reviewData = null;
 let reviewPage = 0;
 const RV_SIZE = 15;
 let activeTab = 'overview';
+let detailMember = null; // 当前打开详情的成员；null = 不在详情页
 let inboxFilter = '';
 const READ_KEY = 'fleet-console-read-v1';
 function readSet(){ try { return new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]')); } catch { return new Set(); } }
@@ -282,6 +287,7 @@ function switchTab(name){
   activeTab = name;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
+  if (name !== 'member') detailMember = null; // 离开详情页就不再重取该成员
   if (name === 'usage') loadUsageHistory(); // 切到用量页时重画（画布在隐藏面板里量不到宽）
   window.scrollTo(0, 0);
 }
@@ -319,11 +325,12 @@ function renderAgents(){
   $('agents').innerHTML = state.agents.map(a => {
     const usage = (state.usage.members || []).find(m => m.name === a.name);
     const tasks = a.currentTasks.length ? a.currentTasks.map(t => `#${t.id} ${esc(t.title)}`).join('<br>') : '<span class="muted">空闲</span>';
-    return `<div class="agent"><span class="name">${esc(a.name)}</span><span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span><br>
+    return `<div class="agent"><span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(a.name)}</span><span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span><br>
       <span class="muted">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</span><br>
       <span style="font-size:13px">${tasks}</span>
       ${usage ? `<div class="muted" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="bar"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
   }).join('');
+  $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
 function eventLine(e){
   return `<div class="ev"><span class="muted">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`;
@@ -333,6 +340,71 @@ function renderEvents(){
   $('events').innerHTML = all.slice(0, 60).map(eventLine).join('') || '<span class="muted">无</span>';
   $('ov-events').innerHTML = all.slice(0, 10).map(eventLine).join('') || '<span class="muted">无</span>';
 }
+
+/* ---------- member detail ---------- */
+// 成员详情页：服务端接口 GET /api/member?name=X（与 #248 的服务端接口按约定并行开发），
+// 返回 {member:{name,role,lastSeenAt,online}, tasks:{active:[],done:[]}, messages:[],
+// usage:{week_pct,extra,reset,asof,history:[]}, browser:{pilot,cdp,note}}。
+// 详情页是同一页内的 pane（无 tab 按钮），点成员墙名字打开，点返回或切其他 tab 回去。
+// 当前打开的成员只存在内存里（detailMember）：自动刷新时安静重取该成员详情
+// （不闪“读取中…”，失败时保留上次内容），所以刷新不丢当前成员。
+let memberReq = 0;
+function fmtDur(ms){
+  if (ms == null || isNaN(ms) || ms < 0) return '—';
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  if (d) return d + '天' + h + '小时';
+  if (h) return h + '小时' + m + '分';
+  if (m) return m + '分' + sec + '秒';
+  return sec + '秒';
+}
+async function openMemberDetail(name){
+  detailMember = name;
+  switchTab('member');
+  await loadMemberDetail(name, false);
+}
+async function loadMemberDetail(name, quiet){
+  const my = ++memberReq;
+  const box = $('member-detail');
+  if (!quiet) box.innerHTML = '<span class="muted">读取中…</span>';
+  try {
+    const r = await fetch('/api/member?name=' + encodeURIComponent(name));
+    if (!r.ok) throw new Error('成员详情读取失败（' + r.status + '）');
+    const d = await r.json();
+    if (my !== memberReq || detailMember !== name) return;
+    renderMemberDetail(d);
+  } catch (e) {
+    if (detailMember !== name) return;
+    if (!quiet) box.innerHTML = '读取失败：' + esc(e.message);
+  }
+}
+function renderMemberDetail(d){
+  const m = d.member || {};
+  const tasks = d.tasks || {};
+  const active = Array.isArray(tasks.active) ? tasks.active : [];
+  const done = Array.isArray(tasks.done) ? tasks.done : [];
+  const msgs = Array.isArray(d.messages) ? d.messages.slice(0, 10) : [];
+  const u = d.usage || {};
+  const b = d.browser || {};
+  const taskHtml = (t, isDone) => {
+    const start = Date.parse(t.claimedAt || t.createdAt || 0);
+    const end = isDone ? Date.parse(t.completedAt || 0) : Date.now();
+    const meta = isDone
+      ? `完成 ${t.completedAt ? jst(t.completedAt) : '—'} · 耗时 ${fmtDur(end - start)}`
+      : `领取 ${t.claimedAt ? jst(t.claimedAt) : jst(t.createdAt)} · 已进行 ${fmtDur(end - start)}`;
+    return taskLine(t, meta);
+  };
+  $('member-detail').innerHTML =
+    `<div style="margin-bottom:10px"><strong style="font-size:16px">${esc(m.name || detailMember)}</strong> <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span><br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span></div>` +
+    `<h3 class="sub">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="muted">无</span>') +
+    `<h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') +
+    `<h3 class="sub">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="ev"><span class="muted">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="muted">无</span>') +
+    `<h3 class="sub">用量历史曲线</h3><div class="muted" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas id="member-usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas>` +
+    `<h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}</div>`;
+  drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
+  $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
+}
+$('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
 /* ---------- board ---------- */
 function taskLine(t, meta, res){
@@ -539,8 +611,8 @@ function historySeries(h){
 function colorFor(name, i){
   return CHART_COLORS[name] || CHART_FALLBACK[i % CHART_FALLBACK.length];
 }
-function drawUsageChart(series){
-  const cv = $('usage-chart');
+function drawUsageChart(series, cvId){
+  const cv = $(cvId || 'usage-chart');
   if (!cv) return;
   const dpr = window.devicePixelRatio || 1;
   const W = cv.clientWidth || 600, H = 220;
@@ -959,7 +1031,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox(); loadTemplates();
     if (!state.wsCurrent) loadWs(); else renderWs();
-    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences();
+    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
 }
 /* ---------- inbox filter ---------- */
