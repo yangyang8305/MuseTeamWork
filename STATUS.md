@@ -841,3 +841,11 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 11 小时）、worker-02 12%（asof 12-01 04:56，约 12 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警。总管自己那行 asof 11-29 23:36 已超 41 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 又重启过一次，/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp，SSH 恢复。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-01 16:49–17:12 JST，fleet-build-watch 轮，续：#283/#284 本轮内完成并核对）
+
+- 本轮末（17:05–17:13 JST）两件新派任务在本轮内完成，总管当场核对实际产出，不等下轮：
+  - #283（worker-01，用量周报邮件脚本）：交付 weekly_usage_report.py（解码 6427 字节，sha256 8c93a8f7…）与 tests/test_weekly_usage_report.py（解码 6021 字节，sha256 302d3595…），均与回报逐字一致。--check 对真实 usage.json 跑出 worker-01 10%（较上周 +6）、worker-02 12%（较上周 +11）、chovy 3%，无 ≥70% 提醒，与台账一致；--send 只打印待交 mail worker 的内容，不直接发邮件。测试初跑 10 项里 4 项失败，原因是脚本默认读脚本旁边的 usage.json、测试读仓库根 usage.json，而真实台账只在 console/usage.json——总管在仓库根建符号链接 usage.json → console/usage.json（单一事实来源，不复制数据），复跑 10/10 通过。脚本与测试已进仓库（weekly_usage_report.py、tests/test_weekly_usage_report.py）。真正的周一发邮件验收（邮箱收到一封且仅一封）待下个周一轮次。
+  - #284（worker-02，成员在岗统计服务端）：交付 server-member-uptime.mjs（解码 82075 字节，sha256 e9f3306b…）与 tests/test_console_member_uptime.mjs（解码 10209 字节，sha256 5f7bc362…），均与回报逐字一致；node --check 通过；与 v14 server.mjs diff 48 行，只动在岗统计相关处（heartbeat-log.json 追加采样、/api/member uptime24h/uptime7d、≤10 分钟算在岗、无采样返回 null）；测试独立复跑 10/10 通过。未部署（界面下轮做，随界面一起发 v15）。
+- 订正：本轮主记录里“open 2（#283/#284 claimed 进行中）”已过时——两件在本轮内完成并核对通过；本轮末任务总数 286，open 0，done 264，cancelled 22。待审 #283/#284 已过审（写回路径），pending 0。
+- 全套回归（补 #283/#284 后）：Python 全套 114 项全过（104 + 周报 10）；node 层 `cd verify && node --test test_*.mjs` 16 个文件、128 项全过 0 失败（118 + 在岗统计 10）。tests/README.md 对应表与计数已更新。
