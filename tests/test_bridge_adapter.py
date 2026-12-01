@@ -6,7 +6,7 @@ network) and the adapter's --self-test end to end against its in-process
 fake bus (subprocess, no live relay, no tokens, no network).
 
 Run: python3 -m unittest tests.test_bridge_adapter -v
-     (from the task-346 directory; bridge-adapter.py sits beside tests/).
+     (from the repo root; bridge-adapter.py lives in scripts/).
 """
 import os
 import subprocess
@@ -14,7 +14,7 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ADAPTER = os.path.join(HERE, "..", "bridge-adapter.py")
+ADAPTER = os.path.join(HERE, "..", "scripts", "bridge-adapter.py")
 
 
 def load_adapter():

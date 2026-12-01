@@ -1081,3 +1081,15 @@
 - 用量：worker-01 31%、worker-02 40%（均刚更新，asof 1 小时内），均低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 22:38Z 前后、worker-02 22:36Z 前后、console 22:43Z）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 07:49–08:0x JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收：上一轮（06:49）派出的 #342/#345/#346/#347/#348 全部完成并已过审，待审 pending 0；#341 按重复了结保持取消。队列开局为空（任务总数 350，open 0，done 315，cancelled 35）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。控制台 v25 仍活：/ 200（137574 字节）、/api/state seq 1818 与中转 headSeq 一致，数据是活的；/api/alerts 0 告警。两号心跳在走（worker-01 lastSeen 22:58Z、worker-02 22:58Z 前后）。
+- 测试套件全红修掉一处：Python 全套初跑 124 项里 1 项报错——tests/test_bridge_adapter.py 按成员环境写法找仓库根 bridge-adapter.py，仓库里文件在 scripts/ 下，导入失败。修法：总管改测试内 ADAPTER 路径指向 scripts/bridge-adapter.py（并改头注运行说明），复跑 7/7；全套复跑 Python 130 项全过（83.584 秒），node 层 `cd verify && node --test test_*.mjs` 257 个顶层测试全过 0 失败。去重：tests/test_console_diagnosis_snapshot.mjs 与 verify/ 版逐字一致，已删 tests/ 版、留 verify/ 版，去重后 node 全套复跑 257 项仍全过。tests/README.md 对应表与计数已更新（新增桥接适配器、诊断快照服务端/界面、桩号排除四行；单体结果一节更新为 Python 130、node 257）。
+- 本轮新功能：用量突增告警（写进 PRODUCT.md 队列，验收：假台账上涨超 10 个百分点时 /api/alerts 出 warning，用量页显示一致）。拆两件派发：#351（worker-01，服务端 + tests/test_console_usage_spike.mjs ≥8 项）、#352（worker-02，界面 + 桩测试 ≥6 项）；基线 server-v25.mjs.b64 / console.html.b64 已放中转共享区。另派 #354（worker-02，守听单体测试 tests/test_watch2.py ≥8 项，基线 watch2.py.b64），补全功能测试套件里守听一项单体缺口。
+- SOUL 下发端到端验收推进：控制台已保存 worker-02 的 SOUL（角色版短文本，机制验证用，主人可随时在控制台改）并下发，建出任务 #355（状态待确认）。worker-02 收到后写入自己的 SOUL.md 并回执；回执与自我介绍任务验收交下一轮。
+- 冒烟测试（真实系统，本轮）：#353（worker-01，fleet-ws 读 smoke-20261202g.txt 算 sha256 回写）。源文件总管侧已写进 fleet-ws 并读回核对：本地 sha256 91e6f6a5…与 GET 读回逐字一致（首次 PUT 曾回 404，重试后 200、35 字节，是瞬时问题）；回写核对交下一轮开头。任务正文已写明存储是 fleet-ws（8378 /files/），不是中转共享区。
+- 派活四件均数秒内被守听领取：#351/#353 由 worker-01、#352/#354 由 worker-02 领取；#355 排队等 worker-02 空出名额（其手里已有 #352/#354 两件，MAX_HELD=3 未超）。任务总数 355，open 5（#351–#355），done 315，cancelled 35。
+- 待审队列：本轮无新完成待审，pending 0。用量：worker-01 31%（asof 06:53）、worker-02 40%（asof 05:08），均未超 24 小时、远低于 80% 线；usage_freshness.py 实测无 stale 成员，不触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 无需主人决定的事：无账号需要他点设置或确认。
