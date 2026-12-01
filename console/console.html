@@ -118,6 +118,11 @@
   .file:hover { background:var(--panel2); color:var(--accent); } .file:last-child { border-bottom:none; }
   .wsgrid { display:grid; grid-template-columns:minmax(280px,5fr) 7fr; gap:16px; align-items:start; }
   @media (max-width:900px){ .wsgrid { grid-template-columns:1fr; } }
+  .ws-upload { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 10px; }
+  .ws-upload input[type=file] { max-width:300px; font-size:13px; }
+  .ws-new { background:var(--panel2); outline:1px solid var(--accent); }
+  .ws-new-tag { color:var(--accent); font-size:12px; }
+  #ws-upload-msg.err { color:#ff9a9a; }
   #preview img, #preview video, .drawer img, .drawer video { max-width:100%; border-radius:8px; }
   #preview pre, .drawer pre { background:#0e0c14; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:60vh; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
   table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-size:12px; }
@@ -245,6 +250,11 @@
 
   <div class="pane" data-pane="workspace">
     <section><h2>共享工作区</h2>
+      <div class="ws-upload" id="ws-upload">
+        <input type="file" id="ws-file">
+        <button class="pbtn" id="ws-upload-btn" disabled>上传</button>
+        <span class="muted" id="ws-upload-msg"></span>
+      </div>
       <div class="wsgrid">
         <div><div class="crumb" id="crumb"></div><div class="scrollbox" id="wslist" style="max-height:calc(100vh - 260px)">—</div></div>
         <div id="preview"><span class="muted">点左侧文件预览</span></div>
@@ -276,6 +286,8 @@ const jst = iso => { if (!iso) return '—'; const d = new Date(iso); return d.t
 const ago = iso => { if (!iso) return '—'; const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); if (s < 60) return s + ' 秒前'; if (s < 3600) return Math.floor(s / 60) + ' 分钟前'; return Math.floor(s / 3600) + ' 小时前'; };
 const secs = n => n == null ? '—' : (n < 60 ? n + ' 秒' : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒');
 let curDir = '';
+let wsNewFile = null; // 最近一次上传成功的文件相对路径；renderWs 用它在列表里标“新上传”
+let wsUploading = false; // 上传进行中；进行中禁用按钮防重复提交
 let state = null;
 let reviewData = null;
 let reviewPage = 0;
@@ -604,9 +616,12 @@ function renderWs(){
   const parts = curDir ? curDir.split('/') : [];
   $('crumb').innerHTML = `<a data-dir="">根目录</a>` + parts.map((p, i) => ` / <a data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('');
   $('crumb').querySelectorAll('a').forEach(a => a.onclick = () => { curDir = a.dataset.dir; loadWs(); });
-  $('wslist').innerHTML = (state.wsCurrent || []).map(f => f.type === 'dir'
-    ? `<div class="file" data-dir="${esc(curDir ? curDir + '/' + f.name : f.name)}">📁 ${esc(f.name)}</div>`
-    : `<div class="file" data-file="${esc(curDir ? curDir + '/' + f.name : f.name)}" data-name="${esc(f.name)}">📄 ${esc(f.name)} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') || '<span class="muted">空目录</span>';
+  $('wslist').innerHTML = (state.wsCurrent || []).map(f => {
+    const rel = curDir ? curDir + '/' + f.name : f.name;
+    if (f.type === 'dir') return `<div class="file" data-dir="${esc(rel)}">📁 ${esc(f.name)}</div>`;
+    const isNew = rel === wsNewFile;
+    return `<div class="file${isNew ? ' ws-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}">📄 ${esc(f.name)}${isNew ? ' <span class="ws-new-tag">新上传</span>' : ''} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
+  }).join('') || '<span class="muted">空目录</span>';
   $('wslist').querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; loadWs(); });
   $('wslist').querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
 }
@@ -617,6 +632,52 @@ async function loadWs(){
     renderWs();
   } catch (e) { $('wslist').textContent = '读取失败：' + e.message; }
 }
+/* ---------- workspace upload ---------- */
+// 上传约定：POST /api/ws/upload，JSON {name, data(base64)}；与返工后 #261 服务端实现一致（#261 选 base64 JSON {name, data}，#299 口径确认）。
+// 上传区是静态 DOM，renderWs / 10 秒自动刷新只重绘 #wslist，不碰 #ws-file，所以刷新不丢已选文件。
+function fileToBase64(file){
+  return new Promise((resolve, reject) => {
+    const rd = new FileReader();
+    rd.onload = () => resolve(String(rd.result).split(',')[1] || '');
+    rd.onerror = () => reject(new Error('读取文件失败'));
+    rd.readAsDataURL(file);
+  });
+}
+function wsUploadRefreshBtn(){
+  const input = $('ws-file');
+  $('ws-upload-btn').disabled = wsUploading || !(input.files && input.files[0]);
+}
+async function uploadWsFile(){
+  const input = $('ws-file');
+  const f = input.files && input.files[0];
+  if (!f || wsUploading) return;
+  wsUploading = true; wsUploadRefreshBtn();
+  const msg = $('ws-upload-msg');
+  msg.classList.remove('err');
+  msg.textContent = '上传中…';
+  try {
+    const data = await fileToBase64(f);
+    const r = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: f.name, data }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
+    const name = d.name || f.name;
+    wsNewFile = (curDir ? curDir + '/' : '') + name;
+    msg.textContent = '已上传 ' + name + (d.size != null ? '（' + d.size + ' 字节）' : '');
+    input.value = '';
+    await loadWs(); // 成功后刷新列表；renderWs 会标出新文件
+    const ext = name.split('.').pop().toLowerCase();
+    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'mov'].includes(ext)) previewInto($('preview'), wsNewFile, name); // 图片视频直接预览
+  } catch (e) {
+    msg.classList.add('err');
+    msg.textContent = '上传失败：' + e.message; // 只在上传区显示错误，列表不动（不调 loadWs）
+  } finally {
+    wsUploading = false; wsUploadRefreshBtn();
+  }
+}
+$('ws-file').onchange = wsUploadRefreshBtn;
+$('ws-upload-btn').onclick = uploadWsFile;
+
 function previewInto(box, relPath, name){
   const ext = name.split('.').pop().toLowerCase();
   const url = '/api/ws/file?path=' + encodeURIComponent(relPath);

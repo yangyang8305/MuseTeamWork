@@ -6,6 +6,11 @@
 // 任务 #251：操作审计日志（见 /api/audit，日志存控制台目录 audit.json）。
 // 任务 #256：控制台手动改派（见 POST /api/tasks/:id/reassign，先留言再取消
 //   原任务、建同标题同正文的新任务，成功后记审计 task.reassigned）。
+// 任务 #261：控制台上传文件到共享工作区（见 POST /api/ws/upload，base64 JSON
+//   {name, data}，限 10MB、防路径穿越，成功后记审计 ws.upload）。
+//   返工（#261-rework）：v1 经中转 workspace_put_file 文本通道写，只能存 UTF-8
+//   文本且落不到 fleet-ws 的 WS_ROOT；现直接向 fleet-ws（8378）PUT 原始字节，
+//   二进制（图片/视频）可上传，工作区浏览器可列出、可预览（见 wsPutFile）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -14,6 +19,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +67,53 @@ async function busCall(tool, args) {
 async function sendHeartbeat() {
   try { await busCall("bus_heartbeat", { agent: CONSOLE_AGENT }); }
   catch (e) { console.error("console heartbeat failed:", e.message); }
+}
+// 上传到共享工作区（任务 #261 返工）：直接向 fleet-ws（8378）PUT 原始字节。
+// 为什么不再走中转 workspace_put_file 文本通道：该工具只接受 text（纯文本），
+// 上传内容必须先是合法 UTF-8 文本才能存放，二进制（图片/视频）要么被拒收、
+// 要么经“字节→UTF-8 字符串→JSON 文本”往返后失真；而且它写进的是中转的
+// journal 文件区，不是 fleet-ws 的 WS_ROOT，工作区浏览器列不出、图片视频也
+// 无法预览。直接 PUT fleet-ws /files/<basename>，body 即文件原始字节，落进
+// WS_ROOT，浏览器可列出、可预览，二进制无损。
+// 密钥约定与基线一致（relay-key.txt / console-agent-token.txt 的同款做法）：
+// fleet-ws token 取环境变量 FLEET_WS_TOKEN（有值时优先），否则读密钥文件
+// FLEET_WS_TOKEN_FILE（默认与本文件同目录的 fleet-ws-token.txt，600 权限）；
+// 地址取环境变量 FLEET_WS_URL，默认 http://100.126.115.63:8378。
+// 测试时把 FLEET_WS_URL 指向假 fleet-ws 即可替换写入目标，无需改代码。
+// path 为工作区相对路径（调用方已清洗为 basename），写同名文件会覆盖旧内容。
+const FLEET_WS_URL = (process.env.FLEET_WS_URL || "http://100.126.115.63:8378").replace(/\/+$/, "");
+const FLEET_WS_TOKEN_FILE = process.env.FLEET_WS_TOKEN_FILE || path.join(DIR, "fleet-ws-token.txt");
+function fleetWsToken() {
+  const envToken = (process.env.FLEET_WS_TOKEN || "").trim();
+  if (envToken) return envToken;
+  return readSecret(FLEET_WS_TOKEN_FILE);
+}
+async function wsPutFile(name, buf) {
+  const token = fleetWsToken();
+  if (!token) throw new Error("missing fleet-ws token");
+  const res = await fetch(`${FLEET_WS_URL}/files/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "x-fleet-token": token, "Content-Type": "application/octet-stream" },
+    body: buf,
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) throw new Error(`fleet-ws PUT ${res.status}`);
+}
+const WS_UPLOAD_MAX_BYTES = 10 * 1024 * 1024; // 解码后文件上限 10MB
+const WS_UPLOAD_MAX_BODY = 24 * 1024 * 1024; // 请求体上限：10MB 文件的 base64 约 14MB，
+//   留余量，让略超限的文件也能走到路由回 400 而不是直接断连接。
+// 上传文件名清洗：只取 basename，拒绝绝对路径与含 .. 段的名字；
+// 斜杠与反斜杠都当分隔符看（Windows 风格名字也不得穿越）。
+function safeUploadName(name) {
+  if (typeof name !== "string") return null;
+  const raw = name.trim();
+  if (!raw || raw.includes("\0")) return null;
+  if (raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) return null;
+  const parts = raw.split(/[/\\]/);
+  if (parts.some((p) => p === "..")) return null;
+  const base = parts.filter((p) => p !== "" && p !== ".").pop();
+  if (!base || base === "." || base === "..") return null;
+  return base;
 }
 
 // 审批与质量门：已完成任务先进待审区，主人或总管过审才算完成。
@@ -870,6 +923,44 @@ const server = http.createServer((req, res) => {
       });
       return;
     }
+  }
+  // 上传文件到共享工作区（任务 #261 返工）：POST /api/ws/upload，base64 JSON
+  // {name, data}（选了 base64 JSON 而非 multipart：与基线 readJsonBody 的
+  // JSON 路由同一套处理，无需另引 multipart 解析；data 为文件内容的 base64）。
+  // 校验顺序：缺字段 400 → 名字非法/穿越 400 → base64 非法 400 → 空文件 400 →
+  // 超 10MB 400 → 写 fleet-ws 失败 502（不写文件、不记审计）。
+  // 二进制内容不再受限：解码后的原始字节直接 PUT 到 fleet-ws，不做 UTF-8 校验。
+  // 成功返回 {ok, name, size, sha256}（size/sha256 按解码后原始字节算），
+  // 并记一条审计 ws.upload；重名覆盖旧文件。
+  if (url.pathname === "/api/ws/upload" && req.method === "POST") {
+    readJsonBody(req, res, WS_UPLOAD_MAX_BODY, async (input) => {
+      if (!nonEmptyString(input.name) || !nonEmptyString(input.data)) {
+        res.writeHead(400); return res.end('{"error":"need name and data"}');
+      }
+      const name = safeUploadName(input.name);
+      if (!name) { res.writeHead(400); return res.end('{"error":"bad name"}'); }
+      const b64 = String(input.data).trim();
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) {
+        res.writeHead(400); return res.end('{"error":"bad base64 data"}');
+      }
+      const buf = Buffer.from(b64, "base64");
+      if (buf.length === 0) { res.writeHead(400); return res.end('{"error":"empty file"}'); }
+      if (buf.length > WS_UPLOAD_MAX_BYTES) {
+        res.writeHead(400); return res.end(JSON.stringify({ error: "file too large" }));
+      }
+      const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+      try {
+        await wsPutFile(name, buf);
+      } catch (e) {
+        console.error("ws upload failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "workspace write failed" }));
+      }
+      appendAudit("ws.upload", `ws:${name}`,
+        `上传 ${name}（${buf.length} 字节，sha256 ${sha256}）`, auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, size: buf.length, sha256 }));
+    });
+    return;
   }
   if (url.pathname === "/api/ws") {
     const items = wsList(url.searchParams.get("dir") || "");
