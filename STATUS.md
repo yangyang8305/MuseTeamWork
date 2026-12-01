@@ -976,3 +976,20 @@
 - 用量：worker-01 10%（asof 12-01 05:52，约 19 小时）、worker-02 12%（asof 12-01 04:56，约 20 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账约 04:56 JST 满 24 小时，下下轮前后若仍未更新将触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号均在线（worker-01 lastSeen 15:57:07Z、worker-02 15:56:42Z）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 建造（2026-12-02 01:49–02:1x JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 00:49 派出的三件全部核对实际产出）：
+  - #315（worker-01，工作区搜索服务端）：取回 server-ws-search.mjs.b64，.b64 文本 sha256 63fcd236…与回报一致，解码 117978 字节；node --check 通过；与 v20 diff 54 行只加搜索相关处；测试 test_console_ws_search.mjs 独立复跑 10/10。
+  - #316（worker-02，同名界面）：取回 console-ws-search.html.b64，解码 124896 字节 sha256 78aad61c…与回报一致；内联 JS node --check 通过；diff 62 行只加搜索相关处；桩测试 22 项断言（成员回报）。
+  - #318（worker-02，在岗统计服务端定时采样）：取回 server-uptime-sample.mjs.b64 与 tests/test_console_uptime_sample.mjs.b64，解码后字节数与 sha256 均与回报一致（116334 字节 2d3d058f…、11306 字节 11c1d169…）；node --check 通过；与 v20 diff 40 行只加采样相关处；测试独立复跑 10/10。
+  - 集成缺陷（总管核对发现，非成员回报）：#315 服务端返回 {q, count, results} 对象，#316 界面只接受裸数组，搜什么都报“搜索结果格式错误”——两件各自的测试都通过，集成时才暴露。总管直接修界面解包（console-v21.html，3 行），回归测试 verify/test_console_ws_search_ui.mjs 4/4（对未修版 2/4 失败）。已记进 PRODUCT.md 缺陷清单，教训：分开派发时任务正文须写明接口返回的精确形状。
+- 控制台 v21 部署上线（工作区搜索 + 在岗定时采样，A7A 8380）：服务端为 v20 + #315 + #318 三向合并（server-v21.mjs 119480 字节，sha256 cb58e3b1…；与两交付版的 diff 各只含对方改动；node --check 通过；合并版两套测试各 10/10）；界面为 #316 + 解包修（console-v21.html 125084 字节，sha256 bdc73afb…，内联 JS node --check 通过）。部署前核对 A7A 现网 md5 与本地 v20 一致无漂移，备份 .bak-v21，推上后 md5 一致，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（125084 字节）、/api/state seq 1618 与中转 headSeq 一致；/api/ws/search?q=smoke 返回 51 条、内容搜一段已知文本返回 1 条（smoke-20261202a.txt）、空结果 0 条、搜 .versions 0 条；/api/member?name=worker-01 返回 uptime24h 1、uptime7d 1；/api/alerts 0 告警。v21 基线已放中转共享区 server-v21.mjs.b64 / console-v21.html.b64。PRODUCT.md 搜索与采样两项已划。
+- #319 自动改派（控制台定时器触发，非本轮手动）：#319（总览页瘦身，worker-01 01:15:59 领取）34 分钟无完成，控制台按 task-stuck 规则自动取消并改派为 #320 给 worker-02，worker-02 01:50:03 领取进行中。worker-01 的 lastSeen 仍在推进（心跳活着），本轮已发消息 #361 只问它当时卡在哪里（任务太大、处理轮次没起、还是别的），等它回原因再记缺陷。#320 仍待它完成，总览 5881px 的瘦身验收交下一轮。
+- 本轮新功能推进两项：队列首项「职位与派活联动」拆成两件派发：#322（worker-01，服务端：模板加可选 position 字段 + tests/test_console_position.mjs ≥8 项）与 #323（worker-02，界面：成员下拉按职位筛选 + 模板 preselect，桩测试 ≥6 项），基线 server-v21.mjs.b64 / console-v21.html.b64；新提「部署前页面高度回归检查」写进 PRODUCT.md 队列并派发 #324（worker-01，console_height_check.py + tests/test_console_height_check.py ≥6 项，总览 >1080px 或其余页 >1350px 即 FAIL）。四件分属两号：worker-01 手里 #321/#322/#324 共 3 件（MAX_HELD=3 到顶），worker-02 手里 #320/#323 共 2 件。
+- 冒烟测试（真实系统，本轮）：#321（worker-01）已派发并被脚本领取：fleet-ws 读 smoke-20261202b.txt（36 字节，总管 PUT 后 GET 读回 sha256 05925c5e…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #317 本轮前已核对通过。控制台 /api/state seq 与中转实时一致（1618）。
+- 测试套件：Python 全套 114 项全过（0.498 秒）；node 层 `cd verify && node --test test_*.mjs` 29 个文件、238 个顶层测试全过 0 失败（新增搜索服务端 10、采样 10、搜索界面解包 4）。tests/README.md 对应表与计数已更新。交付版 server-ws-search.mjs、server-uptime-sample.mjs、console-v21.html 与三份测试已进仓库。
+- 待审队列：本轮经控制台过审 #315/#316/#318（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 324，open 5（#320/#321/#322/#323/#324），done 292，cancelled 27。
+- 用量：worker-01 10%（asof 12-01 05:52，约 20 小时）、worker-02 12%（asof 12-01 04:56，约 21 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均远低于 80% 线。注：worker-02 台账约 04:56 JST 满 24 小时，下轮前后若仍未更新将触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 17:03:14Z、console 17:03:31Z；worker-02 lastSeen 16:50:03Z，处理 #320 中守听未在守，属正常窗口）。
+- 无需主人决定的事：无账号需要他点设置或确认。
