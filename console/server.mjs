@@ -19,6 +19,9 @@
 // 任务 #275：自动改派修缺陷（见 onDutyWorkers 与 POST /api/tasks/:id/reassign）：
 //   console 服务号按名字排除在改派目标之外（它只发心跳、不会领任务）；手动改派
 //   以 console 为目标回 400；候选只剩服务号时视为无在岗成员，只告警不改派。
+// 任务 #277：共享工作区用量与清理（见 wsUsage、wsCleanupTopDir 与
+//   GET /api/ws/usage、POST /api/ws/cleanup）：用量对 WS_ROOT 递归汇总，
+//   与 fleet-ws listing 同源；清理删指定顶层目录下超期文件并记审计 ws.cleanup。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -381,6 +384,45 @@ function wsWalk(rel) {
     }
   })(dir, rel || "");
   return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+// 共享工作区用量与清理（任务 #277）：
+// GET /api/ws/usage：对 WS_ROOT 递归汇总（wsWalk，与 fleet-ws listing 同源），
+//   返回 {totalBytes, totalFiles, dirs:[{name, bytes, files}]}；dirs 只含顶层目录，
+//   根文件只计入总量不进任何目录。
+// POST /api/ws/cleanup {dir, days}：删 dir（顶层目录名）下 mtime 超 days 天的
+//   文件（本地删 WS_ROOT 下文件，fleet-ws 同目录可见），返回删除清单
+//   {ok, dir, days, deleted:[{path, bytes}], deletedFiles, deletedBytes}，
+//   并记一条审计 ws.cleanup；days 缺省 30；dir 非法或不存在回 400/404。
+function wsUsage() {
+  const files = wsWalk("") || [];
+  const dirs = new Map();
+  let totalBytes = 0;
+  for (const f of files) {
+    const size = typeof f.size === "number" ? f.size : 0;
+    totalBytes += size;
+    if (f.path.includes("/")) {
+      const top = f.path.split("/")[0];
+      const cur = dirs.get(top) || { name: top, bytes: 0, files: 0 };
+      cur.bytes += size; cur.files += 1; dirs.set(top, cur);
+    }
+  }
+  return { totalBytes, totalFiles: files.length,
+    dirs: [...dirs.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+}
+function wsCleanupTopDir(dir, days) {
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  const files = wsWalk(dir) || [];
+  const deleted = [];
+  for (const f of files) {
+    const m = Date.parse(f.mtime || "");
+    if (!Number.isFinite(m) || m >= cutoff) continue;
+    const full = resolveSafe(f.path);
+    if (!full) continue;
+    try { fs.unlinkSync(full); } catch { continue; }
+    deleted.push({ path: f.path, bytes: typeof f.size === "number" ? f.size : 0 });
+  }
+  deleted.sort((a, b) => a.path.localeCompare(b.path));
+  return deleted;
 }
 // 项目 = 工作区顶层目录
 function listProjects() {
@@ -1401,6 +1443,42 @@ const server = http.createServer((req, res) => {
     if (!items) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(items));
+  }
+  // 共享工作区用量（任务 #277）：GET /api/ws/usage，见 wsUsage。
+  if (url.pathname === "/api/ws/usage" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(wsUsage()));
+  }
+  // 共享工作区清理（任务 #277）：POST /api/ws/cleanup {dir, days}，见 wsCleanupTopDir。
+  // dir 必须为顶层目录名（不含 /、\，不是 . 或 ..），不存在回 404；
+  // days 缺省 30，须为不小于 0 的有限数；非法回 400。删完记一条审计 ws.cleanup。
+  if (url.pathname === "/api/ws/cleanup" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const dir = typeof input.dir === "string" ? input.dir.trim() : "";
+      if (!dir || dir.includes("/") || dir.includes("\\") || dir === "." || dir === "..") {
+        res.writeHead(400); return res.end('{"error":"dir must be a top-level directory name"}');
+      }
+      let days = 30;
+      if (input.days !== undefined && input.days !== null) {
+        days = Number(input.days);
+        if (!Number.isFinite(days) || days < 0) {
+          res.writeHead(400); return res.end('{"error":"days must be a non-negative number"}');
+        }
+      }
+      const target = resolveSafe(dir);
+      if (!target || !fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+        res.writeHead(404); return res.end('{"error":"no dir"}');
+      }
+      const deleted = wsCleanupTopDir(dir, days);
+      const deletedBytes = deleted.reduce((s, f) => s + f.bytes, 0);
+      appendAudit("ws.cleanup", `ws:${dir}`,
+        `清理 ${dir}：删除 ${deleted.length} 个文件，共 ${deletedBytes} 字节（超 ${days} 天）`,
+        auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, dir, days, deleted,
+        deletedFiles: deleted.length, deletedBytes }));
+    });
+    return;
   }
   if (url.pathname === "/api/projects") {
     res.writeHead(200, { "Content-Type": "application/json" });
