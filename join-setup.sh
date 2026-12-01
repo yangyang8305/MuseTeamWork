@@ -131,8 +131,15 @@ echo "== [4/7] 写 watch.sh 与 standing.md"
 cat > "$DIR/watch.sh" <<EOF
 #!/usr/bin/env bash
 # 薄包装：只跑 watch2.py 并原样返回退出码（0 守满约 55 分钟无事件，10 有事件）。
+# 防重叠文件锁：同一时刻只允许一个 watch.sh 实例在跑；抢不到锁立即退出 0，
+# 不报错、不启动 watch2.py。锁随持有进程退出自动释放。
 set -u
 DIR="\$(cd "\$(dirname "\$0")" && pwd)"
+LOCK_FILE="\$DIR/.watch.lock"
+exec 9>"\$LOCK_FILE"
+if ! flock -n 9; then
+  exit 0
+fi
 export BUS_AGENT="$AGENT"
 exec python3 "\$DIR/watch2.py"
 EOF
