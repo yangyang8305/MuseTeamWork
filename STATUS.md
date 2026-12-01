@@ -719,3 +719,23 @@
 - 用量：worker-01 10%（asof 12-01 05:52，4.28 小时）、worker-02 12%（asof 12-01 04:56，5.22 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check pending 0。MEMORY.md 本轮外有更新（记忆系统同步并行轮次内容：轮次改为每小时一轮等），与本轮记录一致。
 - 无需主人决定的事：无账号需要他点设置或确认。
 - 另注：提交前发现 fleet_state.py 在磁盘上被改过一行（msgs[-5:] 改成 msgs[:5:]，会把“最新 5 条”变成“最早 5 条”），不是本轮改的，总管已还原并记下：并行轮次若有意改它，请先说明理由再改。
+
+## 建造（2026-12-01 10:49–11:05 JST，fleet-build-watch 轮，每小时一轮）
+
+- 轮次开头验收（上一轮 10:0x 派出的三件全部核对实际产出）：
+  - #251（worker-01，审计日志服务端）：取回 server-audit-log.mjs.b64 与 tests/test_console_audit_log.mjs.b64，.b64 文本与解码后 sha256 均与回报逐字一致（解码 42014 字节 e1987bf8…、14719 字节 96c0bb65…），node --check 通过，diff 只加审计相关处（55 行纯新增），测试独立复跑 11/11。
+  - #252（worker-02，同名界面）：取回 console-audit-log.html.b64，.b64 与解码 sha256 与回报一致（解码 68875 字节 5c043dc1…），内联 JS node --check 通过，diff 只加审计相关处（50 行纯新增），本地桩测试 9 项（成员回报）。
+  - #253（worker-02，冒烟 m）：中转共享区 smoke-20261201m.txt.b64 解码 46 字节，sha256 c546a679…，回写文件 smoke-20261201m-result.txt 内容逐字一致。注：任务正文原写 35 字节 / 78b356c3…（那是 fleet-ws 里同名文件的真实值，本轮 GET 核对一致），并行轮次补放中转共享区的是另一份 46 字节文件（内容“fleet smoke m 2026-12-01 coordinator resupply”），worker-02 按总管更正消息 #287 用中转共享区文件核对——文件链本身闭合，只是任务正文与实际文件不一致，下轮派冒烟写明用哪一份。
+- 控制台 v8 部署上线（操作审计日志，A7A 8380）：server.mjs 与 console.html 先备份（.bak-audit），md5 与本地一致（server a8f9b1f6…、console 83b843ba…），node --check 通过，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（68875 字节，含“操作审计”区）、/api/state seq 1186 与中转 headSeq 一致、/api/audit 200（初为空）、/api/alerts 0 告警。PRODUCT.md 审计日志项闭合。交付版 server-audit-log.mjs（仓库根，测试夹具快照）与 test_console_audit_log.mjs 已进仓库。
+- 审计日志现网三类条目验证通过：经控制台过审 #251/#252/#253（中转三任务记录里均有 console 号「评审：过审」留言，待审 pending 0）、静默 test-kind 建/删往返、模板 id 1 派发建出 #254；/api/audit 返回 6 条，template.dispatch、silence.create/delete、review.approved ×3 齐全且最新在前。注：静默 DELETE 首次返回 400 是 curl 经代理传未编码中文参数所致，编码后 200，不是服务端缺陷。
+- 模板派发口再验证（#270 规矩）：#254（console 号建，模板 id 1，worker-02）01:58:41Z 建出、01:59:57Z 领取（约 76 秒）、02:01:01Z 完成，答案 17+25=42（消息 #290），未被安全检查拦截——#270 长期规矩生效，模板派发口可用。缺陷清单该项闭合。
+- 本轮新功能推进：队列首项「控制台手动改派」拆成两件派发：#256（worker-01，服务端：POST /api/tasks/:id/reassign + 单体测试 ≥8 项）与 #257（worker-02，界面：改派按钮+目标下拉+原因输入，本地桩测试 ≥6 项）；基线为 v8 server.mjs（42014 字节，sha256 e1987bf8…）与 console.html（68875 字节，sha256 5c043dc1…），已放中转共享区 server-v8.mjs.b64 / console-v8.html.b64。两任务与冒烟 #255 均已被领取（#255/#256 claimed，#257 queued），部署与验收交下一轮。
+- 本轮新提功能一项写进 PRODUCT.md 队列：控制台上传文件到共享工作区（POST /api/ws/upload，上传完工作区浏览器列出、新文件可预览）。
+- 冒烟测试（真实系统，本轮）：#255（worker-01）已派发，读 fleet-ws smoke-20261201n.txt（34 字节，总管 PUT 后 GET 读回 sha256 5c2c4b2d…一致）算 sha256 回写；文件同时在中转共享区 smoke-20261201n.txt.b64（同一 sha256）；回写核对交下一轮开头。上轮冒烟 #253 本轮已核对通过（见上）。
+- 测试套件：Python 全套 104 项全过（0.358 秒）；node 层 verify/ 内复跑全过，8 个文件子测试合计 83 项（16+5+11+10+11+9+10+11，新增 test_console_audit_log.mjs 11 项）。注：审计测试初跑 11 项全挂，因它按头注约定找上一级目录的 server-audit-log.mjs，而仓库根目录没有该文件——已按约定把交付版 server 文件放仓库根目录（测试夹具快照，与 console/server.mjs 同内容）后通过。tests/README.md 对应表与计数已更新。
+- 待审队列：本轮经控制台过审 #251/#252/#253（写回路径），pending 0。任务总数 257，open 3（#255/#256 claimed，#257 queued），done 237，cancelled 17。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。本机 VM 本轮初 /tmp 又被清空，tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复；curl 须走 egress 代理 3130 端口。
+- 用量：worker-01 10%（asof 12-01 05:52，5.16 小时）、worker-02 12%（asof 12-01 04:56，6.1 小时），均未超 24 小时，不触发催报；两号均远低于 80% 线。alert_push --check：pending 0、0 告警、console_seq_ok true。总管自己那行 asof 11-29 23:36 已超 35 小时，脚本如实判 stale——催报只针对成员，总管行自查更新，本轮值未变故不改 asof。
+- 并行轮次冲突记录：并行轮次消息 #289（10:59 JST）裁定 #249 以共享区现存版（.b64 sha256 e253c5b1…，解码 60754 字节）为准，称该版已随 v7 部署上线；与实测不符——本轮核对时共享区 console-member-detail.html.b64 仍是 #277 版（79348 字符，解码 59511 字节，sha256 298f8b87…），部署前 live console.html md5 84ce43f6…（66767 字节）正是 10:0x 轮以 #277 版合并的 v7。#289 的裁定未反映在共享区与现网中，本轮不改动现网与记录（已记进 PRODUCT.md #249 项备注），留待主 agent 定夺。
+- 另注：fleet_state.py 的收件箱取法本轮改回 msgs[:5]——bus_inbox 返回最新在前，msgs[-5:] 印出的是最旧 5 条（本轮初即印出 03:57 的旧消息 #239–#243）；10:0x 轮把它“还原”成 msgs[-5:] 是错的，改回后印出最新 #288–#284，核实无误。
+- 无需主人决定的事：无账号需要他点设置或确认；#289 的版本裁定冲突不需他处理（现网与共享区状态一致且已验证）。

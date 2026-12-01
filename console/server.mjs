@@ -3,6 +3,7 @@
 // 任务 #245：告警历史与静默（见 /api/alerts/history 与 /api/alerts/silence，
 //   历史存 alerts-history.json，静默存 alerts-silence.json）。
 // 任务 #248：成员详情页服务端（见 /api/member，详情含任务、消息、用量、浏览器试点）。
+// 任务 #251：操作审计日志（见 /api/audit，日志存控制台目录 audit.json）。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
@@ -22,6 +23,7 @@ const REVIEWS_FILE = path.join(DIR, "reviews.json");
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
+const AUDIT_FILE = path.join(DIR, "audit.json");
 const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
 const HTML_FILE = path.join(DIR, "console.html");
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
@@ -113,6 +115,38 @@ function readSilences() {
 }
 function writeSilences(list) {
   fs.writeFileSync(ALERTS_SILENCE_FILE, JSON.stringify(list, null, 2));
+}
+// 操作审计日志（任务 #251）：只存控制台目录 audit.json（数组，
+// 每条 {at, actor, action, target, detail}）；文件不存在或内容无效时视为空数组。
+// 模板派发、评审过审/驳回、静默建/删成功后各记一条；失败操作不记。
+// actor 取调用方 by，缺失或空白时默认“总管”。
+function readAudit() {
+  try {
+    const v = JSON.parse(fs.readFileSync(AUDIT_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeAudit(list) {
+  fs.writeFileSync(AUDIT_FILE, JSON.stringify(list, null, 2));
+}
+function auditActor(input) {
+  return input && typeof input.by === "string" && input.by.trim()
+    ? input.by.trim().slice(0, 20) : "总管";
+}
+function appendAudit(action, target, detail, actor) {
+  try {
+    const list = readAudit();
+    list.push({ at: new Date().toISOString(), actor: actor || "总管",
+      action, target, detail: detail || "" });
+    writeAudit(list);
+  } catch (e) {
+    // 审计写失败只记日志，不影响本次已成功的操作本身。
+    console.error("audit write failed:", e.message);
+  }
+}
+function listAudit(limit) {
+  const n = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
+  return readAudit().slice().reverse().slice(0, n);
 }
 // 每次算 /api/alerts 时更新历史：仍在报的只更新 lastSeen/count（clearedAt
 // 清回 null，复发也按此处理）；本轮已消失的写 clearedAt 并保留记录。
@@ -606,6 +640,8 @@ const server = http.createServer((req, res) => {
         history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
       reviews[String(id)] = rec;
       writeReviews(reviews);
+      appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
+        `task:${id}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ id, ...rec }));
     });
@@ -624,6 +660,10 @@ const server = http.createServer((req, res) => {
     const u = readUsage();
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(Array.isArray(u.history) ? u.history : []));
+  }
+  if (url.pathname === "/api/audit" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ audit: listAudit(Number(url.searchParams.get("limit"))) }));
   }
   if (url.pathname === "/api/alerts") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -657,6 +697,8 @@ const server = http.createServer((req, res) => {
         .filter((s) => !(s.kind === silence.kind && (s.agent ?? null) === agent));
       list.push(silence);
       writeSilences(list);
+      appendAudit("silence.create", `silence:${silence.kind}`,
+        `成员 ${agent ?? "全部"}，静默至 ${silence.until}`, auditActor(input));
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, silence }));
     });
@@ -673,6 +715,9 @@ const server = http.createServer((req, res) => {
     if (idx < 0) { res.writeHead(404); return res.end('{"error":"no silence"}'); }
     const [deleted] = list.splice(idx, 1);
     writeSilences(list);
+    appendAudit("silence.delete", `silence:${kind}`,
+      `成员 ${agent ?? "全部"}，原静默至 ${deleted.until}`,
+      auditActor({ by: url.searchParams.get("by") }));
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true, deleted }));
   }
@@ -748,6 +793,8 @@ const server = http.createServer((req, res) => {
         if (!taskId) {
           res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch failed" }));
         }
+        appendAudit("template.dispatch", `template:${tpl.id}`,
+          `派发任务 #${taskId} 给 ${agent}（模板 ${tpl.name}）`, auditActor(input));
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ id: taskId, taskId, assignee: agent, title: tpl.title }));
       });

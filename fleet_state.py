@@ -55,7 +55,7 @@ print(f"== done: {len(done)}, cancelled: {len([t for t in tasks if t['status']==
 inbox = mcp("bus_inbox", {"agent": "chovy", "token": TOK})
 msgs = inbox.get("messages", inbox if isinstance(inbox, list) else [])
 print(f"== inbox latest 5:")
-for m in msgs[-5:]:
+for m in msgs[:5]:
     print(f"  #{m.get('id')} from {m.get('from')} at {jst(m.get('createdAt',''))} :: {(m.get('body') or '')[:120]}")
 try:
     ev = get(f"/api/events?limit=100")

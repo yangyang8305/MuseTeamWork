@@ -170,6 +170,9 @@
       </div>
       <div id="sil-list">—</div>
     </section>
+    <section><h2>操作审计</h2>
+      <div id="audit-list">—</div>
+    </section>
     <section><h2>成员状态</h2><div class="agents" id="agents">—</div></section>
     <section><h2>最近动态</h2><div id="ov-events">—</div></section>
     <section><h2>任务模板</h2>
@@ -923,6 +926,43 @@ async function cancelSilence(i){
 $('sil-kind').onchange = e => { silKind = e.target.value; };
 $('sil-create').onclick = () => createSilence();
 
+/* ---------- audit log ---------- */
+// 接口约定（与 #251 服务端同一套）：GET /api/audit 返回 {audit:[{at, actor, action, target, detail}]}，
+// 最新在前，支持 ?limit=N；三类操作：template.* 模板派发、review.* 评审决定、silence.* 告警静默。
+// 审计区没有表单输入，自动刷新只重绘 #audit-list；读取失败时保留已加载内容，所以刷新不丢。
+let auditLog = null; // null = 未加载；数组 = GET /api/audit 的 audit
+let auditReq = 0;
+const AUDIT_KIND = { template: '模板派发', review: '评审决定', silence: '告警静默' };
+function auditKind(action){
+  const p = String(action || '').split('.')[0];
+  return AUDIT_KIND[p] || '其他操作';
+}
+function renderAuditLog(){
+  const box = $('audit-list');
+  if (!box) return;
+  if (auditLog === null) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
+  if (!auditLog.length) { box.innerHTML = '<span class="muted">暂无操作审计记录</span>'; return; }
+  box.innerHTML = auditLog.map(e => `<div class="hist">
+    <div class="row"><strong>${esc(auditKind(e.action))}</strong><span class="muted">${esc(e.actor || '')}</span><span>${esc(e.action || '')}</span><span class="muted">${esc(e.target || '')}</span><span>${esc(fmtTs(e.at))}</span></div>
+    ${e.detail ? `<div class="row muted"><span>${esc(e.detail)}</span></div>` : ''}
+  </div>`).join('');
+}
+async function loadAuditLog(){
+  const my = ++auditReq;
+  try {
+    const r = await fetch('/api/audit');
+    if (!r.ok) throw new Error('操作审计读取失败（' + r.status + '）');
+    const d = await r.json();
+    if (my !== auditReq) return;
+    auditLog = Array.isArray(d.audit) ? d.audit : [];
+    renderAuditLog();
+  } catch (e) {
+    if (my !== auditReq) return;
+    if (auditLog === null) $('audit-list').innerHTML = '<span class="muted">操作审计读取失败：' + esc(e.message) + '</span>';
+    // 已加载过则保留旧列表，不丢已加载内容
+  }
+}
+
 /* ---------- templates ---------- */
 // 模板区状态只存在内存里：自动刷新只重取列表并重绘 #tpl-list，不碰新建表单的三个输入框；
 // 每条模板选中的派发成员（tplMember）与最近一次派发结果（tplMsg）也记在内存里，重绘时照原样恢复，
@@ -1031,7 +1071,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadUsageHistory(); renderEvents(); renderInbox(); loadTemplates();
     if (!state.wsCurrent) loadWs(); else renderWs();
-    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
 }
 /* ---------- inbox filter ---------- */
@@ -1042,7 +1082,7 @@ document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
 $('inbox-readall').onclick = () => { (state.messages || []).forEach(m => markRead(m.id)); renderInbox(); };
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadAlertHistory(); loadSilences();
+loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadAlertHistory(); loadSilences(); loadAuditLog();
 /* ---------- board filter ---------- */
 $('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
 let boardQTimer = null;
