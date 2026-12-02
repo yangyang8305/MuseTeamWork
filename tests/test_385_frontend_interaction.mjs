@@ -317,7 +317,14 @@ async function main() {
         bodyText: (document.body ? document.body.innerText : '').slice(0, 300) }; })()`).catch(() => ({}));
       fail(`等待超时：控制台加载完成且导航出现；诊断=${JSON.stringify(diag)}`);
     }
-    await sleep(1500); // 等首屏 /api/state 等请求回填
+    await sleep(1500); // 首屏请求已发；再等总览 pane 真有内容才开始逐页
+    // （2026-12-03 05:49 轮：固定 1500ms 在首填慢时不够，总览 pane 仍是
+    // 空态 textLen=44 而误判 FAIL；改为按条件等，最长 30 秒，总览内容
+    // 与 v42/v43 源码无关，纯属首填耗时波动。）
+    await cdp.waitFor(
+      `(function(){ const p = document.querySelector('.page[data-pane="overview"]');
+        return !!p && (p.innerText || '').trim().length > 50; })()`,
+      "总览 pane 首填出内容", 30000);
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
     if (navCount !== 11) fail(`导航 tab 数量异常：期望 11，实际 ${navCount}`);

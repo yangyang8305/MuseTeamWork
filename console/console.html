@@ -151,8 +151,11 @@ span.avatar{border:1px solid var(--border)}
 /* ---------- 表格 ---------- */
 .table-scroll{overflow-x:auto;min-width:0;scrollbar-width:thin}
 .table-scroll table.data-table{width:max-content;min-width:100%}
+/* #420 #8/#9/#24/#26：390 下表格横向滚动提示——与 #3 已用做法（#389 导航右缘淡出）一致：有未滚内容时右缘淡出，滚到底后取消；四处共用同一规则。 */
+.table-scroll.is-scrollable:not(.is-at-end){-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)}
 /* #410 #7：告警历史表在桌面端按容器宽排布（首次/最后/清除列可换行），
-   1600 下不横向滚动即可看全清除列时间戳；窄屏仍保持横向滚动。 */
+   1600 下不横向滚动即可看全清除列时间戳；窄屏仍保持横向滚动。
+   #420 #411：同法覆盖当前告警表（操作列同理不截断）。 */
 @media (min-width:1000px){
   .table-scroll table.data-table.data-table--alerts{width:100%}
 }
@@ -573,6 +576,22 @@ function updateNavHint(){
   nl.addEventListener('scroll', updateNavHint, {passive:true});
   window.addEventListener('resize', updateNavHint);
   updateNavHint();
+})();
+/* #420 #8/#9/#24/#26：表格横向滚动提示——与 #3 已用做法（#389 导航）同法：
+   .table-scroll 有未滚内容时加 .is-scrollable，滚到底加 .is-at-end；
+   表格为动态渲染，用 MutationObserver 覆盖新增节点，四处手法一致。 */
+function updateTableScrollHints(){
+  document.querySelectorAll('.table-scroll').forEach(el => {
+    const over = el.scrollWidth > el.clientWidth + 1;
+    el.classList.toggle('is-scrollable', over);
+    el.classList.toggle('is-at-end', over && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
+    if (!el.dataset.hintBound) { el.dataset.hintBound = '1'; el.addEventListener('scroll', updateTableScrollHints, {passive:true}); }
+  });
+}
+(function(){
+  window.addEventListener('resize', updateTableScrollHints);
+  new MutationObserver(updateTableScrollHints).observe(document.body, {childList:true, subtree:true});
+  updateTableScrollHints();
 })();
 $('alert-goto').onclick = () => switchTab('alerts');
 
@@ -1969,7 +1988,7 @@ function renderAlertExtras(){
   if (!Array.isArray(alertHistory)) return;
   const active = alertHistory.filter(h => !h.clearedAt);
   if (act) act.innerHTML = active.length
-    ? `<div class="table-scroll"><table class="data-table"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
+    ? `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
     : '<span class="text-dim">当前没有未清除的告警</span>';
   if (act) act.querySelectorAll('[data-alert-clear]').forEach(el => el.onclick = () => clearAlert(el.dataset.alertClear, el.dataset.alertLabel || ''));
   if (stats) {

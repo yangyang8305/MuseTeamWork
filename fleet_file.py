@@ -113,6 +113,31 @@ def do_get(shared, sha_expect, out):
         return 1
     sha = hashlib.sha256(data).hexdigest()
     if not lookup and sha != sha_expect:
+        # 双层编码容错（任务 #420：成员把 .b64 文本又编了一层 base64 再上传，
+        # 解码后仍是 base64 文本）。仅在首层 sha 已失配时尝试：内层须为严格
+        # base64、重编码后与首层解码结果一致、且内层 sha 与给定值一致，三者
+        # 全满足才写盘并告警；否则仍按失配报错。查表模式不走这里（列表 sha
+        # 是所存文本的哈希，无法判定内层）。
+        try:
+            inner_text = data.decode("ascii").strip()
+            inner = base64.b64decode(inner_text, validate=True)
+            roundtrip = (len(inner_text) >= 4
+                         and base64.b64encode(inner).decode().rstrip("=")
+                         == inner_text.rstrip("="))
+            inner_sha = hashlib.sha256(inner).hexdigest()
+        except (ValueError, binascii.Error, UnicodeDecodeError):
+            inner = None
+            roundtrip = False
+            inner_sha = None
+        if inner is not None and roundtrip and inner_sha == sha_expect:
+            print(f"WARNING: {shared} is double-encoded base64; "
+                  f"decoded twice", file=sys.stderr)
+            with open(out, "wb") as f:
+                f.write(inner)
+            print(json.dumps({"written": out, "size": len(inner),
+                              "sha256": inner_sha,
+                              "double_encoded": True}, ensure_ascii=False))
+            return 0
         print(f"MISMATCH sha256: got {sha}, expected {sha_expect}", file=sys.stderr)
         return 1
     with open(out, "wb") as f:
