@@ -2319,7 +2319,11 @@ const server = http.createServer((req, res) => {
       readJsonBody(req, res, 10000, async (input) => {
         const tpl = templateById(readTemplates(), id);
         if (!tpl) { res.writeHead(404); return res.end('{"error":"no template"}'); }
-        const agent = typeof input.agent === "string" ? input.agent.trim() : "";
+        // 任务 #367：assignee 是 agent 的别名（控制台发 {assignee: member}），
+        // agent 优先；两者都空（或非字符串）仍回 400 need agent。
+        const agent = typeof input.agent === "string" && input.agent.trim()
+          ? input.agent.trim()
+          : (typeof input.assignee === "string" ? input.assignee.trim() : "");
         if (!agent) { res.writeHead(400); return res.end('{"error":"need agent"}'); }
         const d = readData();
         if (!(d.agents || []).some((a) => a.name === agent)) {

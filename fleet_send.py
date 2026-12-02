@@ -95,6 +95,25 @@ def pause_guard(assignee):
     return False, {"warning": f"no agent named {assignee} in console state, pause guard skipped"}
 
 
+TITLE_MAX_LEN = 300  # 中转任务标题上限（任务 #363 补充第 7 点，单位：字/字符）
+
+
+def prepare_title_body(title, body):
+    """标题截断防护（任务 #363 补充第 7 点）。
+
+    返回 (title_out, body_out, truncated)：标题 ≤300 字时原样返回，
+    不动正文；超 300 字时标题截到 300 字，并把完整标题全文追加进
+    任务正文开头（格式「完整标题：<全文>」另起一段），truncated 为 True。
+    与停派守门无关，调用方在守门通过后、建任务前调用。
+    """
+    if len(title) <= TITLE_MAX_LEN:
+        return title, body, False
+    truncated = title[:TITLE_MAX_LEN]
+    header = f"完整标题：{title}"
+    body_out = f"{header}\n\n{body}" if body else header
+    return truncated, body_out, True
+
+
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
 OPENER = urllib.request.build_opener(
@@ -141,8 +160,16 @@ def main(argv):
                               "liveness_guard": live_info,
                               "pause_guard": pause_info}, ensure_ascii=False))
             raise SystemExit(5)
+        orig_title_len = len(title)
+        title, body, title_truncated = prepare_title_body(title, body)
+        title_info = {"title_truncated": title_truncated}
+        if title_truncated:
+            title_info["title_warning"] = (
+                f"警告：标题共 {orig_title_len} 字，超 300 字上限，"
+                f"已截断到 {TITLE_MAX_LEN} 字；完整标题已追加进正文开头")
         print(json.dumps({"guard": info, "liveness": live_info,
-                          "pause_guard": pause_info, "forced": force} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+                          "pause_guard": pause_info, "forced": force,
+                          **title_info} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
                                                  "title": title, "body": body,
                                                  "assignee": assignee}), ensure_ascii=False))
     else:
