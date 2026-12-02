@@ -543,6 +543,7 @@ function switchTab(name){
   $('page-title').textContent = PAGE_TITLES[name] || name;
   if (name !== 'member') detailMember = null;
   if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); }
+  if (name === 'audit') loadAuditLog();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
 }
@@ -592,7 +593,7 @@ function avatarHtml(name, url, size){
   return `<span class="${cls}" title="${esc(name || '')}">${esc(avatarInitial(name))}</span>`;
 }
 function avatarUploadHtml(m){
-  return `<div class="detail-block"><h3 class="sub-title">头像</h3><div class="toolbar" style="margin:0"><label class="file-picker"><input type="file" id="avatar-file" accept="image/*"><span class="btn" role="button">选择图片</span><span class="file-picker-name" id="avatar-file-name">未选择文件</span></label><button class="btn" id="avatar-upload">上传头像</button><span id="avatar-msg" class="text-dim"></span></div><div class="text-dim" style="margin-top:6px">图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</div></div>`;
+  return `<div class="detail-block"><h3 class="sub-title">头像</h3><div class="toolbar" style="margin:0"><label class="file-picker"><input type="file" id="avatar-file" accept="image/*"><span class="btn" role="button">选择图片</span><span class="file-picker-name" id="avatar-file-name">未选择文件</span></label><button class="btn" id="avatar-upload">上传头像</button><span id="avatar-msg" class="text-dim"></span></div><div class="text-dim" style="margin-top:6px">仅支持图片（png/jpg/webp/gif），不超过 10MB；图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</div></div>`;
 }
 let avatarUploading = false;
 async function uploadAvatar(name){
@@ -600,6 +601,8 @@ async function uploadAvatar(name){
   const f = input && input.files && input.files[0];
   const msg = $('avatar-msg');
   if (!f) { if (msg) msg.textContent = '请先选择图片文件'; return; }
+  if (f.size > MAX_UPLOAD_BYTES) { if (msg) msg.textContent = '图片超过 10MB（已选 ' + (f.size / 1048576).toFixed(1) + 'MB），请换一张更小的图片'; return; }
+  if (!/^image\//.test(f.type || '') && !/\.(png|jpe?g|webp|gif)$/i.test(f.name || '')) { if (msg) msg.textContent = '请选择图片文件（png/jpg/webp/gif），当前文件不是图片'; return; }
   if (avatarUploading) return;
   avatarUploading = true;
   if (msg) msg.textContent = '上传中…';
@@ -983,14 +986,29 @@ async function showTask(id){
 let autoReassign = null;
 let autoReassignReq = 0;
 let autoReassignedIds = new Set();
+// 任务 #398：服务端 history 里 to 是目标成员名、新任务号在 newTaskId
+// （见 server-live.mjs：history 条目 {taskId, from, to, newTaskId, ...}，
+// from 是原成员名、taskId 是原任务号）。归一化后 to 统一为新任务号、
+// 成员名另存 toAgent；旧形状（to 直接是新任务号数字）仍兼容。
+// 审计兜底（action task.auto-reassigned）从 target 取原任务号、
+// 从 detail 文本取新任务号与目标成员。
 function normalizeArHistory(d){
   const raw = Array.isArray(d.history) ? d.history : (Array.isArray(d.audit) ? d.audit : []);
   return raw.map(e => {
     if (!e || typeof e !== 'object') return null;
-    if (e.to != null || e.from != null) return { from: e.from ?? e.orig ?? null, to: e.to ?? e.newId ?? null, reason: e.reason ?? '', at: e.at || e.time || '' };
     if (e.action === 'task.auto-reassigned') {
-      const m = String(e.target || '').match(/\d+/);
-      return { from: null, to: m ? Number(m[0]) : null, reason: e.detail || '', at: e.at || '' };
+      const mTarget = String(e.target || '').match(/(\d+)/);
+      const mNew = String(e.detail || '').match(/新任务 #(\d+)/);
+      const mAgent = String(e.detail || '').match(/改派给\s*(\S+?)[（(]/);
+      return { from: mTarget ? Number(mTarget[1]) : null, to: mNew ? Number(mNew[1]) : null, toAgent: mAgent ? mAgent[1] : null, reason: e.detail || '', at: e.at || '' };
+    }
+    if (e.to != null || e.from != null || e.taskId != null || e.newTaskId != null) {
+      const newId = e.newTaskId ?? e.newId ?? null;
+      const toIsNum = typeof e.to === 'number' || (typeof e.to === 'string' && /^\d+$/.test(e.to));
+      return { from: e.taskId ?? (typeof e.from === 'number' ? e.from : null) ?? e.orig ?? null,
+        to: newId != null ? Number(newId) : (toIsNum ? Number(e.to) : null),
+        toAgent: newId != null ? (e.to ?? null) : null,
+        reason: e.reason ?? '', at: e.at || e.time || '' };
     }
     return null;
   }).filter(Boolean);
@@ -1003,7 +1021,7 @@ function renderAutoReassign(){
   st.textContent = on ? '已开启' : '已关闭';
   btn.textContent = on ? '关闭自动改派' : '开启自动改派';
   const h = autoReassign.history || [];
-  box.innerHTML = h.length ? h.map(e => `<div class="line-item"><strong>#${esc(e.from ?? '—')} → #${esc(e.to ?? '—')}</strong> <span class="text-dim">${esc(e.reason || '')}</span> <span class="text-dim">${esc(fmtTs(e.at))}</span></div>`).join('') : '<span class="text-dim">暂无自动改派记录</span>';
+  box.innerHTML = h.length ? h.map(e => `<div class="line-item"><strong>#${esc(e.from ?? '—')} → #${esc(e.to ?? '—')}</strong>${e.toAgent ? ` <span class="text-dim">（改派给 ${esc(e.toAgent)}）</span>` : ''} <span class="text-dim">${esc(e.reason || '')}</span> <span class="text-dim">${esc(fmtTs(e.at))}</span></div>`).join('') : '<span class="text-dim">暂无自动改派记录</span>';
 }
 async function loadAutoReassign(){
   const my = ++autoReassignReq;
@@ -1275,6 +1293,9 @@ function clearWsSearch(){
 $('ws-search-btn').onclick = runWsSearch;
 $('ws-search-q').addEventListener('keydown', e => { if (e.key === 'Enter') runWsSearch(); });
 $('ws-search-clear').onclick = clearWsSearch;
+// 任务 #398：上传客户端大小上限 10MB（与服务端 WS_UPLOAD_MAX_BYTES 一致），
+ // 超限直接提示、不发请求；头像另限图片类型。
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 function fileToBase64(file){
   return new Promise((resolve, reject) => {
     const rd = new FileReader();
@@ -1296,14 +1317,16 @@ async function uploadWsFile(){
   wsUploading = true; wsUploadRefreshBtn();
   const msg = $('ws-upload-msg');
   msg.classList.remove('text-err');
+  if (f.size > MAX_UPLOAD_BYTES) { msg.classList.add('text-err'); msg.textContent = '文件超过 10MB（已选 ' + (f.size / 1048576).toFixed(1) + 'MB），请先压缩或拆分再上传'; wsUploading = false; wsUploadRefreshBtn(); return; }
   msg.textContent = '上传中…';
   try {
+    const rel = (curDir ? curDir + '/' : '') + f.name;
     const data = await fileToBase64(f);
-    const r = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: f.name, data }) });
+    const r = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
-    const name = d.name || f.name;
-    wsNewFile = (curDir ? curDir + '/' : '') + name;
+    const name = d.name || rel;
+    wsNewFile = name.includes('/') ? name : (curDir ? curDir + '/' : '') + name;
     msg.textContent = '已上传 ' + name + (d.size != null ? '（' + d.size + ' 字节）' : '');
     input.value = '';
     await loadWs();
@@ -1343,11 +1366,10 @@ async function restoreWsVersion(rel, name, versionName){
     const r = await fetch('/api/ws/version?path=' + encodeURIComponent(rel) + '&name=' + encodeURIComponent(versionName));
     if (!r.ok) throw new Error('取回失败（' + r.status + '）');
     const data = arrayBufferToBase64(await r.arrayBuffer());
-    const base = rel.split('/').pop();
-    const up = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: base, data }) });
+    const up = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
     const d = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(d.error || ('写回失败（' + up.status + '）'));
-    wsNewFile = base;
+    wsNewFile = rel;
     await loadWs();
     await showWsVersions(rel, name, versionName);
   } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">取回失败：' + esc(e.message) + '</span>'; }
@@ -1973,7 +1995,7 @@ $('sil-create').onclick = () => createSilence();
 
 /* ---------- 审计 ---------- */
 let auditLog = null;
-let auditReq = 0;
+let auditLoading = null;
 const AUDIT_KIND = { template: '模板派发', review: '评审决定', silence: '告警静默' };
 function auditKind(action){
   const p = String(action || '').split('.')[0];
@@ -1987,19 +2009,24 @@ function renderAuditLog(){
   box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th>操作者</th><th>动作</th><th>对象</th><th>时间</th><th>详情</th></tr>` +
     auditLog.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${esc(fmtTs(e.at))}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
 }
+// 任务 #398：审计加载单次飞行——刷新每 10 秒调一次，旧实现每次调用都
+// 递增 auditReq 并丢弃非最新一次调用的响应；/api/audit 一旦慢于 10 秒，
+// 每次响应都在渲染前被下一轮作废，面板永远停在初始“—”。改为：在途加载
+// 未完成时直接复用它（不新发起、不作废），完成即渲染。
 async function loadAuditLog(){
-  const my = ++auditReq;
-  try {
-    const r = await fetch('/api/audit');
-    if (!r.ok) throw new Error('操作审计读取失败（' + r.status + '）');
-    const d = await r.json();
-    if (my !== auditReq) return;
-    auditLog = Array.isArray(d.audit) ? d.audit : [];
-    renderAuditLog();
-  } catch (e) {
-    if (my !== auditReq) return;
-    if (auditLog === null) $('audit-list').innerHTML = '<span class="text-dim">操作审计读取失败：' + esc(e.message) + '</span>';
-  }
+  if (auditLoading) return auditLoading;
+  auditLoading = (async () => {
+    try {
+      const r = await fetch('/api/audit');
+      if (!r.ok) throw new Error('操作审计读取失败（' + r.status + '）');
+      const d = await r.json();
+      auditLog = Array.isArray(d.audit) ? d.audit : [];
+      renderAuditLog();
+    } catch (e) {
+      if (auditLog === null) $('audit-list').innerHTML = '<span class="text-dim">操作审计读取失败：' + esc(e.message) + '</span>';
+    } finally { auditLoading = null; }
+  })();
+  return auditLoading;
 }
 
 /* ---------- 诊断快照 ---------- */
@@ -2263,7 +2290,7 @@ async function dispatchTemplate(id){
 }
 async function deleteTemplate(id){
   try {
-    const r = await fetch('/api/templates/' + encodeURIComponent(id), { method: 'DELETE' });
+    const r = await fetch('/api/templates?id=' + encodeURIComponent(id), { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('删除失败（' + r.status + '）')); }
     delete tplMember[id];
     delete tplMsg[id];

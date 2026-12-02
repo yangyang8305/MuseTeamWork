@@ -204,11 +204,13 @@ def main():
         t.check("banner-restored-off-usage", "PASS" if b_back == 2 else "FAIL",
                 {"bannerSpikesOnOverview": b_back})
 
-        # ⑤ 用量台账进度条（3%/31%/40%）
+        # ⑤ 用量台账进度条（与台账动态取值，不写死数值：台账一更新写死断言就误红）
         t.tab("usage")
         meters = t.ev("Array.from(document.querySelectorAll('#usage .meter>i')).map(function(e){return e.style.width;})")
-        t.check("usage-progress-bars", "PASS" if meters == ["3%", "31%", "40%"] else "FAIL",
-                {"meters": meters})
+        _usage = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "console", "usage.json")))
+        _expected = ["%s%%" % m["week_pct"] for m in _usage["members"]]
+        t.check("usage-progress-bars", "PASS" if meters == _expected else "FAIL",
+                {"meters": meters, "expected": _expected})
 
         # ⑥ 历史曲线无数据时卡片收起（#22）
         hidden = t.ev("(function(){var c=document.getElementById('usage-chart');return c?c.closest('.panel').style.display==='none':null;})()")
@@ -262,8 +264,9 @@ def main():
         top1 = t.ev("Math.round(document.getElementById('preview').getBoundingClientRect().top)")
         t.ev("document.querySelector('.content').scrollTop = 0;")
         # 吸顶判定：滚 800 后预览框应停在视口顶部附近（56 顶栏 + 24 吸顶 ≈ 80），
-        # 而不是跟着滚出视口（未吸顶时会到 topBefore-800 < 0）
-        sticky = ph >= 300 and 0 <= top1 < 200 and (top0 - top1) > 300
+        # 而不是跟着滚出视口（未吸顶时会到 topBefore-800 < 0）。top0 取决于预览框上方
+        # 内容高度（随工作区文件数变化），不以 top0-top1 的差值断言。
+        sticky = ph >= 300 and 0 <= top1 < 200 and top1 > top0 - 800
         t.check("workspace-preview-tall-sticky", "PASS" if sticky else "FAIL",
                 {"previewH": ph, "topBefore": top0, "topAfterScroll800": top1})
 

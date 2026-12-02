@@ -215,7 +215,7 @@ async function sendHeartbeat() {
 // FLEET_WS_TOKEN_FILE（默认与本文件同目录的 fleet-ws-token.txt，600 权限）；
 // 地址取环境变量 FLEET_WS_URL，默认 http://100.126.115.63:8378。
 // 测试时把 FLEET_WS_URL 指向假 fleet-ws 即可替换写入目标，无需改代码。
-// path 为工作区相对路径（调用方已清洗为 basename），写同名文件会覆盖旧内容。
+// path 为工作区相对路径（调用方已清洗，任务 #398 起可带子目录），写同名文件会覆盖旧内容。
 // 任务 #337：name 可带一层相对子目录（如 diagnosis/<快照文件名>），按段编码
 // 后 PUT，fleet-ws 按相对路径落盘；只传 basename 时行为与原来完全一致。
 const FLEET_WS_URL = (process.env.FLEET_WS_URL || "http://100.126.115.63:8378").replace(/\/+$/, "");
@@ -240,8 +240,10 @@ async function wsPutFile(name, buf) {
 const WS_UPLOAD_MAX_BYTES = 10 * 1024 * 1024; // 解码后文件上限 10MB
 const WS_UPLOAD_MAX_BODY = 24 * 1024 * 1024; // 请求体上限：10MB 文件的 base64 约 14MB，
 //   留余量，让略超限的文件也能走到路由回 400 而不是直接断连接。
-// 上传文件名清洗：只取 basename，拒绝绝对路径与含 .. 段的名字；
-// 斜杠与反斜杠都当分隔符看（Windows 风格名字也不得穿越）。
+// 上传文件名清洗（任务 #398）：校验并透传工作区相对路径——子目录文件
+// 不再只取 basename 落到根目录。拒绝绝对路径、盘符、NUL 与含 .. 段的
+// 名字；斜杠与反斜杠都当分隔符看（Windows 风格名字也不得穿越）；
+// 去掉空段与 . 段后按 / 拼回。单个文件名时行为与原来完全一致。
 function safeUploadName(name) {
   if (typeof name !== "string") return null;
   const raw = name.trim();
@@ -249,9 +251,9 @@ function safeUploadName(name) {
   if (raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) return null;
   const parts = raw.split(/[/\\]/);
   if (parts.some((p) => p === "..")) return null;
-  const base = parts.filter((p) => p !== "" && p !== ".").pop();
-  if (!base || base === "." || base === "..") return null;
-  return base;
+  const clean = parts.filter((p) => p !== "" && p !== ".");
+  if (!clean.length) return null;
+  return clean.join("/");
 }
 
 // 工作区文件版本保留（任务 #296）：版本接口只做透传，不读本地 WS_ROOT。

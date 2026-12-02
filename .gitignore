@@ -21,3 +21,7 @@ alert_push_state.json
 
 # 本轮取回的共享区文件暂存（已核对的交付件另有正式位置）
 incoming/
+
+# 本轮工作目录（#398 交付与合并复跑，live/ 夹具含 fleet-ws 令牌副本，勿提交）
+work-398/
+work-398v39/

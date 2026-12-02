@@ -1,0 +1,201 @@
+{
+  "results": [
+    {
+      "name": "max-width-3840",
+      "status": "PASS",
+      "detail": {
+        "pageW": 2560,
+        "left": 756,
+        "expectW": 2560
+      }
+    },
+    {
+      "name": "max-width-2560-unchanged",
+      "status": "PASS",
+      "detail": {
+        "pageW": 2264,
+        "expectW": 2264
+      }
+    },
+    {
+      "name": "max-width-1600-unchanged",
+      "status": "PASS",
+      "detail": {
+        "pageW": 1312,
+        "expectW": 1312
+      }
+    },
+    {
+      "name": "member-grid-2560-one-row",
+      "status": "PASS",
+      "detail": {
+        "rows": {
+          "385": 4
+        }
+      }
+    },
+    {
+      "name": "banner-cold-tone",
+      "status": "PASS",
+      "detail": {
+        "warningBannerBg": "rgba(63, 97, 136, 0.09)|rgb(63, 97, 136)",
+        "expect": "rgba(63, 97, 136, 0.09)|rgb(63, 97, 136)"
+      }
+    },
+    {
+      "name": "banner-critical-stays-red",
+      "status": "SKIP",
+      "detail": {
+        "detail": "当前无严重级告警，未覆盖"
+      }
+    },
+    {
+      "name": "usage-spike-single-place",
+      "status": "PASS",
+      "detail": {
+        "bannerSpikes": 0,
+        "cardSpikes": 2,
+        "occurrences": {
+          "w02": 1,
+          "w01": 1
+        }
+      }
+    },
+    {
+      "name": "banner-restored-off-usage",
+      "status": "PASS",
+      "detail": {
+        "bannerSpikesOnOverview": 2
+      }
+    },
+    {
+      "name": "usage-progress-bars",
+      "status": "PASS",
+      "detail": {
+        "meters": [
+          "3%",
+          "31%",
+          "51%"
+        ],
+        "expected": [
+          "3%",
+          "31%",
+          "51%"
+        ]
+      }
+    },
+    {
+      "name": "usage-chart-collapsed-when-empty",
+      "status": "PASS",
+      "detail": {
+        "panelDisplayNone": true,
+        "notVisible": true
+      }
+    },
+    {
+      "name": "project-empty-state",
+      "status": "PASS",
+      "detail": {
+        "emptyState": {
+          "icon": "◎",
+          "title": "还没有选择项目",
+          "btns": [
+            "outputs",
+            "workspace"
+          ]
+        }
+      }
+    },
+    {
+      "name": "project-empty-goto-outputs",
+      "status": "PASS",
+      "detail": {
+        "activePane": "outputs"
+      }
+    },
+    {
+      "name": "review-empty-state",
+      "status": "PASS",
+      "detail": {
+        "emptyState": {
+          "title": "暂无待审任务",
+          "btns": [
+            "outputs",
+            "board"
+          ]
+        }
+      }
+    },
+    {
+      "name": "review-filter-cleared-restores",
+      "status": "PASS",
+      "detail": {
+        "pendingCards": 3
+      }
+    },
+    {
+      "name": "board-done-column-scrolls",
+      "status": "PASS",
+      "detail": {
+        "columns": [
+          {
+            "sh": 82,
+            "ch": 82
+          },
+          {
+            "sh": 82,
+            "ch": 82
+          },
+          {
+            "sh": 2823,
+            "ch": 1858
+          }
+        ]
+      }
+    },
+    {
+      "name": "board-columns-stay-visible",
+      "status": "PASS",
+      "detail": {
+        "qTop": 330,
+        "qBottom": 414,
+        "cTop": 330,
+        "innerH": 2160
+      }
+    },
+    {
+      "name": "workspace-preview-tall-sticky",
+      "status": "PASS",
+      "detail": {
+        "previewH": 320,
+        "topBefore": 372,
+        "topAfterScroll800": 104
+      }
+    },
+    {
+      "name": "height-gate-1600x900",
+      "status": "PASS",
+      "detail": {
+        "heights": {
+          "overview": 900,
+          "alerts": 900,
+          "audit": 900,
+          "board": 900,
+          "review": 900,
+          "inbox": 900,
+          "project": 900,
+          "outputs": 900,
+          "workspace": 900,
+          "usage": 900,
+          "diagnosis": 900
+        },
+        "overLimit": {}
+      }
+    }
+  ],
+  "summary": {
+    "total": 18,
+    "fail": 0,
+    "skip": 1
+  }
+}
