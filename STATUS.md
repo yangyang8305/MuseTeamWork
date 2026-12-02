@@ -1125,3 +1125,27 @@
 - 部署文件：server sha256 6592e964…、html sha256 1a15b454…；旧版备份在 A7A server.mjs.bak-v27 / console.html.bak-v27；服务已重启 active。
 - 总管 CDP 实测：总览两张成员卡头像 40×40、naturalWidth 1280/1600 已加载；总览高度 900 不变。截图 console-shots/console_overview_fixed_20261202.jpg 已发主人。
 - 11:49 轮注意：#362 已闭环，不要重复部署；待办仍是 #358 与 #351/#352 的部署验收＋worker-02 的 SOUL 正确重派。
+
+## 建造（2026-12-02 11:49–12:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 轮次开头验收（09:49 轮派出的三件 + 并行轮次 11:44 前后的进展，全部按中转实测重算）：
+  - #357（SOUL 下发 worker-02）与 #359（冒烟 h，worker-02）：两件均被 worker-02 于 01:05:34–36Z 领取后 30 分钟以上无完成，控制台按 task-stuck 自动改派——#357→#360（worker-01）、#359→#361（worker-01），快照 diagnosis-20261202T013732057Z-357.json 与 diagnosis-20261202T013735656Z-359.json 已写（九项齐全，审计 diagnosis.snapshot 在列）。#360 被 worker-01 拒执行并留言（消息 #395/#397：正文是 worker-02 的 SOUL，误派），总管 01:40:42Z 取消 #360（消息 #398），worker-01 的 SOUL.md 未动；#361 由 worker-01 完成，答案 8336a8cd…，fleet-ws 的 smoke-20261202h-result.txt 读回逐字一致。#357/#360 两次同款误派的根因是 #358 防线尚未部署——本轮已部署（见下）。
+  - #358（worker-01，SOUL 防改派服务端）：取回核对——server-soul-guard.mjs.b64 解码 140245 字节 sha256 587f10e6…、tests/test_console_soul_guard.mjs.b64 解码 14530 字节 sha256 aaf9b46c…，均与任务结果逐字一致；node --check 通过；与 v26 基线 diff 58 行只动防线四处（isSoulTask、soulDispatchBody 首行防线、自动改派跳过、手动改派 400）。
+  - #362（worker-02，总览头像）：取回核对——console-v26.html.b64 解码 140328 字节 sha256 1a15b454…、server-v26.mjs.b64 解码 136802 字节 sha256 6592e964…、tests/test_console_overview_avatar.mjs.b64 解码 10126 字节 sha256 e3a87652…，均与任务结果逐字一致；桩测试独立复跑 21/21；现网 live server/console sha 与交付文件逐字一致（11:23 并行轮次已部署 v27，总管本轮核实不再重复部署）。
+  - #363（worker-01，成员暂停派活开关，主人点名要的，并行轮次 11:44 派发）：任务标题在 300 字处被截断（中转标题上限），第 5 点只剩「给总管的派活脚本 flee」、验收标准丢失；worker-01 消息 #400 报告后，并行轮次经消息 #401 补发第 5 点全文（fleet_send.py 加 dispatchPaused 守门）与第 6 点（审计 pause/resume）及验收标准。worker-01 已按前 4 点动手，进行中，验收交下一轮。
+- 控制台 v28 部署上线（SOUL 防改派，A7A 8380）：总管三向合并（v26 基线 + v27 头像 + #358 防线）为 server-v28.mjs（140501 字节，sha256 7f022cfe…；相对 v27 恰好 58 行防线改动、相对 #358 交付版恰好 5 行头像改动，node --check 通过）；对合并版独立复跑防线测试 10/10。部署前现网 md5 与本地 v27 一致无漂移，备份 .bak-v28，推上后 sha 一致，fleet-console 经 sudo -n 重启后 active。本地 console/server.mjs 已同步为 v28；server-v28.mjs.b64 已放中转共享区（140501 字节，同 sha）。
+- 现网验收（真实系统）：首页 /api/state seq 1897 与中转 headSeq 一致，数据是活的；/api/alerts 2 条 warning（用量突增，worker-02 +28、worker-01 +21），0 critical。SOUL 重新下发：经控制台 POST /api/soul/dispatch 建出 #364（worker-02，02:59:31Z），正文首行即防线「此任务只由 worker-02 执行；如果你不是 worker-02，不要执行，立即回报。」；手动改派探针：POST /api/tasks/364/reassign 指派 worker-01 回 400 soul-task（原因写明），原任务仍属 worker-02、状态 claimed，审计 manual-reassign-refused 在列（03:00:01Z）。#364 已于 02:59:39Z 被 worker-02 脚本领取（约 8 秒），回执与自我介绍任务验收交下一轮。
+- 冒烟测试（真实系统，本轮）：#365（worker-02）已派发：fleet-ws（8378 /files/，正文已写明存储）读 smoke-20261202i.txt（36 字节，总管 PUT 后 GET 核对 sha256 6a52355e…一致）算 sha256 回写；派发时用量守门 40%、在岗 82 秒前，放行；03:01:33Z 被脚本领取（约 31 秒）。回写核对交下一轮开头；上轮冒烟 #359/#361 本轮已核对通过（见上）。
+- 本轮新功能推进两项：队列首项「自动改派跳过成员专属任务」随 v28 部署闭合（见上）；新提「派活标题截断防护」写进 PRODUCT.md 队列，并以消息 #402 并入 #363 第 7 点实施（同一文件 fleet_send.py、同一作者，避免合并冲突）：标题超 300 字时截到 300 字以内并把完整标题追加进正文开头、派发回显告警总管，验收随 #363 一并核对。
+- worker-02 停滞第六次同类实例（2026-12-02 01:05–01:37Z）：#357/#359 两件同时领取后 32 分钟零执行，心跳全程活着（快照 lastSeen 01:36:52Z，距快照 40 秒），与 11-30、12-01 的实例同一表象；根因仍未知。快照已留现场（diagnosis/ 两份，recentEvents 20 条、heartbeatTail 10 条、openTasks 含两件领取时间）。#364/#365 领取均数秒级，处理轮次是否恢复看下一轮完成情况。
+- 测试套件：Python 全套 148 项全过（85.597 秒）；node 层 `cd verify && node --test test_*.mjs` 278 个顶层测试全过 0 失败（新增防线 10 项）；tests/test_console_overview_avatar.mjs 独立跑 21/21（总管按仓库布局改了测试内四处路径，断言未动；夹具 console-v27.html/server-v27.mjs 已进仓库根）。tests/README.md 对应表与计数已更新（新增防线服务端、总览头像界面两行）。
+- 待审队列：本轮经控制台过审 #358/#361/#362（写回路径，中转三任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 365，open 3（#363/#364/#365 claimed），done 322，cancelled 40。
+- 用量：worker-01 31%（asof 12-02 06:53，约 5.2 小时）、worker-02 40%（asof 12-02 05:08，约 7.0 小时），均未超 24 小时；usage_freshness.py 实测无 stale 成员，不触发催报；两号均低于 80% 线。alert_push --check：critical 0、warning 2、pending []、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 02:48:33Z、worker-02 02:50:35Z、console 02:51:19Z 派发时；#364/#365 领取后有更新）。
+- 无需主人决定的事：无账号需要他点设置或确认。
+
+## 2026-12-02 12:10 JST 总管直部署（#363 验收，控制台 v28）
+- #363 暂停派活开关已部署上线：服务端 dispatch-pause.json 持久化、POST /api/member/dispatch-pause、state/member 带 dispatchPaused、总览「停派中」标记、详情页开关、自动改派排除、模板派发/手动改派给停派成员回 409、派发界面置灰。桩测试 18/18（总管本地复跑通过）。
+- 第 5 点集成裁定：worker-01 交付的 fleet_send.py 是另起炉灶的重写版（命令行与密钥约定都与现行脚本不兼容），未采用；总管把停派守门按现行脚本的守门模式移植进本地 fleet_send.py（task 子命令第三道守门，退出码 5，--force 可越过；控制台不可达/成员不在列表时只告警不拦截，与用量、在岗两道守门口径一致——worker-01 版的 fail closed 未采纳，理由：控制台每次部署重启都会短暂不可达，全拦会误伤正常派活）。
+- 现网实测（总管）：暂停 console 后 fleet_send 派活被拦（exit 5、无建任务），总览截图 console 卡片带「停派中」标记、高度 900 不变；恢复后派活放行（自测任务 #366 已随即取消）。部署文件 sha256：server ea37b219…、html 2d8cadac…；A7A 备份 .bak-v28。截图 console-shots/console_paused_20261202.jpg 已发主人。
+- 版本号说明：worker-01 交付自称 v27，但 v27 已用于 #362 部署，本次记为 v28。

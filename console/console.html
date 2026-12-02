@@ -459,7 +459,9 @@ function renderAgents(){
     const disp = a.displayName || a.name;
     const sysTag = disp !== a.name ? ` <span class="muted" style="font-size:12px">${esc(a.name)}</span>` : '';
     const posTag = a.position ? `<span class="pill">${esc(a.position)}</span>` : '';
-    return `<div class="agent">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}<br>
+    // #363：停派中的成员照常显示不隐藏，只加「停派中」标记。
+    const pauseTag = a.dispatchPaused ? '<span class="pill amber">停派中</span>' : '';
+    return `<div class="agent">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}<br>
       <span class="muted">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</span><br>
       <span style="font-size:13px">${tasks}</span>
       ${usage ? `<div class="muted" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="bar"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
@@ -628,6 +630,22 @@ async function dispatchSoul(name){
     if (msg) msg.textContent = '下发失败：' + e.message;
   }
 }
+/* ---------- dispatch pause (#363) ---------- */
+// 成员暂停派活开关：详情页按钮调 POST /api/member/dispatch-pause，
+// 成功后安静重取详情刷新开关文案与停派中标记；失败只在开关旁提示，不动详情内容。
+async function toggleDispatchPause(name, paused){
+  const msg = $('dp-msg');
+  if (msg) msg.textContent = '提交中…';
+  try {
+    const r = await fetch('/api/member/dispatch-pause', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, paused, by: 'console' }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((typeof data.error === 'string' && data.error) || ('提交失败（' + r.status + '）'));
+    loadMemberDetail(name, true); // 安静重取，刷新开关文案与停派中标记
+  } catch (e) {
+    if (msg) msg.textContent = '提交失败：' + e.message;
+  }
+}
 function renderMemberDetail(d, prof, soul){
   const m = d.member || {};
   const tasks = d.tasks || {};
@@ -649,7 +667,8 @@ function renderMemberDetail(d, prof, soul){
   const duty = prof && prof.duty ? prof.duty : null;
   if (m.name) avatarCache[m.name] = m.avatarUrl || null; // 详情取回的头像记进缓存，供墙/看板/收件箱复用
   $('member-detail').innerHTML =
-    `<div style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
+    `<div style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? ' <span class="pill amber">停派中</span>' : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
+    `<div style="margin-bottom:10px"><button class="pbtn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button> <span id="dp-msg" class="muted">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
     profileEditHtml(m, prof) +
     avatarUploadHtml(m) +
     soulEditHtml(m, soul) +
@@ -674,6 +693,9 @@ function renderMemberDetail(d, prof, soul){
   if (soulSaveBtn) soulSaveBtn.onclick = () => saveSoul(m.name || detailMember);
   const soulDispBtn = $('soul-dispatch');
   if (soulDispBtn) soulDispBtn.onclick = () => dispatchSoul(m.name || detailMember);
+  // 停派开关事件（#363）：点按钮翻转停派状态，调 POST /api/member/dispatch-pause。
+  const dpBtn = $('dp-toggle');
+  if (dpBtn) dpBtn.onclick = () => toggleDispatchPause(m.name || detailMember, !m.dispatchPaused);
 }
 $('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
@@ -696,11 +718,19 @@ function reassignTargets(current){
   if (fromState.length) return fromState;
   return TPL_MEMBERS.filter(n => n !== current);
 }
+// 停派成员在改派目标下拉里置灰并注明「停派中」（#363）；状态取 /api/state 的成员数据。
+function isDispatchPausedMember(name){
+  const a = ((state && state.agents) || []).find(x => x.name === name);
+  return !!(a && a.dispatchPaused);
+}
+function reassignTargetLabel(n){
+  return isDispatchPausedMember(n) ? n + '（停派中）' : n;
+}
 function openReassign(id, current){
   const targets = reassignTargets(current);
   openDrawer('改派任务 #' + id, `<table>
       <tr><th style="width:80px">当前成员</th><td>${esc(current || '—')}</td></tr>
-      <tr><th>目标成员</th><td><select id="reassign-target">${targets.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select></td></tr>
+      <tr><th>目标成员</th><td><select id="reassign-target">${targets.map(n => `<option value="${esc(n)}"${isDispatchPausedMember(n) ? ' disabled' : ''}>${esc(reassignTargetLabel(n))}</option>`).join('')}</select></td></tr>
       <tr><th>改派原因</th><td><textarea id="reassign-reason" placeholder="必填：为什么改派"></textarea></td></tr>
     </table>
     <div id="reassign-msg" class="muted" style="margin:8px 0"></div>
@@ -714,6 +744,8 @@ async function submitReassign(id){
   const reason = ($('reassign-reason').value || '').trim();
   const msg = $('reassign-msg');
   if (!target) { msg.textContent = '请选择目标成员。'; return; }
+  // 停派成员不可选（#363）：陈旧选择仍指向停派成员时不提交，服务端同样会 409 拦截。
+  if (isDispatchPausedMember(target)) { msg.textContent = '该成员已暂停派活，无法改派。'; return; }
   if (!reason) { msg.textContent = '请填写改派原因（必填），否则不提交。'; return; }
   msg.textContent = '提交中…';
   try {
@@ -2033,6 +2065,8 @@ function isSilentMember(name){
   return isNaN(t) || (Date.now() - t > LIVENESS_SILENT_MS);
 }
 function memberOptionLabel(name){
+  // 停派成员在派发下拉里注明「停派中」（#363），优先于离线提示展示。
+  if (isDispatchPausedMember(name)) return name + '（停派中）';
   return isSilentMember(name) ? name + '（离线）' : name;
 }
 // 职位与派活联动（任务 #323）：成员下拉按职位筛选；带 position 的模板自动
@@ -2060,12 +2094,15 @@ function tplDefaultMember(tpl, visible){
   // 可见列表里没有时，退回可见首位（原有默认行为）；
   // 全员里都没有该职位成员时返回 null（不 preselect、不退回首位成员）。
   // 无 position 的模板：默认可见首位（原有行为）。
+  // 停派成员不做默认派发目标（#363）：先筛掉停派成员再按职位/默认选；
+  // 可见成员全停派时返回 null，不 preselect、不错派。
+  const avail = visible.filter(m => !isDispatchPausedMember(m));
   if (tpl && tpl.position) {
-    const hit = visible.find(m => tplMemberPosition(m) === tpl.position);
+    const hit = avail.find(m => tplMemberPosition(m) === tpl.position); // #363：只在未停派成员里找
     if (hit) return hit;
     if (!TPL_MEMBERS.some(m => tplMemberPosition(m) === tpl.position)) return null;
   }
-  return visible[0] || null;
+  return avail[0] || null; // #363：默认首位也只取未停派成员
 }
 let tplProfReq = 0;
 async function loadTplProfiles(){
@@ -2126,6 +2163,8 @@ function renderTemplates(){
         delete tplMember[t.id]; // 无该职位成员：不留任何选择，派发前须手动选成员
       }
     }
+    // 停派成员不可选（#363）：已选成员停派后清除选择，交给默认逻辑重选未停派成员。
+    if (sel && isDispatchPausedMember(sel)) { sel = ''; delete tplMember[t.id]; }
     const filter = tplFilter[t.id] || '';
     let memberOpts;
     if (!visible.length) {
@@ -2133,9 +2172,9 @@ function renderTemplates(){
     } else if (!posMatch && !sel) {
       // 无该职位成员且未手动选成员：占位选项 value 为空、处于选中态，不 preselect 任何成员
       memberOpts = '<option value="" selected>— 选择成员 —</option>' +
-        visible.map(m => `<option value="${m}">${esc(memberOptionLabel(m))}</option>`).join('');
+        visible.map(m => `<option value="${m}"${isDispatchPausedMember(m) ? ' disabled' : ''}>${esc(memberOptionLabel(m))}</option>`).join('');
     } else {
-      memberOpts = visible.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('');
+      memberOpts = visible.map(m => `<option value="${m}"${isDispatchPausedMember(m) ? ' disabled' : ''}${m === sel ? ' selected' : ''}>${esc(memberOptionLabel(m))}</option>`).join('');
     }
     const msg = tplMsg[t.id] || '';
     return `<div class="tpl" data-tpl="${t.id}">
@@ -2201,6 +2240,8 @@ async function dispatchTemplate(id){
   // 回退用可见列表内的默认/preselect 成员（而非全局首位），与下拉显示一致。
   const member = tplMember[id] || tplDefaultMember(tpl, visible);
   if (!member) { setMsg('请先选择成员再派发'); return; }
+  // 停派成员不可选（#363）：陈旧选择仍指向停派成员时不提交，服务端同样会 409 拦截。
+  if (isDispatchPausedMember(member)) { setMsg('该成员已暂停派活，无法派发'); return; }
   // 占位符填值（任务 #304）：有占位符时把填的值随 vars 一起 POST；缺值时
   // 在框内提示（空框标红 + 文案列出缺的名字）不提交；无占位符时不带 vars，
   // 派发行为与现在一致。数字校验在服务端（#291），非数字时服务端回 400。

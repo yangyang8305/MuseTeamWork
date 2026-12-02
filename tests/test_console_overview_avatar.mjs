@@ -1,5 +1,8 @@
 // 任务 #362 桩测试：总览成员卡片显示真实头像。
-// 运行：node tests/test_console_overview_avatar.mjs（在 work-362 目录下）
+// 运行：node tests/test_console_overview_avatar.mjs（仓库根目录布局：
+//   UI_FILE=console-v27.html、BASE_FILE=console-v26.html、
+//   SERVER_FILE=server-v27.mjs、SERVER_BASE_FILE=server-v26.mjs；
+//   总管 2026-12-02 按仓库布局改了四处路径，断言未动）
 // 不起服务端、不联网：读 console-v26.html，抽出内联 <script>，
 // 取其中的纯函数 esc / avatarInitial / avatarHtml（只依赖 avatarCache）
 // 在沙箱里跑桩数据断言；另做结构、接线、语法与 diff 范围检查。
@@ -18,10 +21,10 @@ process.on('unhandledRejection', () => { rejections++; });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, '..');
-const UI_FILE = path.join(WORK, 'console-v26.html');
-const BASE_FILE = path.join(WORK, 'console-v26-base.html'); // 中转共享区取回的 v26 基线原文（已核 sha256），勿用被改过的文件
-const SERVER_FILE = path.join(WORK, 'server-v26.mjs');
-const SERVER_BASE_FILE = path.join(WORK, 'server-v26-base.mjs');
+const UI_FILE = path.join(WORK, 'console-v27.html');
+const BASE_FILE = path.join(WORK, 'console-v26.html'); // v26 基线原文（仓库根，勿用被改过的文件）
+const SERVER_FILE = path.join(WORK, 'server-v27.mjs');
+const SERVER_BASE_FILE = path.join(WORK, 'server-v26.mjs'); // v26 基线服务端
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {

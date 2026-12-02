@@ -13,6 +13,7 @@ KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
 TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
 USAGE_FILE = os.environ.get("FLEET_USAGE_FILE",
                             os.path.join(HERE, "console", "usage.json"))
+CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
 
 
 def usage_guard(assignee):
@@ -75,6 +76,25 @@ def liveness_guard(assignee):
         return False, {"agent": assignee, "last_seen": last,
                        "silent_seconds": age}
     return False, {"warning": f"no agent named {assignee}, liveness guard skipped"}
+def pause_guard(assignee):
+    """停派守门（任务 #363）：读控制台 /api/state，目标成员 dispatchPaused
+    为真就停派。控制台读不到或成员不在列表时只告警、不拦截（与用量、
+    在岗两道守门的失败口径一致）。返回 (blocked, info)。"""
+    try:
+        req = urllib.request.Request(CONSOLE + "/api/state", method="GET")
+        with OPENER.open(req, timeout=10) as r:
+            state = json.loads(r.read().decode())
+    except Exception as ex:
+        return False, {"warning": f"console state unreadable ({ex}), pause guard skipped"}
+    for a in state.get("agents", []):
+        if a.get("name") == assignee:
+            if a.get("dispatchPaused") is True:
+                return True, {"agent": assignee, "dispatchPaused": True,
+                              "reason": "member dispatch paused in console, dispatch blocked"}
+            return False, {"agent": assignee, "dispatchPaused": False}
+    return False, {"warning": f"no agent named {assignee} in console state, pause guard skipped"}
+
+
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
 OPENER = urllib.request.build_opener(
@@ -115,7 +135,14 @@ def main(argv):
             print(json.dumps({"blocked": True, "usage_guard": info,
                               "liveness_guard": live_info}, ensure_ascii=False))
             raise SystemExit(4)
-        print(json.dumps({"guard": info, "liveness": live_info, "forced": force} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+        pause_blocked, pause_info = pause_guard(assignee)
+        if pause_blocked and not force:
+            print(json.dumps({"blocked": True, "usage_guard": info,
+                              "liveness_guard": live_info,
+                              "pause_guard": pause_info}, ensure_ascii=False))
+            raise SystemExit(5)
+        print(json.dumps({"guard": info, "liveness": live_info,
+                          "pause_guard": pause_info, "forced": force} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
                                                  "title": title, "body": body,
                                                  "assignee": assignee}), ensure_ascii=False))
     else:
