@@ -6,7 +6,7 @@ import sys
 import urllib.request
 from datetime import datetime, timezone
 
-BASE = "http://100.126.115.63:8377"
+BASE = os.environ.get("FLEET_BUS_BASE", "http://100.126.115.63:8377")
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
 TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
@@ -60,7 +60,8 @@ for m in msgs[:5]:
 try:
     ev = get(f"/api/events?limit=100")
     events = ev.get("events", [])
-    print(f"== headSeq {ev.get('headSeq')}, events returned {len(events)}")
+    head_seq = ev.get("headSeq")  # None until the relay (#378) sends it; still printed, no error
+    print(f"== headSeq {head_seq}, events returned {len(events)}")
     for e in events:
         if e.get("seq", 0) > since:
             print(f"  seq {e.get('seq')} {e.get('type')} {e.get('actor')} :: {str(e.get('summary',''))[:100]}")
