@@ -5,47 +5,55 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>舰队控制台</title>
 <style>
-  :root { --bg:#0e0c14; --panel:#17131f; --panel2:#1d1829; --line:#2a2138; --text:#ece8f5; --muted:#9b8fb5; --accent:#c9b8ff; --violet:#6716f3; --green:#7fe6ae; --amber:#ffd97a; --red:#ff9a9a; }
+  :root { color-scheme:dark; /* #371：全站原生控件按深色渲染，不留白底 */ --bg:#0e0c14; --panel:#17131f; --panel2:#1d1829; --line:#2a2138; --text:#ece8f5; --muted:#9b8fb5; --accent:#c9b8ff; --violet:#6716f3; --green:#7fe6ae; --amber:#ffd97a; --red:#ff9a9a; --maxw:1560px; /* #371：按 docs/ui-design.md 规范（#411），限宽 1560px，取代 #369 的 1440px；与 #407 约 1600px 冲突处以规范为准 */ }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:14px; }
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:#342a4d; border-radius:99px; } ::-webkit-scrollbar-track { background:transparent; }
 
-  header { position:sticky; top:0; z-index:40; display:flex; align-items:center; gap:12px; padding:10px 20px; background:rgba(14,12,20,.92); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header { position:sticky; top:0; z-index:40; display:flex; align-items:center; gap:12px; height:56px; padding:0 20px; /* #371：顶部栏 56px（规范第三节） */ background:rgba(14,12,20,.92); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); flex-wrap:wrap; }
   header h1 { font-size:17px; margin:0; } header .dot { width:10px; height:10px; border-radius:50%; background:#3ddc84; flex:none; }
   header span { color:var(--muted); font-size:13px; } header .right { margin-left:auto; display:flex; align-items:center; gap:10px; color:var(--muted); font-size:13px; }
   .hbtn { background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:8px; padding:4px 12px; font-size:13px; cursor:pointer; }
   .hbtn:hover { background:#2d2150; }
 
-  #alertbar { max-width:1400px; margin:12px auto 0; padding:0 20px; display:none; max-height:120px; overflow-y:auto; }
-  .alert { padding:8px 12px; border-radius:8px; font-size:14px; margin-bottom:6px; }
+  #alertbar { margin:0 0 16px; padding:0; display:none; max-height:360px; overflow-y:auto; /* #371：告警条放进 main 首行；120px 定高放宽到 360px，不截断 */ }
+  .alert { padding:8px 12px; border-radius:8px; font-size:14px; margin-bottom:6px; overflow-wrap:anywhere; word-break:break-word; /* #368：告警长标题/长串不断行顶出 */ }
   .alert.critical { background:#3a1515; border:1px solid #6b2323; }
   .alert.warning { background:#3a2c10; border:1px solid #6b5416; }
   .alert .lvl { font-weight:700; margin-right:6px; }
   .alert.critical .lvl { color:var(--red); } .alert.warning .lvl { color:var(--amber); }
 
-  nav.tabs { position:sticky; top:49px; z-index:39; background:rgba(14,12,20,.92); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); }
-  .tabs-in { max-width:1400px; margin:0 auto; padding:0 20px; display:flex; gap:4px; overflow-x:auto; }
+  nav.tabs { position:sticky; top:56px; z-index:39; /* #371：顶部栏改为 56px，导航跟随 */ background:rgba(14,12,20,.92); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); }
+  .tabs-in { max-width:var(--maxw); margin:0 auto; padding:0 20px; display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch; }
   .tab { background:none; border:none; border-bottom:2px solid transparent; color:var(--muted); font-size:14px; padding:10px 12px; cursor:pointer; white-space:nowrap; }
   .tab:hover { color:var(--text); }
   .tab.on { color:var(--text); border-bottom-color:var(--violet); font-weight:600; }
   .tab .bdg { display:inline-block; min-width:18px; text-align:center; padding:0 5px; border-radius:99px; background:#3a2c10; color:var(--amber); font-size:11px; margin-left:5px; vertical-align:1px; }
   .tab .bdg.zero { background:#241a3d; color:var(--muted); }
 
-  main { padding:16px 20px 28px; max-width:1400px; margin:0 auto; }
+  main { padding:16px 20px 28px; max-width:var(--maxw); margin:0 auto; }
   .pane { display:none; flex-direction:column; gap:16px; }
   .pane.on { display:flex; }
   section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
   section h2 { font-size:13px; letter-spacing:.08em; color:var(--muted); margin:0 0 10px; }
   section h3.sub { font-size:13px; color:var(--muted); margin:14px 0 6px; }
 
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
-  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 16px; }
+  /* #369：KPI 卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 4 列 */
+  .kpis { display:grid; grid-template-columns:1fr; gap:12px; }
+  @media (min-width:700px){ .kpis { grid-template-columns:repeat(2,1fr); } }
+  @media (min-width:1200px){ .kpis { grid-template-columns:repeat(4,1fr); } }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 16px; min-width:0; }
   .kpi .num { font-size:24px; font-weight:700; line-height:1.15; }
   .kpi .lbl { color:var(--muted); font-size:12px; margin-top:2px; }
   .kpi.warn .num { color:var(--amber); } .kpi.bad .num { color:var(--red); } .kpi.good .num { color:var(--green); }
 
-  .agents { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; }
-  .agent { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); }
+  /* #369：成员卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 4 列；卡片等高（grid 默认 stretch） */
+  .agents { display:grid; grid-template-columns:1fr; gap:12px; }
+  @media (min-width:700px){ .agents { grid-template-columns:repeat(2,1fr); } }
+  @media (min-width:1200px){ .agents { grid-template-columns:repeat(4,1fr); } }
+  .agent { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); min-width:0; overflow-wrap:anywhere; }
+  /* #369：成员卡当前任务最多 2 行、超出截断，不撑高卡片 */
+  .agent .cur { display:block; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; word-break:break-word; font-size:13px; }
   .agent .name { font-size:15px; font-weight:600; }
   .avatar { width:28px; height:28px; border-radius:50%; object-fit:cover; vertical-align:middle; margin-right:6px; }
   .avatar-sm { width:20px; height:20px; margin-right:4px; }
@@ -64,13 +72,14 @@
 
   .board { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
   @media (max-width:900px){ .board { grid-template-columns:1fr; } }
-  .col { display:flex; flex-direction:column; min-height:0; }
+  .col { display:flex; flex-direction:column; min-height:0; min-width:0; /* #368：grid 子项须 min-width:0，长标题才不会把列撑宽 */ }
   .col h3 { font-size:13px; margin:0 0 8px; color:var(--muted); flex:none; }
-  .col .items { overflow-y:auto; max-height:calc(100vh - 620px); min-height:120px; padding-right:4px; }
-  .task { padding:7px 8px; border:1px solid transparent; border-bottom:1px dashed var(--line); border-radius:6px; font-size:13px; cursor:pointer; }
+  .col .items { overflow-y:auto; max-height:calc(100vh - 620px); min-height:120px; padding-right:4px; min-width:0; }
+  .task { padding:7px 8px; border:1px solid transparent; border-bottom:1px dashed var(--line); border-radius:6px; font-size:13px; cursor:pointer; min-width:0; }
   .task:hover { background:var(--panel2); }
-  .task .ttl { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .task .ttl .t { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* #368：标题在卡片宽度内两行截断带省略号；min-width:0 让 flex 子项可收缩，长单词断行 */
+  .task .ttl { display:flex; justify-content:space-between; align-items:center; gap:8px; min-width:0; }
+  .task .ttl .t { font-weight:600; min-width:0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; word-break:break-word; }
   .task .rbtn { flex:none; background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer; }
   .task .rbtn:hover { background:#2d2150; }
   .task .meta { color:var(--muted); font-size:12px; margin-top:2px; }
@@ -79,7 +88,7 @@
   .scrollbox { overflow-y:auto; padding-right:4px; }
   #agents { max-height:360px; overflow-y:auto; padding-right:4px; }
   #member-detail { max-height:calc(100vh - 260px); overflow-y:auto; padding-right:4px; }
-  .ev { padding:5px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .ev { padding:5px 0; border-bottom:1px dashed var(--line); font-size:13px; overflow-wrap:anywhere; /* #368：长串内容不断行顶出 */ }
   .ev:last-child { border-bottom:none; }
   .ev .body { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; word-break:break-all; }
   .ev .body.open { display:block; }
@@ -95,6 +104,8 @@
   .review { padding:9px 8px; border-bottom:1px dashed var(--line); font-size:13px; border-radius:6px; }
   .review:hover { background:var(--panel2); }
   .review .rhead { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; }
+  .review .rhead > span { min-width:0; overflow-wrap:anywhere; /* #368：待审标题长串不断行 */ }
+  .review .rhead strong { overflow-wrap:anywhere; word-break:break-word; }
   .review .rres { color:var(--muted); font-size:12px; margin-top:3px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-all; }
   .review .rres.open { display:block; }
   .review .thumbs { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; }
@@ -108,7 +119,7 @@
   .tpl-form textarea { min-height:64px; resize:vertical; font-family:inherit; }
   .tpl-form .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .tpl { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); margin-bottom:8px; }
-  .tpl .tpl-title { font-weight:600; margin-top:2px; }
+  .tpl .tpl-title { font-weight:600; margin-top:2px; overflow-wrap:anywhere; word-break:break-word; /* #368 */ }
   .tpl .tpl-body { margin-top:2px; white-space:pre-wrap; word-break:break-all; }
   .tpl .tpl-row { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
   .tpl .tpl-vars { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
@@ -136,17 +147,20 @@
   #ws-upload-msg.err { color:#ff9a9a; }
   .vbtn { background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:99px; padding:1px 10px; font-size:12px; cursor:pointer; margin-left:6px; }
   .vrow { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:6px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .vrow > span { min-width:0; overflow-wrap:anywhere; /* #368：版本长文件名不断行顶出 */ }
   .vrow .restored { color:var(--accent); font-size:12px; }
   .report-msg.err { color:#ff9a9a; }
   .ar-msg.err { color:#ff9a9a; }
   #preview img, #preview video, .drawer img, .drawer video { max-width:100%; border-radius:8px; }
   #preview pre, .drawer pre { background:#0e0c14; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:60vh; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
-  table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; word-break:break-word; } th { color:var(--muted); font-size:12px; }
+  /* #369：表格只在自身容器内横向滚动 */
+  .tblwrap { overflow-x:auto; max-width:100%; }
 
   .fbtn { background:#241a3d; color:var(--accent); border:1px solid var(--line); border-radius:99px; padding:3px 12px; font-size:12px; cursor:pointer; margin-right:6px; }
   .fbtn.on { background:var(--violet); color:#fff; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; margin-top:10px; }
-  .card { border:1px solid var(--line); border-radius:10px; padding:8px; cursor:pointer; background:var(--panel2); }
+  .card { border:1px solid var(--line); border-radius:10px; padding:8px; cursor:pointer; background:var(--panel2); min-width:0; /* #368：grid 子项防撑宽 */ }
   .card:hover { border-color:var(--violet); }
   .card img { width:100%; border-radius:6px; display:block; } .card video { width:100%; border-radius:6px; display:block; }
   .card .cap { font-size:12px; margin-top:6px; word-break:break-all; }
@@ -156,11 +170,55 @@
   .drawer { position:fixed; top:0; right:0; height:100vh; width:min(620px,94vw); background:var(--panel); border-left:1px solid var(--line); z-index:51; transform:translateX(105%); transition:transform .18s ease; display:flex; flex-direction:column; }
   .drawer.open { transform:translateX(0); }
   .drawer .dhead { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); flex:none; }
-  .drawer .dhead .t { font-size:15px; font-weight:600; word-break:break-all; }
+  .drawer .dhead .t { font-size:15px; font-weight:600; word-break:break-all; min-width:0; overflow-wrap:anywhere; /* #368：flex 子项可收缩 */ }
   .drawer .dbody { padding:14px 16px; overflow-y:auto; font-size:13px; }
   .drawer .x { margin-left:auto; flex:none; }
   .drawer select, .drawer textarea { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; }
   .drawer textarea { min-height:64px; resize:vertical; font-family:inherit; width:100%; box-sizing:border-box; }
+
+  /* #369：手机视口——标签页栏可横向滚动、点按区域不小于 44px；输入字号 16px 防 iOS 聚焦缩放 */
+  @media (max-width:700px){
+    .tab { min-height:44px; padding:12px 14px; font-size:14px; }
+    .pbtn, .hbtn { min-height:44px; padding:8px 14px; }
+    .rbtn { min-height:36px; }
+    main { padding:12px 12px 24px; }
+    #alertbar, .tabs-in { padding:0 12px; }
+    header { padding:10px 12px; }
+    select, input[type="search"], input[type="text"], .tpl-form textarea { font-size:16px; }
+    input[type="search"] { min-width:0; width:100%; }
+    .toolbar { gap:8px; }
+  }
+
+  /* ===== #371：补完 #369 未反映的追加项（照 docs/ui-design.md 规范，#411） ===== */
+  /* 2) 全站表单控件统一深色（无 type 的 input 默认 text 也覆盖；文件选择框由 .filepick 接管） */
+  input, select, textarea { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; font-family:inherit; }
+  input::placeholder, textarea::placeholder { color:var(--muted); opacity:1; }
+  input:focus, select:focus, textarea:focus { outline:2px solid var(--accent); outline-offset:0; border-color:var(--accent); }
+  select { color-scheme:dark; }
+  /* 2) 自绘文件选择：原生 input 视觉隐藏（仍可聚焦/点 label 打开），按钮与全站 .pbtn 一致，旁显文件名 */
+  .filepick { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; cursor:pointer; }
+  .filepick input[type=file] { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; }
+  .filepick .filepick-btn { display:inline-block; }
+  .filepick .filepick-name { overflow-wrap:anywhere; word-break:break-all; }
+  .ws-upload input[type=file] { max-width:none; }
+  /* 4) 外壳：桌面端左侧导航 232px + 顶部栏 56px（规范第三节）；窄屏恢复顶部横向标签栏 */
+  .shell { display:block; }
+  @media (min-width:901px){
+    .shell { display:flex; align-items:flex-start; }
+    nav.tabs { position:sticky; top:56px; flex:0 0 232px; width:232px; height:calc(100vh - 56px); border-bottom:none; border-right:1px solid var(--line); }
+    .tabs-in { flex-direction:column; align-items:stretch; max-width:none; padding:12px 8px; overflow-x:visible; overflow-y:auto; gap:2px; }
+    .tab { text-align:left; border-bottom:none; border-left:2px solid transparent; border-radius:8px; padding:10px 12px; white-space:normal; }
+    .tab.on { border-left-color:var(--violet); background:var(--panel2); }
+    main { flex:1; min-width:0; }
+  }
+  /* 3) 多区块页面桌面多列排布（用量、看板 2 列，图表区通栏；单列只留窄屏） */
+  .pane .span2 { grid-column:1 / -1; }
+  @media (min-width:1200px){
+    .pane.on[data-pane="usage"], .pane.on[data-pane="board"] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
+    #member-detail { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 16px; align-items:start; }
+    #member-detail > .md-block { min-width:0; }
+    #member-detail > .md-head, #member-detail > .md-block.wide { grid-column:1 / -1; }
+  }
 </style>
 </head>
 <body>
@@ -170,7 +228,7 @@
   <span id="ws">连接中…</span>
   <span class="right"><span id="clock"></span><button class="hbtn" id="refresh-btn">刷新</button></span>
 </header>
-<div id="alertbar"></div>
+<div class="shell">
 <nav class="tabs"><div class="tabs-in">
   <button class="tab on" data-tab="overview">总览</button>
   <button class="tab" data-tab="alerts">告警</button>
@@ -185,6 +243,7 @@
   <button class="tab" data-tab="diagnosis">诊断快照</button>
 </div></nav>
 <main>
+  <div id="alertbar"></div>
   <div class="pane on" data-pane="overview">
     <div class="kpis" id="kpis"></div>
     <section><h2>当前告警</h2><div>当前告警 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条 <a class="xlink" id="alert-goto">查看告警 →</a></div></section>
@@ -202,7 +261,7 @@
         <button class="pbtn" id="sil-create">静默</button>
         <span class="muted" id="sil-msg"></span>
       </div>
-      <div class="scrollbox" id="sil-list" style="max-height:160px">—</div>
+      <div class="scrollbox" id="sil-list" style="max-height:320px">—</div>
     </section>
   </div>
 
@@ -213,7 +272,7 @@
   </div>
 
   <div class="pane" data-pane="board">
-    <section><h2>任务看板（点任务看轨迹）</h2>
+    <section class="span2"><h2>任务看板（点任务看轨迹）</h2>
     <div class="toolbar">
       <span class="muted">成员：</span><select id="board-agent"><option value="">全部</option><option value="worker-01">worker-01</option><option value="worker-02">worker-02</option></select>
       <input type="search" id="board-q" placeholder="搜标题 / 正文">
@@ -234,7 +293,7 @@
         <textarea id="tpl-body" placeholder="模板正文"></textarea>
         <div class="row"><button class="pbtn" id="tpl-create">新建模板</button><span class="muted" id="tpl-form-msg"></span></div>
       </div>
-      <div class="scrollbox" id="tpl-list" style="max-height:200px">—</div>
+      <div class="scrollbox" id="tpl-list" style="max-height:320px">—</div>
     </section>
     <section><h2>自动改派</h2>
       <div class="toolbar">
@@ -242,7 +301,7 @@
         <button class="pbtn" id="ar-toggle">关闭自动改派</button>
         <span class="muted ar-msg" id="ar-msg"></span>
       </div>
-      <div class="scrollbox" id="ar-history" style="max-height:100px">读取中…</div>
+      <div class="scrollbox" id="ar-history" style="max-height:320px">读取中…</div>
     </section>
   </div>
 
@@ -289,7 +348,7 @@
   <div class="pane" data-pane="workspace">
     <section><h2>共享工作区</h2>
       <div class="ws-upload" id="ws-upload">
-        <input type="file" id="ws-file">
+        <label class="filepick"><input type="file" id="ws-file"><span class="pbtn filepick-btn" role="button">选择文件</span><span class="muted filepick-name" id="ws-file-name">未选择文件</span></label>
         <button class="pbtn" id="ws-upload-btn" disabled>上传</button>
         <span class="muted" id="ws-upload-msg"></span>
       </div>
@@ -312,17 +371,17 @@
       <span class="muted">导出：</span><select id="report-format-usage"><option value="json">JSON</option><option value="csv">CSV</option></select>
       <button class="pbtn" id="report-btn-usage">导出报表</button>
       <span class="muted report-msg" id="report-msg-usage"></span>
-    </div><div class="scrollbox" id="usage" style="max-height:100px">—</div></section>
-    <section><h2>用量突增告警</h2><div class="scrollbox" id="usage-spike" style="max-height:48px"><span class="muted">读取中…</span></div></section>
-    <section><h2>共享工作区用量</h2><div class="scrollbox" id="ws-usage" style="max-height:100px">读取中…</div></section>
+    </div><div class="scrollbox" id="usage">—</div></section>
+    <section><h2>用量突增告警</h2><div class="scrollbox" id="usage-spike"> <!-- #371：48px 定高去掉，突增警告整条显示 --><span class="muted">读取中…</span></div></section>
+    <section><h2>共享工作区用量</h2><div class="scrollbox" id="ws-usage">读取中…</div></section>
     <section><h2>清理</h2>
       <div class="toolbar"><span class="muted">目录：</span><select id="ws-clean-dir"><option value="">请选择顶层目录</option></select>
       <span class="muted" id="ws-clean-msg"></span></div>
-      <div class="scrollbox" id="ws-clean-list" style="max-height:80px"><span class="muted">先选目录并列出超期文件。</span></div>
+      <div class="scrollbox" id="ws-clean-list" style="max-height:320px"> <!-- #371：80px -> 320px，给足当前条目高度再滚动 --><span class="muted">先选目录并列出超期文件。</span></div>
       <div style="margin-top:8px"><button class="pbtn" id="ws-clean-confirm" disabled>确认清理</button>
       <button class="pbtn" id="ws-clean-cancel">取消</button></div>
     </section>
-    <section><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="150" style="width:100%;height:150px;display:block"></canvas></section>
+    <section class="span2"><h2>用量历史曲线</h2><div class="muted" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas id="usage-chart" height="150" style="width:100%;height:150px;display:block"></canvas></section>
     <section><h2>最近动态</h2><div class="scrollbox" id="events" style="max-height:calc(100vh - 700px)">—</div></section>
   </div>
   <div class="pane" data-pane="diagnosis">
@@ -336,6 +395,7 @@
     <section><h2>成员详情</h2><div id="member-detail">—</div></section>
   </div>
 </main>
+</div>
 
 <div id="backdrop"></div>
 <aside class="drawer" id="drawer">
@@ -412,7 +472,7 @@ function avatarHtml(name, url, size){
   return `<span class="${cls} avatar-ph" title="${esc(name || '')}">${esc(avatarInitial(name))}</span>`;
 }
 function avatarUploadHtml(m){
-  return `<h3 class="sub">头像</h3><div class="ev"><label>上传头像 <input type="file" id="avatar-file" accept="image/*"></label> <button class="pbtn" id="avatar-upload">上传头像</button> <span id="avatar-msg" class="muted"></span><br><span class="muted">图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</span></div>`;
+  return `<div class="md-block"><h3 class="sub">头像</h3><div class="ev"><label class="filepick">上传头像 <input type="file" id="avatar-file" accept="image/*"><span class="pbtn filepick-btn" role="button">选择图片</span><span class="muted filepick-name" id="avatar-file-name">未选择文件</span></label> <button class="pbtn" id="avatar-upload">上传头像</button> <span id="avatar-msg" class="muted"></span><br><span class="muted">图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</span></div></div>`;
 }
 let avatarUploading = false; // 头像上传进行中标志，避免重复提交
 async function uploadAvatar(name){
@@ -463,7 +523,7 @@ function renderAgents(){
     const pauseTag = a.dispatchPaused ? '<span class="pill amber">停派中</span>' : '';
     return `<div class="agent">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}<br>
       <span class="muted">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</span><br>
-      <span style="font-size:13px">${tasks}</span>
+      <span class="cur">${tasks}</span>
       ${usage ? `<div class="muted" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="bar"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
@@ -549,11 +609,11 @@ function profileEditHtml(m, prof){
   const opts = `<option value="">未设</option>` + profilePositions.map(p => `<option value="${esc(p)}"${p === cur ? ' selected' : ''}>${esc(p)}</option>`).join('') +
     `<option value="__custom"${cur && !isPreset ? ' selected' : ''}>自定义…</option>`;
   const msg = profileSavedMsg; profileSavedMsg = '';
-  return `<h3 class="sub">成员档案</h3><div class="ev">` +
+  return `<div class="md-block"><h3 class="sub">成员档案</h3><div class="ev">` +
     `<label>显示名 <input id="profile-displayname" value="${esc((prof && prof.displayName) || (m.displayName !== m.name ? m.displayName : ''))}" placeholder="未填则显示系统名" style="width:180px"></label><br>` +
     `<label>职位 <select id="profile-position">${opts}</select> <input id="profile-position-custom" value="${esc(cur && !isPreset ? cur : '')}" placeholder="自定义职位" style="width:120px;${cur && !isPreset ? '' : 'display:none'}"></label><br>` +
     `<label>职责 <input id="profile-duty" value="${esc(prof && prof.duty ? prof.duty : '')}" placeholder="一句话职责" style="width:280px"></label><br>` +
-    `<button class="pbtn" id="profile-save">保存档案</button> <span id="profile-msg" class="muted">${esc(msg)}</span></div>`;
+    `<button class="pbtn" id="profile-save">保存档案</button> <span id="profile-msg" class="muted">${esc(msg)}</span></div></div>`;
 }
 async function saveProfile(name){
   const msg = $('profile-msg');
@@ -595,11 +655,11 @@ function soulEditHtml(m, soul){
   const dispatched = soul && soul.dispatchedAt ? jst(soul.dispatchedAt) : '—';
   const text = soul && typeof soul.soul === 'string' ? soul.soul : '';
   const dis = soul ? '' : ' disabled';
-  return `<h3 class="sub">SOUL</h3><div class="ev">` +
+  return `<div class="md-block wide"><h3 class="sub">SOUL</h3><div class="ev">` +
     `<div class="muted">下发状态：${esc(statusText)} · 最近下发：${esc(dispatched)}</div>` +
     `<textarea id="soul-text" rows="10" style="width:100%;box-sizing:border-box" placeholder="SOUL 全文"${dis}>${esc(text)}</textarea><br>` +
     `<button class="pbtn" id="soul-save"${dis}>保存 SOUL</button> <button class="pbtn" id="soul-dispatch"${dis}>一键下发</button> <span id="soul-msg" class="muted">${esc(msg)}</span>` +
-    (soul ? '' : `<br><span class="muted">SOUL 接口不可用，编辑与下发暂不可用。</span>`) + `</div>`;
+    (soul ? '' : `<br><span class="muted">SOUL 接口不可用，编辑与下发暂不可用。</span>`) + `</div></div>`;
 }
 async function saveSoul(name){
   const msg = $('soul-msg');
@@ -667,17 +727,17 @@ function renderMemberDetail(d, prof, soul){
   const duty = prof && prof.duty ? prof.duty : null;
   if (m.name) avatarCache[m.name] = m.avatarUrl || null; // 详情取回的头像记进缓存，供墙/看板/收件箱复用
   $('member-detail').innerHTML =
-    `<div style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? ' <span class="pill amber">停派中</span>' : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
-    `<div style="margin-bottom:10px"><button class="pbtn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button> <span id="dp-msg" class="muted">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
+    `<div class="md-head" style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? ' <span class="pill amber">停派中</span>' : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
+    `<div class="md-head" style="margin-bottom:10px"><button class="pbtn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button> <span id="dp-msg" class="muted">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
     profileEditHtml(m, prof) +
     avatarUploadHtml(m) +
     soulEditHtml(m, soul) +
-    `<h3 class="sub">在岗统计</h3><div class="ev">24小时在岗率 ${fmtUptime(d.uptime24h)} · 7天在岗率 ${fmtUptime(d.uptime7d)}<br><span class="muted">采样局限：只在有人打开控制台时采样（控制台刷新时记一笔），无人打开时无采样；在岗口径为采样时刻 lastSeen 距采样时刻≤10 分钟的采样占比；无采样时显示“暂无采样”。</span></div>` +
-    `<h3 class="sub">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="muted">无</span>') +
-    `<h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') +
-    `<h3 class="sub">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="ev"><span class="muted">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="muted">无</span>') +
-    `<h3 class="sub">用量历史曲线</h3><div class="muted" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas id="member-usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas>` +
-    `<h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}${b.vncUrl ? `<br><a href="${esc(b.vncUrl)}" data-vnc-open="1" target="_blank" rel="noopener">打开浏览器画面</a>` : ''}</div>`;
+    `<div class="md-block"><h3 class="sub">在岗统计</h3><div class="ev">24小时在岗率 ${fmtUptime(d.uptime24h)} · 7天在岗率 ${fmtUptime(d.uptime7d)}<br><span class="muted">采样局限：只在有人打开控制台时采样（控制台刷新时记一笔），无人打开时无采样；在岗口径为采样时刻 lastSeen 距采样时刻≤10 分钟的采样占比；无采样时显示“暂无采样”。</span></div></div>` +
+    `<div class="md-block"><h3 class="sub">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="muted">无</span>') + '</div>' +
+    `<div class="md-block"><h3 class="sub">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="muted">无</span>') + '</div>' +
+    `<div class="md-block"><h3 class="sub">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="ev"><span class="muted">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="muted">无</span>') + '</div>' +
+    `<div class="md-block wide"><h3 class="sub">用量历史曲线</h3><div class="muted" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas id="member-usage-chart" height="220" style="width:100%;height:220px;display:block"></canvas></div>` +
+    `<div class="md-block"><h3 class="sub">浏览器试点</h3><div class="ev">试点：${b.pilot ? '已开通' : '未试点'} · CDP 端口：${b.cdp != null ? esc(String(b.cdp)) : '—'}${b.note ? `<br><span class="muted">${esc(b.note)}</span>` : ''}${b.vncUrl ? `<br><a href="${esc(b.vncUrl)}" data-vnc-open="1" target="_blank" rel="noopener">打开浏览器画面</a>` : ''}</div></div>`;
   drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
   $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   // 成员档案编辑区事件：职位选“自定义…”时显示自定义输入；点保存调 POST /api/profiles。
@@ -688,6 +748,8 @@ function renderMemberDetail(d, prof, soul){
   // 头像上传区事件：点上传调 POST /api/avatar（#307）。
   const avBtn = $('avatar-upload');
   if (avBtn) avBtn.onclick = () => uploadAvatar(m.name || detailMember);
+  const avInput = $('avatar-file'); // #371：自绘文件选择按钮旁显示已选文件名
+  if (avInput) avInput.onchange = () => { const n = $('avatar-file-name'); if (n) n.textContent = (avInput.files && avInput.files[0]) ? avInput.files[0].name : '未选择文件'; };
   // SOUL 编辑区事件：点保存调 POST /api/soul；点下发调 POST /api/soul/dispatch（#313）。
   const soulSaveBtn = $('soul-save');
   if (soulSaveBtn) soulSaveBtn.onclick = () => saveSoul(m.name || detailMember);
@@ -728,11 +790,11 @@ function reassignTargetLabel(n){
 }
 function openReassign(id, current){
   const targets = reassignTargets(current);
-  openDrawer('改派任务 #' + id, `<table>
+  openDrawer('改派任务 #' + id, `<div class="tblwrap"><table>
       <tr><th style="width:80px">当前成员</th><td>${esc(current || '—')}</td></tr>
       <tr><th>目标成员</th><td><select id="reassign-target">${targets.map(n => `<option value="${esc(n)}"${isDispatchPausedMember(n) ? ' disabled' : ''}>${esc(reassignTargetLabel(n))}</option>`).join('')}</select></td></tr>
       <tr><th>改派原因</th><td><textarea id="reassign-reason" placeholder="必填：为什么改派"></textarea></td></tr>
-    </table>
+    </table></div>
     <div id="reassign-msg" class="muted" style="margin:8px 0"></div>
     <button class="hbtn" id="reassign-confirm">确认改派</button>
     <button class="hbtn" id="reassign-cancel">取消</button>`);
@@ -855,7 +917,7 @@ async function showTask(id){
     ];
     const evHtml = t.events.length ? t.events.map(e => `<div class="ev"><span class="muted">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`).join('') : '<span class="muted">无事件</span>';
     const msgHtml = t.messages.length ? t.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
-    $('drawer-body').innerHTML = `<table>${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table>
+    $('drawer-body').innerHTML = `<div class="tblwrap"><table>${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
       <h3 class="sub">事件时间线（${t.events.length} 条）</h3>${evHtml}
       <h3 class="sub">相关消息（${t.messages.length} 条）</h3>${msgHtml}`;
   } catch (e) { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
@@ -1102,12 +1164,12 @@ function showMessage(id){
   const m = inboxWindow.find(x => Number(x.id) === id);
   if (!m) return;
   markRead(id);
-  openDrawer('消息 #' + m.id, `<table>
+  openDrawer('消息 #' + m.id, `<div class="tblwrap"><table>
     <tr><th style="width:80px">发件人</th><td>${avatarHtml(m.from, m.avatarUrl)} ${esc(m.from)}</td></tr>
     <tr><th>收件人</th><td>${m.to ? esc(m.to) : '全体'}</td></tr>
     <tr><th>时间</th><td>${jst(m.at || m.createdAt)}</td></tr>
     <tr><th>紧急度</th><td>${urgencyOf(m) === 'urgent' ? '<span class="badge-urgent">紧急</span>' : '普通'}</td></tr>
-    </table><h3 class="sub">内容</h3><pre>${esc(m.body || '')}</pre>`);
+    </table></div><h3 class="sub">内容</h3><pre>${esc(m.body || '')}</pre>`);
   renderInbox();
 }
 function bindExpand(){
@@ -1211,6 +1273,8 @@ function fileToBase64(file){
 function wsUploadRefreshBtn(){
   const input = $('ws-file');
   $('ws-upload-btn').disabled = wsUploading || !(input.files && input.files[0]);
+  const nm = $('ws-file-name'); // #371：自绘文件选择按钮旁显示已选文件名
+  if (nm) nm.textContent = (input.files && input.files[0]) ? input.files[0].name : '未选择文件';
 }
 async function uploadWsFile(){
   const input = $('ws-file');
@@ -1310,8 +1374,8 @@ function preview(relPath, name){
 /* ---------- usage ---------- */
 function renderUsage(){
   const u = state.usage;
-  $('usage').innerHTML = `<table><tr><th>成员</th><th>本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th></tr>` +
-    (u.members || []).map(m => `<tr><td>${esc(m.name)}</td><td>${m.week_pct}%</td><td>${esc(m.extra)}</td><td>${esc(m.reset)}</td><td>${esc(m.asof)}</td></tr>`).join('') + `</table><div class="muted" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
+  $('usage').innerHTML = `<div class="tblwrap"><table><tr><th>成员</th><th>本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th></tr>` +
+    (u.members || []).map(m => `<tr><td>${esc(m.name)}</td><td>${m.week_pct}%</td><td>${esc(m.extra)}</td><td>${esc(m.reset)}</td><td>${esc(m.asof)}</td></tr>`).join('') + `</table></div><div class="muted" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
 }
 
 /* ---------- workspace usage & cleanup (#278) ---------- */
@@ -1343,8 +1407,8 @@ function renderWsUsage(){
   if (!wsUsageData) { box.innerHTML = '<span class="muted">读取中…</span>'; return; }
   const d = wsUsageData;
   box.innerHTML = `<div class="muted" style="margin-bottom:8px">总计 ${fmtBytes(d.totalBytes)} · ${d.totalFiles ?? '—'} 个文件</div>` +
-    `<table><tr><th>顶层目录</th><th>占用</th><th>文件数</th></tr>` +
-    ((d.dirs || []).map(x => `<tr><td>${esc(x.name)}</td><td>${fmtBytes(x.bytes)}</td><td>${x.files ?? '—'}</td></tr>`).join('') || '<tr><td colspan="3"><span class="muted">暂无目录</span></td></tr>') + `</table>`;
+    `<div class="tblwrap"><table><tr><th>顶层目录</th><th>占用</th><th>文件数</th></tr>` +
+    ((d.dirs || []).map(x => `<tr><td>${esc(x.name)}</td><td>${fmtBytes(x.bytes)}</td><td>${x.files ?? '—'}</td></tr>`).join('') || '<tr><td colspan="3"><span class="muted">暂无目录</span></td></tr>') + `</table></div>`;
   renderWsCleanDir();
 }
 async function loadWsUsage(){
@@ -1402,8 +1466,8 @@ function renderWsCleanList(){
   const old = wsOldFiles();
   if (old === null) { box.innerHTML = wsCleanupErr ? esc(wsCleanupErr) : '<span class="muted">读取中…</span>'; if (btn) btn.disabled = true; return; }
   box.innerHTML = old.length
-    ? `<div class="muted" style="margin-bottom:6px">${esc(wsCleanupDir)} 下超过 ${WS_CLEAN_DAYS} 天的文件（${old.length} 个）：</div><table><tr><th>路径</th><th>大小</th><th>时间</th></tr>` +
-      old.map(f => `<tr><td>${esc(f.path)}</td><td>${fmtBytes(f.size)}</td><td>${esc(f.mtime ? jst(f.mtime) : '—')}</td></tr>`).join('') + `</table>`
+    ? `<div class="muted" style="margin-bottom:6px">${esc(wsCleanupDir)} 下超过 ${WS_CLEAN_DAYS} 天的文件（${old.length} 个）：</div><div class="tblwrap"><table><tr><th>路径</th><th>大小</th><th>时间</th></tr>` +
+      old.map(f => `<tr><td>${esc(f.path)}</td><td>${fmtBytes(f.size)}</td><td>${esc(f.mtime ? jst(f.mtime) : '—')}</td></tr>`).join('') + `</table></div>`
     : `<span class="muted">${esc(wsCleanupDir)} 下没有超过 ${WS_CLEAN_DAYS} 天的文件。</span>`;
   if (btn) btn.disabled = wsCleaning || !old.length;
 }
@@ -1644,7 +1708,7 @@ async function loadProject(name){
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
     const filesHtml = p.files.length ? p.files.map(f => `<div class="file" data-file="${esc(f.path)}" data-name="${esc(f.name)}">📄 ${esc(f.path)} <span class="muted">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="muted">无文件</span>';
-    const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task" data-task="${t.id}"><div class="ttl">#${t.id} ${esc(t.title)} <span class="pill">${statusMap[t.status] || t.status}</span></div><div class="meta">${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</div>${t.result ? `<div class="res">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="muted">无相关任务</span>';
+    const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task" data-task="${t.id}"><div class="ttl"><span class="t">#${t.id} ${esc(t.title)}</span><span class="pill">${statusMap[t.status] || t.status}</span></div><div class="meta">${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</div>${t.result ? `<div class="res">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="muted">无相关任务</span>';
     const msgHtml = p.messages.length ? p.messages.map(m => `<div class="ev"><span class="muted">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="muted">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub" style="margin-top:0">文件（${p.files.length}）</h3>${filesHtml}
       <h3 class="sub">相关任务（${p.tasks.length}）</h3>${tasksHtml}
@@ -1964,8 +2028,8 @@ async function loadDiagnosis(){
 }
 function diagListHtml(list){
   if (!list.length) return '<span class="muted">暂无诊断快照</span>';
-  return `<table><tr><th>时间</th><th>成员</th><th>原任务号</th><th>trigger</th><th>新任务号</th></tr>` +
-    list.map(s => `<tr class="diag-row" data-file="${esc(s.file)}" style="cursor:pointer"><td>${jst(s.at)}</td><td>${esc(s.agent || '—')}</td><td>${s.taskId != null ? '#' + s.taskId : '—'}</td><td>${esc(s.trigger || '—')}</td><td>${s.newTaskId != null ? '#' + s.newTaskId : '—'}</td></tr>`).join('') + `</table>`;
+  return `<div class="tblwrap"><table><tr><th>时间</th><th>成员</th><th>原任务号</th><th>trigger</th><th>新任务号</th></tr>` +
+    list.map(s => `<tr class="diag-row" data-file="${esc(s.file)}" style="cursor:pointer"><td>${jst(s.at)}</td><td>${esc(s.agent || '—')}</td><td>${s.taskId != null ? '#' + s.taskId : '—'}</td><td>${esc(s.trigger || '—')}</td><td>${s.newTaskId != null ? '#' + s.newTaskId : '—'}</td></tr>`).join('') + `</table></div>`;
 }
 function renderDiagnosis(){
   const list = diagSnaps || [];
@@ -1991,7 +2055,7 @@ function diagSnapshotHtml(s){
   const evs = Array.isArray(s.recentEvents) ? s.recentEvents : [];
   const beats = Array.isArray(s.heartbeatTail) ? s.heartbeatTail : [];
   const opens = Array.isArray(s.openTasks) ? s.openTasks : [];
-  return `<table>${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${esc(rw[1])}</td></tr>`).join('')}</table>` +
+  return `<div class="tblwrap"><table>${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${esc(rw[1])}</td></tr>`).join('')}</table></div>` +
     `<h3 class="sub">最近事件（${evs.length} 条）</h3>` + (evs.length
       ? evs.map(e => `<div class="ev"><span class="muted">${jst(e.at)}</span> <strong>${esc(e.actor || '')}</strong> ${esc(e.type || '')} ${esc(e.summary || '')}</div>`).join('')
       : '<span class="muted">无</span>') +
