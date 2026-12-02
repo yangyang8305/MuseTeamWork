@@ -1901,8 +1901,8 @@ let alertHistory = null;
 let silences = null;
 let silKind = '';
 let histReq = 0, silReq = 0;
-function alertRowHtml(h, lastCell){
-  return `<tr><td class="ident"><strong>${esc(h.kind || '')}</strong></td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="nowrap text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="nowrap text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="nowrap text-dim">${lastCell}</td></tr>`;
+function alertRowHtml(h, lastCell, extraCell){
+  return `<tr><td class="ident"><strong>${esc(h.kind || '')}</strong></td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="nowrap text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="nowrap text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="nowrap text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');
@@ -1913,7 +1913,7 @@ function renderAlertHistory(){
   renderSilKindOptions();
   if (!alertHistory.length) { box.innerHTML = '<span class="text-dim">暂无告警历史</span>'; renderAlertExtras(); return; }
   box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
-    alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + esc(fmtTs(h.clearedAt)) : '进行中')).join('') + `</table></div>`;
+    alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + esc(fmtTs(h.clearedAt)) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
   renderAlertExtras();
 }
 function fmtDurMs(ms){
@@ -1929,8 +1929,9 @@ function renderAlertExtras(){
   if (!Array.isArray(alertHistory)) return;
   const active = alertHistory.filter(h => !h.clearedAt);
   if (act) act.innerHTML = active.length
-    ? `<div class="table-scroll"><table class="data-table"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))))).join('') + `</table></div>`
+    ? `<div class="table-scroll"><table class="data-table"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
     : '<span class="text-dim">当前没有未清除的告警</span>';
+  if (act) act.querySelectorAll('[data-alert-clear]').forEach(el => el.onclick = () => clearAlert(el.dataset.alertClear, el.dataset.alertLabel || ''));
   if (stats) {
     const byKind = {}, byAgent = {};
     alertHistory.forEach(h => { byKind[h.kind || '—'] = (byKind[h.kind || '—'] || 0) + 1; byAgent[h.agent || '—'] = (byAgent[h.agent || '—'] || 0) + 1; });
@@ -1940,6 +1941,20 @@ function renderAlertExtras(){
     const agRows = top(byAgent, 5).map(([k, v]) => `<div class="line-item"><strong>${esc(k)}</strong> <span class="text-dim">${v} 条</span></div>`).join('');
     stats.innerHTML = `<div>历史共 <strong>${alertHistory.length}</strong> 条 · 未清除 <strong>${active.length}</strong> 条 · 已清除 <strong>${alertHistory.length - active.length}</strong> 条</div><h3 class="sub-title">按类型</h3>${rows}<h3 class="sub-title">按成员</h3>${agRows}`;
   }
+}
+/* 任务 #406：手动清除单条当前告警。按历史记录的 fingerprint 调
+   POST /api/alerts/clear，成功后刷新当前告警与历史（该条消失、
+   历史记 clearedAt 与“手动”）；触发条件仍在时不重新出现，条件
+   消失后若再次触发会重新出现。失败弹框提示，不改本地状态。 */
+async function clearAlert(fingerprint, label){
+  if (!fingerprint) return;
+  if (!confirm('确定手动清除这条告警吗？\n' + (label || fingerprint) + '\n触发条件仍在时不会重新出现；条件消失后若再次触发会重新出现。')) return;
+  try {
+    const r = await fetch('/api/alerts/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('清除失败（' + r.status + '）')); }
+    await loadAlerts();
+    await loadAlertHistory();
+  } catch (e) { alert('清除告警失败：' + e.message); }
 }
 function renderSilKindOptions(){
   const sel = $('sil-kind');

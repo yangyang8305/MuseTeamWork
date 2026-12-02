@@ -143,6 +143,10 @@ const REVIEWS_FILE = path.join(DIR, "reviews.json");
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
+// 任务 #406：手动清除记录（alerts-cleared.json，数组，每条
+// {fingerprint, level, kind, agent, taskId, title, clearedAt, clearedBy,
+// clearedHow: "manual"}）；只存控制台目录，不写中转数据文件。
+const ALERTS_CLEARED_FILE = path.join(DIR, "alerts-cleared.json");
 const AUDIT_FILE = path.join(DIR, "audit.json");
 const AVATARS_DIR = path.join(DIR, "avatars");
 const AVATAR_MAX_BYTES = 512 * 1024; // 解码后头像上限 512KB（任务 #310）
@@ -406,6 +410,72 @@ function readSilences() {
 function writeSilences(list) {
   fs.writeFileSync(ALERTS_SILENCE_FILE, JSON.stringify(list, null, 2));
 }
+// 任务 #406：手动清除记录的读写（文件不存在或内容无效时视为空数组）。
+function readClears() {
+  try {
+    const v = JSON.parse(fs.readFileSync(ALERTS_CLEARED_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeClears(list) {
+  fs.writeFileSync(ALERTS_CLEARED_FILE, JSON.stringify(list, null, 2));
+}
+// 任务 #406：手动清除一台当前告警。标识沿用现有指纹
+// level:kind:agent[:taskId]（与历史、alert_push 去重同一规则；
+// /api/alerts 返回的每条告警自带 fingerprint 字段，界面直接用它）。
+// 返回 {ok:true, cleared}；不存在回 {ok:false, status:404}；
+// 已清除过回 {ok:true, alreadyCleared:true}（幂等，不重复记审计）。
+// 清除后：历史记录记 clearedAt + clearedHow "manual" + clearedBy；
+// 审计记一条 alert.clear（actor 取 by、缺失时默认“总管”）。
+// 重新出现语义：清除记录只在触发条件持续存在期间抑制该告警；
+// 条件消失后清除记录失效，若之后再次触发则作为新告警重新出现
+// （见 visibleAlerts 的过期清理）。
+function clearAlert(fingerprint, by) {
+  const fp = typeof fingerprint === "string" ? fingerprint.trim() : "";
+  if (!fp) return { ok: false, status: 400, error: "need fingerprint" };
+  const actor = typeof by === "string" && by.trim() ? by.trim().slice(0, 20) : "总管";
+  const now = new Date().toISOString();
+  const found = computeAlerts().alerts.find((a) => alertFingerprint(a) === fp);
+  if (!found) return { ok: false, status: 404, error: "no alert" };
+  const clears = readClears();
+  const prev = clears.find((c) => c.fingerprint === fp);
+  if (prev) return { ok: true, alreadyCleared: true, cleared: prev };
+  const record = { fingerprint: fp, level: found.level, kind: found.kind,
+    agent: found.agent ?? null, taskId: alertTaskId(found),
+    title: found.title || "", clearedAt: now, clearedBy: actor, clearedHow: "manual" };
+  clears.push(record);
+  writeClears(clears);
+  const history = readAlertsHistory();
+  const rec = history.find((h) => h.fingerprint === fp);
+  if (rec) {
+    rec.clearedAt = now;
+    rec.clearedHow = "manual";
+    rec.clearedBy = actor;
+  } else {
+    history.push({ fingerprint: fp, level: found.level, kind: found.kind,
+      agent: found.agent ?? null, taskId: alertTaskId(found),
+      firstSeen: found.at || now, lastSeen: now, clearedAt: now,
+      clearedHow: "manual", clearedBy: actor, count: 1 });
+  }
+  writeAlertsHistory(history);
+  appendAudit("alert.clear", `alert:${fp}`,
+    `手动清除：${found.title || fp}（${found.level} ${found.kind} ${found.agent ?? ""}）`, actor);
+  return { ok: true, cleared: record };
+}
+// 任务 #406：从当前告警集里去掉已手动清除的条目。清除记录的过期清理：
+// 指纹已不在当前告警集里（触发条件已消失）时删掉该条清除记录——
+// 条件消失后记录失效，若之后再次触发则作为新告警重新出现；
+// 条件持续存在时记录保留，告警不重新出现。只在有过期记录时写文件。
+function visibleAlerts(alerts) {
+  const list = Array.isArray(alerts) ? alerts : [];
+  const clears = readClears();
+  if (!clears.length) return list;
+  const current = new Set(list.map((a) => alertFingerprint(a)));
+  const live = clears.filter((c) => current.has(c.fingerprint));
+  if (live.length !== clears.length) writeClears(live);
+  const hidden = new Set(live.map((c) => c.fingerprint));
+  return list.filter((a) => !hidden.has(alertFingerprint(a)));
+}
 // 操作审计日志（任务 #251）：只存控制台目录 audit.json（数组，
 // 每条 {at, actor, action, target, detail}）；文件不存在或内容无效时视为空数组。
 // 模板派发、评审过审/驳回、静默建/删、任务改派成功后各记一条；失败操作不记。
@@ -441,6 +511,7 @@ function listAudit(limit) {
 }
 // 每次算 /api/alerts 时更新历史：仍在报的只更新 lastSeen/count（clearedAt
 // 清回 null，复发也按此处理）；本轮已消失的写 clearedAt 并保留记录。
+// 任务 #406：自动消失的记 clearedHow "auto"（手动清除的由 clearAlert 记 "manual"）。
 function updateAlertsHistory(alerts, now) {
   const history = readAlertsHistory();
   const byFp = new Map(history.map((h) => [h.fingerprint, h]));
@@ -463,7 +534,15 @@ function updateAlertsHistory(alerts, now) {
     }
   }
   for (const h of history) {
-    if (!current.has(h.fingerprint) && !h.clearedAt) h.clearedAt = now;
+    if (!current.has(h.fingerprint) && !h.clearedAt) {
+      h.clearedAt = now;
+      // 任务 #406：自动清除也记方式 "auto"（只加元数据，清除逻辑不变），
+      // 避免手动清除后重现、再自动消失的记录仍残留上次的 "manual"；
+      // 手动清除过的记录若条件消失时仍在抑制中（clearedAt 已有值），
+      // 本分支不触发，clearedHow 保持 "manual" 不变。
+      h.clearedHow = "auto";
+      delete h.clearedBy;
+    }
   }
   writeAlertsHistory(history);
   return history;
@@ -518,7 +597,9 @@ function listAlertsHistory() {
 // 失败只记日志、不抛错，不影响本轮自动改派与控制台本身。
 function sampleAlertsHistory(alerts, nowISO) {
   try {
-    const list = alerts ?? computeAlerts().alerts;
+    // 任务 #406：采样先去掉已手动清除的条目，否则定时采样会把
+    // clearedAt 清回 null、把手动清除又记回“进行中”。
+    const list = visibleAlerts(alerts ?? computeAlerts().alerts);
     const now = nowISO ?? new Date(Date.now()).toISOString();
     updateAlertsHistory(list, now);
     return { ok: true, sampled: list.length };
@@ -1144,16 +1225,22 @@ function computeAlerts() {
   }
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
+  // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]），
+  // 界面手动清除时直接用它调接口，不用再从标题里解析任务号。
+  for (const a of alerts) a.fingerprint = alertFingerprint(a);
   return { alerts, alertAt, now };
 }
 function buildAlerts() {
   applyUsageAutoPause();
   const { alerts, alertAt, now } = computeAlerts();
   // 任务 #245：每次算告警都记历史（仍在报的更新、消失的写 clearedAt）。
-  updateAlertsHistory(alerts, new Date(now).toISOString());
-  return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: alerts.length,
-    critical: alerts.filter((a) => a.level === "critical").length,
-    warning: alerts.filter((a) => a.level === "warning").length, alerts };
+  // 任务 #406：手动清除的告警不进当前列表与历史采样（仍在报的只更新
+  // lastSeen/count 的逻辑不变；被清除的在历史里保持 clearedAt）。
+  const visible = visibleAlerts(alerts);
+  updateAlertsHistory(visible, new Date(now).toISOString());
+  return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: visible.length,
+    critical: visible.filter((a) => a.level === "critical").length,
+    warning: visible.filter((a) => a.level === "warning").length, alerts: visible };
 }
 
 function taskTimeline(id) {
@@ -1978,6 +2065,33 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true, deleted }));
   }
+  // 任务 #406：手动清除单条当前告警。POST /api/alerts/clear，
+  // 入参 {fingerprint, by}（fingerprint 即 /api/alerts 每条自带的
+  // level:kind:agent[:taskId]；by 缺失时审计 actor 默认“总管”）。
+  // 成功回 {ok:true, cleared}；重复清除回 {ok:true, alreadyCleared:true}；
+  // 指纹不在当前告警里回 404 {"error":"no alert"}；缺指纹回 400；
+  // 写文件失败回 502。不动触发条件与静默功能。
+  if (url.pathname === "/api/alerts/clear" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      if (!nonEmptyString(input.fingerprint)) {
+        res.writeHead(400); return res.end('{"error":"need fingerprint"}');
+      }
+      let result;
+      try {
+        result = clearAlert(input.fingerprint.trim(), auditActor(input));
+      } catch (e) {
+        console.error("alert clear failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "alert clear failed" }));
+      }
+      if (!result.ok) {
+        res.writeHead(result.status || 400);
+        return res.end(JSON.stringify({ error: result.error }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result));
+    });
+    return;
+  }
   if (url.pathname === "/api/task") {
     const tl = taskTimeline(Number(url.searchParams.get("id")));
     if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
@@ -2688,7 +2802,8 @@ const server = http.createServer((req, res) => {
 // 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
 // 直接运行（node server.mjs）时行为不变。
 export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, updateAlertsHistory,
-  alertFingerprint, alertTaskId, listAlertsHistory, soulDispatchBody, soulView, wsSearch,
+  alertFingerprint, alertTaskId, listAlertsHistory, clearAlert, visibleAlerts,
+  soulDispatchBody, soulView, wsSearch,
   sampleUptime, appendHeartbeatSamples, memberUptime };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
