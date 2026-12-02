@@ -151,6 +151,11 @@ span.avatar{border:1px solid var(--border)}
 /* ---------- 表格 ---------- */
 .table-scroll{overflow-x:auto;min-width:0;scrollbar-width:thin}
 .table-scroll table.data-table{width:max-content;min-width:100%}
+/* #410 #7：告警历史表在桌面端按容器宽排布（首次/最后/清除列可换行），
+   1600 下不横向滚动即可看全清除列时间戳；窄屏仍保持横向滚动。 */
+@media (min-width:1000px){
+  .table-scroll table.data-table.data-table--alerts{width:100%}
+}
 table.data-table{border-collapse:collapse;width:100%;font-size:13px}
 table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-weight:500;padding:6px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 table.data-table td{padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:top}
@@ -201,9 +206,12 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .file-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-bottom:1px solid var(--border);cursor:pointer;overflow-wrap:anywhere}
 .file-row:hover{background:var(--surface-2)}
 .file-row .file-size{color:var(--text-3);font-size:12px;white-space:nowrap}
-.file-row .btn{margin-left:auto}
+/* #410 #21：版本按钮不折行、不被 flex 压窄；收窄由文件名单行负责（可任意处断行） */
+.file-row .btn{margin-left:auto;white-space:nowrap;flex-shrink:0}
 .file-row.is-new{background:var(--ok-bg)}
-.new-tag{background:var(--ok-bg);color:var(--ok-ink);border-radius:999px;font-size:12px;padding:0 8px;line-height:20px}
+.new-tag{background:var(--ok-bg);color:var(--ok-ink);border-radius:999px;font-size:12px;padding:0 8px;line-height:20px;white-space:nowrap}
+/* #410 #17：项目页长文件名单行省略（title 给完整路径），元信息同行不碰撞 */
+.project-file-row .project-file-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .preview-pane{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px;min-height:320px}
 .preview-pane img,.preview-pane video{max-width:100%;border-radius:var(--radius-ctl)}
 .output-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
@@ -592,17 +600,32 @@ function avatarHtml(name, url, size){
   if (u) return `<img class="${cls}" src="${esc(u)}" alt="${esc(name || '')}的头像">`;
   return `<span class="${cls}" title="${esc(name || '')}">${esc(avatarInitial(name))}</span>`;
 }
-function avatarUploadHtml(m){
-  return `<div class="detail-block"><h3 class="sub-title">头像</h3><div class="toolbar" style="margin:0"><label class="file-picker"><input type="file" id="avatar-file" accept="image/*"><span class="btn" role="button">选择图片</span><span class="file-picker-name" id="avatar-file-name">未选择文件</span></label><button class="btn" id="avatar-upload">上传头像</button><span id="avatar-msg" class="text-dim"></span></div><div class="text-dim" style="margin-top:6px">仅支持图片（png/jpg/webp/gif），不超过 10MB；图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</div></div>`;
-}
 let avatarUploading = false;
+let avatarMsgText = '';
+let avatarMsgName = '';
+function avatarUploadHtml(m){
+  // 任务 #408：头像上传的超限 / 类型错误提示存在重渲染之外的变量里，
+  // 否则 10 秒主刷新（refresh → loadMemberDetail → renderMemberDetail）
+  // 重建 #member-detail 会把 #avatar-msg 内的文字清掉。提示按成员名
+  // 区分（切到别的成员不串台），一直保留到手动关闭或下一次上传尝试；
+  // 与 profileSavedMsg 的“读一次即清”不同：提示要经得住多次主刷新，
+  // 且只存一份、重渲染也不会叠加。成功 / 上传中 / 失败提示仍走原路
+  // （只写 DOM、不进这里），行为不变。
+  const who = m.name || detailMember;
+  const saved = (avatarMsgName === who && avatarMsgText) ? avatarMsgText : '';
+  const msgHtml = saved
+    ? `<span id="avatar-msg" class="text-dim">${esc(saved)}</span> <button class="btn btn--small" id="avatar-msg-x" title="关闭提示">×</button>`
+    : `<span id="avatar-msg" class="text-dim"></span>`;
+  return `<div class="detail-block"><h3 class="sub-title">头像</h3><div class="toolbar" style="margin:0"><label class="file-picker"><input type="file" id="avatar-file" accept="image/*"><span class="btn" role="button">选择图片</span><span class="file-picker-name" id="avatar-file-name">未选择文件</span></label><button class="btn" id="avatar-upload">上传头像</button>${msgHtml}</div><div class="text-dim" style="margin-top:6px">仅支持图片（png/jpg/webp/gif），不超过 10MB；图片以 base64 JSON {name, data} 上传到服务端（POST /api/avatar），成功后刷新显示。</div></div>`;
+}
 async function uploadAvatar(name){
   const input = $('avatar-file');
   const f = input && input.files && input.files[0];
   const msg = $('avatar-msg');
+  avatarMsgText = ''; avatarMsgName = '';
   if (!f) { if (msg) msg.textContent = '请先选择图片文件'; return; }
-  if (f.size > MAX_UPLOAD_BYTES) { if (msg) msg.textContent = '图片超过 10MB（已选 ' + (f.size / 1048576).toFixed(1) + 'MB），请换一张更小的图片'; return; }
-  if (!/^image\//.test(f.type || '') && !/\.(png|jpe?g|webp|gif)$/i.test(f.name || '')) { if (msg) msg.textContent = '请选择图片文件（png/jpg/webp/gif），当前文件不是图片'; return; }
+  if (f.size > MAX_UPLOAD_BYTES) { avatarMsgText = '图片超过 10MB（已选 ' + (f.size / 1048576).toFixed(1) + 'MB），请换一张更小的图片'; avatarMsgName = name; if (msg) msg.textContent = avatarMsgText; return; }
+  if (!/^image\//.test(f.type || '') && !/\.(png|jpe?g|webp|gif)$/i.test(f.name || '')) { avatarMsgText = '请选择图片文件（png/jpg/webp/gif），当前文件不是图片'; avatarMsgName = name; if (msg) msg.textContent = avatarMsgText; return; }
   if (avatarUploading) return;
   avatarUploading = true;
   if (msg) msg.textContent = '上传中…';
@@ -847,6 +870,8 @@ function renderMemberDetail(d, prof, soul){
   if (saveBtn) saveBtn.onclick = () => saveProfile(m.name || detailMember);
   const avBtn = $('avatar-upload');
   if (avBtn) avBtn.onclick = () => uploadAvatar(m.name || detailMember);
+  const avMsgX = $('avatar-msg-x');
+  if (avMsgX) avMsgX.onclick = () => { avatarMsgText = ''; avatarMsgName = ''; const m2 = $('avatar-msg'); if (m2) m2.textContent = ''; avMsgX.remove(); };
   const avInput = $('avatar-file');
   if (avInput) avInput.onchange = () => { const n = $('avatar-file-name'); if (n) n.textContent = (avInput.files && avInput.files[0]) ? avInput.files[0].name : '未选择文件'; };
   const soulSaveBtn = $('soul-save');
@@ -1723,7 +1748,7 @@ async function loadProject(name){
     if (!r.ok) throw new Error('项目不存在');
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
-    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span>📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
+    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
     const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task-card" data-task="${t.id}"><div class="task-card__title"><span class="t">#${t.id} ${esc(t.title)}</span><span class="badge">${statusMap[t.status] || t.status}</span></div><div class="task-card__meta"><span>${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</span></div>${t.result ? `<div class="task-card__result">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="text-dim">无相关任务</span>';
     const msgHtml = p.messages.length ? p.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub-title">文件（${p.files.length}）</h3>${filesHtml}
@@ -1837,16 +1862,31 @@ $('review-q').addEventListener('input', () => { reviewPage = 0; renderReview(); 
 /* ---------- 告警 ---------- */
 let currentAlerts = [];
 /* P1P2 #393 #23：用量页同一告警只留一处——用量突增告警在用量页只由右侧
-   「用量突增告警」卡片呈现，顶部横幅在用量页暂不重复显示；切出用量页即恢复 */
+   「用量突增告警」卡片呈现，顶部横幅在用量页暂不重复显示；切出用量页即恢复
+   #410 根因修复：之前只按 activeTab 变量过滤，activeTab 只在 switchTab 里
+   更新；不经过 switchTab 的切页（如直接改 .page 的 is-active 类）会让它与
+   DOM 实际可见页脱节，横幅不过滤、10 秒主刷新又按脱节的值重渲染，重复自我
+   维持。现以 DOM 实际可见页为准，activeTab 只作无可见页时的兜底。
+   另加 MutationObserver：不经过 switchTab 的切页也会改 .page 的
+   is-active 类，监听到类变化就立即重渲染横幅，横幅状态始终与实际可
+   见页一致（不等 10 秒主刷新）。 */
+function visiblePane(){
+  const p = document.querySelector('.page.is-active');
+  return p ? p.dataset.pane : activeTab;
+}
 function renderAlertbar(){
   const bar = $('alertbar');
   if (!bar) return;
-  const shown = activeTab === 'usage'
+  const shown = visiblePane() === 'usage'
     ? currentAlerts.filter(x => x.kind !== '用量突增')
     : currentAlerts;
   bar.innerHTML = shown.length
     ? shown.map(x => `<div class="notice ${x.level === 'critical' ? 'notice--critical' : 'notice--warning'}"><span class="notice-level">${x.level === 'critical' ? '严重' : '注意'}</span><strong>${esc(x.title)}</strong><br><span class="text-dim">${esc(x.detail || '')}</span></div>`).join('')
     : '';
+}
+if (typeof MutationObserver !== 'undefined') {
+  const paneObserver = new MutationObserver(() => renderAlertbar());
+  document.querySelectorAll('.page').forEach(p => paneObserver.observe(p, { attributes: true, attributeFilter: ['class'] }));
 }
 async function loadAlerts(){
   try {
@@ -1902,7 +1942,7 @@ let silences = null;
 let silKind = '';
 let histReq = 0, silReq = 0;
 function alertRowHtml(h, lastCell, extraCell){
-  return `<tr><td class="ident"><strong>${esc(h.kind || '')}</strong></td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="nowrap text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="nowrap text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="nowrap text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
+  return `<tr><td class="ident"><strong>${esc(h.kind || '')}</strong></td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');
@@ -1912,7 +1952,7 @@ function renderAlertHistory(){
   if (hc) hc.textContent = alertHistory.length;
   renderSilKindOptions();
   if (!alertHistory.length) { box.innerHTML = '<span class="text-dim">暂无告警历史</span>'; renderAlertExtras(); return; }
-  box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
+  box.innerHTML = `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
     alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + esc(fmtTs(h.clearedAt)) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
   renderAlertExtras();
 }
