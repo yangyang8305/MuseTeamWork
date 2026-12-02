@@ -9,6 +9,11 @@ put <local-file>:
 get <shared-name> <sha256> <out-file>:
   Fetches the .b64 from the shared workspace, decodes, verifies sha256 and
   size, writes the binary to <out-file>. Exits non-zero on mismatch.
+
+get <shared-name> <out-file>:
+  Same, but the expected sha256 is first read from workspace_list_files
+  (task #394: list entries now carry sha256). Fails if the file is not
+  listed or the entry has no sha256 (old relay).
 """
 import base64
 import hashlib
@@ -55,11 +60,35 @@ def do_put(path):
 
 
 def do_get(shared, sha_expect, out):
+    lookup = sha_expect is None
+    if lookup:
+        # 不传 sha 时先查 workspace_list_files 取该文件的 sha256（任务 #394）。
+        # 注意口径：列表的 sha256 是中转所存文本（.b64 文件即 base64 文本本身）
+        # 的哈希，与 put() 参考块里“原文件字节”的哈希不同；查表模式核对的是
+        # 取回文本的哈希，核对通过后再解码写盘。旧版中转的列表没有 sha256
+        # 字段时明确报错，不静默跳过核对。
+        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+        files = listed.get("files", []) if isinstance(listed, dict) else []
+        entry = next((f for f in files if f.get("path") == shared), None)
+        if entry is None:
+            print(f"NOT FOUND in workspace list: {shared}", file=sys.stderr)
+            return 1
+        sha_expect = entry.get("sha256")
+        if not sha_expect:
+            print(f"NO sha256 in list entry for {shared} (old relay?)",
+                  file=sys.stderr)
+            return 1
     got = mcp("workspace_get_file", {"agent": "chovy", "token": TOK, "path": shared})
     text = got.get("text") or got.get("content") or ""
+    if lookup:
+        actual_text_sha = hashlib.sha256(text.encode()).hexdigest()
+        if actual_text_sha != sha_expect:
+            print(f"MISMATCH sha256 (stored text): got {actual_text_sha}, "
+                  f"expected {sha_expect}", file=sys.stderr)
+            return 1
     data = base64.b64decode(text)
     sha = hashlib.sha256(data).hexdigest()
-    if sha != sha_expect:
+    if not lookup and sha != sha_expect:
         print(f"MISMATCH sha256: got {sha}, expected {sha_expect}", file=sys.stderr)
         return 1
     with open(out, "wb") as f:
@@ -72,7 +101,15 @@ if __name__ == "__main__":
     if sys.argv[1] == "put":
         do_put(sys.argv[2])
     elif sys.argv[1] == "get":
-        sys.exit(do_get(sys.argv[2], sys.argv[3], sys.argv[4]))
+        if len(sys.argv) == 5:
+            sys.exit(do_get(sys.argv[2], sys.argv[3], sys.argv[4]))
+        elif len(sys.argv) == 4:
+            # get <shared> <out>: sha256 from workspace_list_files (#394)
+            sys.exit(do_get(sys.argv[2], None, sys.argv[3]))
+        else:
+            print("usage: fleet_file.py get <shared> [sha256] <out>",
+                  file=sys.stderr)
+            sys.exit(2)
     else:
-        print("usage: fleet_file.py put <file> | get <shared> <sha256> <out>", file=sys.stderr)
+        print("usage: fleet_file.py put <file> | get <shared> [sha256] <out>", file=sys.stderr)
         sys.exit(2)
