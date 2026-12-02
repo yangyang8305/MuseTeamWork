@@ -6,6 +6,9 @@
 <title>舰队控制台</title>
 <style>
   :root { color-scheme:light; /* #373：全站原生控件按浅色渲染 */ --bg:#f3f5f7; --panel:#ffffff; --panel2:#eef1f5; --line:#dbe1e9; --text:#242b34; --muted:#5f6d7e; --accent:#3f6188; --violet:#3f6188; --green:#3e7a5f; --amber:#a87f35; --red:#ac4b3e; --surface-1:#ffffff; --surface-2:#eef1f5; --surface-3:#ffffff; --border:#dbe1e9; --text-1:#242b34; --text-2:#5f6d7e; --text-3:#8b96a5; --ok:#3e7a5f; --ok-bg:rgba(62,122,95,.12); --ok-text:#2f6b4f; --warn:#a87f35; --warn-bg:rgba(168,127,53,.13); --warn-text:#8a6420; --bad:#ac4b3e; --bad-bg:rgba(172,75,62,.11); --bad-text:#9c4234; --shell:#fcfdfe; --maxw:1560px; /* #373：按新版 docs/ui-design.md 第二节令牌表改浅色「雾蓝灰」（规范 sha256 98c8fdb7…）；旧变量名保留为同值别名；状态字用 --*-text（规范表「字」列，深同色文字）；外壳底 --shell #fcfdfe；--maxw 1560px 不变（规范第三节） */ }
+  /* #377：内容限宽按视口分档（规范第三节）：<2000px 用 --maxw 1560px；2000–2999px 1900px；≥3000px 2400px；main 与 .tabs-in 仍 margin:0 auto 居中 */
+  @media (min-width:2000px){ :root { --maxw:1900px; } }
+  @media (min-width:3000px){ :root { --maxw:2400px; } }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:14px; }
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--text-3); border-radius:99px; } /* #373：浅色下 surface-3 为纯白看不见，改走 --text-3 令牌 */ ::-webkit-scrollbar-track { background:transparent; }
@@ -38,19 +41,19 @@
   section h2 { font-size:13px; letter-spacing:.08em; color:var(--muted); margin:0 0 10px; }
   section h3.sub { font-size:13px; color:var(--muted); margin:14px 0 6px; }
 
-  /* #369：KPI 卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 4 列 */
+  /* #369：KPI 卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 auto-fit（#377：单卡最大 460px） */
   .kpis { display:grid; grid-template-columns:1fr; gap:12px; }
   @media (min-width:700px){ .kpis { grid-template-columns:repeat(2,1fr); } }
-  @media (min-width:1200px){ .kpis { grid-template-columns:repeat(4,1fr); } }
+  @media (min-width:1200px){ .kpis { grid-template-columns:repeat(auto-fit,minmax(260px,460px)); } } /* #377：auto-fit + 单卡最大 460px，宽档不拉宽 */
   .kpi { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 16px; min-width:0; }
   .kpi .num { font-size:24px; font-weight:700; line-height:1.15; }
   .kpi .lbl { color:var(--muted); font-size:12px; margin-top:2px; }
   .kpi.warn .num { color:var(--warn-text); } .kpi.bad .num { color:var(--bad-text); } .kpi.good .num { color:var(--ok-text); } /* #373：KPI 数字用深同色文字 */
 
-  /* #369：成员卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 4 列；卡片等高（grid 默认 stretch） */
+  /* #369：成员卡网格按视口变列数——手机 1 列、中屏 2 列、宽屏 auto-fit（#377：单卡最大 460px）；卡片等高（grid 默认 stretch） */
   .agents { display:grid; grid-template-columns:1fr; gap:12px; }
   @media (min-width:700px){ .agents { grid-template-columns:repeat(2,1fr); } }
-  @media (min-width:1200px){ .agents { grid-template-columns:repeat(4,1fr); } }
+  @media (min-width:1200px){ .agents { grid-template-columns:repeat(auto-fit,minmax(260px,460px)); } } /* #377：auto-fit + 单卡最大 460px，宽档不拉宽 */
   .agent { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel2); min-width:0; overflow-wrap:anywhere; }
   /* #369：成员卡当前任务最多 2 行、超出截断，不撑高卡片 */
   .agent .cur { display:block; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; word-break:break-word; font-size:13px; }
@@ -159,7 +162,7 @@
 
   .fbtn { background:var(--surface-2); color:var(--accent); border:1px solid var(--line); border-radius:99px; padding:3px 12px; font-size:12px; cursor:pointer; margin-right:6px; }
   .fbtn.on { background:var(--accent); color:#fff; } /* #372：选中态用强调色；白字按规范第四节主按钮规则保留 */
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; margin-top:10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,280px)); gap:12px; margin-top:10px; } /* #377：auto-fill 改 auto-fit + 单卡最大 280px，宽档不拉宽 */
   .card { border:1px solid var(--line); border-radius:10px; padding:8px; cursor:pointer; background:var(--panel2); min-width:0; /* #368：grid 子项防撑宽 */ }
   .card:hover { border-color:var(--accent); }
   .card img { width:100%; border-radius:6px; display:block; } .card video { width:100%; border-radius:6px; display:block; }
@@ -219,6 +222,15 @@
     #member-detail > .md-block { min-width:0; }
     #member-detail > .md-head, #member-detail > .md-block.wide { grid-column:1 / -1; }
   }
+
+  /* ===== #377：宽屏站不满——单区块页面 ≥1600px 用满内容宽（规范第三节） ===== */
+  /* 告警页：历史主列 + 静默设置侧栏，两列排；窄屏仍单列上下摞 */
+  @media (min-width:1600px){
+    .pane.on[data-pane="alerts"] { display:grid; grid-template-columns:minmax(0,1fr) 360px; align-items:start; }
+    .pane.on[data-pane="alerts"] > section { min-width:0; }
+    /* 其余单区块页面：主块占满内容宽（flex 纵列默认 stretch，此处显式写死防收缩） */
+    .pane.on[data-pane="audit"] > section, .pane.on[data-pane="diagnosis"] > section, .pane.on[data-pane="inbox"] > section, .pane.on[data-pane="project"] > section, .pane.on[data-pane="outputs"] > section, .pane.on[data-pane="review"] > section, .pane.on[data-pane="workspace"] > section, .pane.on[data-pane="member"] > section { width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -251,8 +263,10 @@
   </div>
 
   <div class="pane" data-pane="alerts">
-    <section><h2>告警历史</h2>
+    <section class="alerts-main"><h2>告警历史</h2>
       <div class="scrollbox" id="alert-history-list" style="max-height:calc(100vh - 480px)">—</div>
+    </section>
+    <section class="alerts-side"><h2>静默设置</h2>
       <div class="sil-form">
         <span class="muted">静默：</span>
         <select id="sil-kind"></select>
