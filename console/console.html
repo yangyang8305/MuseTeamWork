@@ -957,6 +957,14 @@ function renderBoard(){
   document.querySelectorAll('.task-card[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   document.querySelectorAll('[data-reassign]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openReassign(Number(b.dataset.reassign), b.dataset.current); });
 }
+/* ---------- 任务 #401：抽屉留言 ---------- */
+// /api/task 返回 comments：[{by, body, at}]，含 console 号留言（改派原因与评审 verdict）。
+// 按时间升序；缺字段/非数组时按空处理；body 保留换行（body-text is-open 不截断）。
+function commentsHtml(comments){
+  const list = (Array.isArray(comments) ? comments.slice() : []).sort((a, b) => new Date(a.at) - new Date(b.at));
+  if (!list.length) return '<span class="text-dim">暂无留言</span>';
+  return list.map(c => `<div class="line-item"><span class="text-dim">${jst(c.at)}</span> <strong>${esc(c.by)}</strong>：<span class="body-text is-open">${esc(c.body)}</span></div>`).join('');
+}
 async function showTask(id){
   openDrawer('任务 #' + id, '<span class="text-dim">读取中…</span>');
   try {
@@ -976,9 +984,12 @@ async function showTask(id){
     ];
     const evHtml = t.events.length ? t.events.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`).join('') : '<span class="text-dim">无事件</span>';
     const msgHtml = t.messages.length ? t.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
+    const cmtList = Array.isArray(t.comments) ? t.comments : [];
+    const cmtHtml = commentsHtml(cmtList);
     $('drawer-body').innerHTML = `<div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
       <h3 class="sub-title">事件时间线（${t.events.length} 条）</h3>${evHtml}
-      <h3 class="sub-title">相关消息（${t.messages.length} 条）</h3>${msgHtml}`;
+      <h3 class="sub-title">相关消息（${t.messages.length} 条）</h3>${msgHtml}
+      <h3 class="sub-title">留言（${cmtList.length} 条）</h3>${cmtHtml}`;
   } catch (e) { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
 }
 
