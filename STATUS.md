@@ -1142,6 +1142,7 @@
 - 待审队列：本轮经控制台过审 #358/#361/#362（写回路径，中转三任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 365，open 3（#363/#364/#365 claimed），done 322，cancelled 40。
 - 用量：worker-01 31%（asof 12-02 06:53，约 5.2 小时）、worker-02 40%（asof 12-02 05:08，约 7.0 小时），均未超 24 小时；usage_freshness.py 实测无 stale 成员，不触发催报；两号均低于 80% 线。alert_push --check：critical 0、warning 2、pending []、console_seq_ok true。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。四号心跳在走（worker-01 lastSeen 02:48:33Z、worker-02 02:50:35Z、console 02:51:19Z 派发时；#364/#365 领取后有更新）。
+- 并行轮次在途（本轮未验收、不提交）：03:09Z（本轮进行中）仓库里出现 #363 的两件交付——fleet_send.py 已加 pause_guard（停派拦截 exit 5，编译通过）与 tests/test_console_dispatch_pause.mjs（23 936 字节，node:test 套件，读 console-v27.html/server-v27.mjs 并要 console-v27-base.html/server-v27-base.mjs 两个基线文件，仓库里没有，后者跑不起来）。#363 本身仍 claimed 未完成，这两件是并行轮次取回放进仓库的在途交付，本轮不核对、不提交（git 提交时只加本轮核对过的文件），验收交下一轮或并行轮次。另：本轮 #365 派发（03:01Z）用的是改动前的 fleet_send.py（回显无 pause_guard 字段），停派守门当时尚未生效——无成员处于停派态，无影响。
 - 无需主人决定的事：无账号需要他点设置或确认。
 
 ## 2026-12-02 12:10 JST 总管直部署（#363 验收，控制台 v28）
