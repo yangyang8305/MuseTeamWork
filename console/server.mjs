@@ -64,6 +64,13 @@
 //   不上涨不报警；不改 critical 逻辑与 alert_push 去重（指纹 level:kind:agent
 //   已区分新 kind，历史采样沿用同一规则）。
 //   不新增进程与触发器；采样失败只记日志。
+// 任务 #358：自动改派跳过成员专属任务（见 isSoulTask、runAutoReassign 内
+//   SOUL 跳过一段、POST /api/tasks/:id/reassign 的 SOUL 拒绝与 soulDispatchBody）：
+//   标题以「SOUL 更新：」开头的任务是成员专属任务，绝不能自动改派给别人——
+//   自动改派候选判断里跳过这类任务，只告警、不改派，记审计 auto-reassign-skipped；
+//   手动改派把这类任务改派给原 assignee 以外的人回 400，记审计
+//   manual-reassign-refused；soulDispatchBody 生成的任务正文首行加防线
+//   「此任务只由 <name> 执行；如果你不是 <name>，不要执行，立即回报。」。
 // 任务 #318：在岗统计服务端定时采样（见 sampleUptime）：复用自动改派的
 //   4 分钟定时器节拍（与告警历史主动采样 #309 同一节拍），每次把各成员
 //   lastSeen 记一笔采样进 heartbeat-log.json——与 /api/state 刷新时同一文件
@@ -914,9 +921,15 @@ function soulView(rec, name) {
     lastDispatchedAt: rec.dispatchedAt ?? null, effectiveAt: rec.effectiveAt ?? null,
     updatedAt: rec.updatedAt ?? null };
 }
+// 任务 #358：成员专属任务识别——标题以「SOUL 更新：」开头的任务只由原
+// 指派成员执行，绝不能自动改派或手动改派给别人（#355/#356 实测：SOUL 下发
+// 任务被自动改派给另一成员，差点把别人的 SOUL 写进自己文件）。
+function isSoulTask(t) {
+  return typeof (t && t.title) === "string" && t.title.startsWith("SOUL 更新：");
+}
 // 下发任务正文：含新 SOUL 全文，成员把 SOUL 写入自己的设定文件后回执。
 function soulDispatchBody(name, soul) {
-  return `SOUL 下发：请把以下 SOUL 全文写入你自己的设定文件（SOUL.md），完成后回执。\n\n新 SOUL 全文：\n---\n${soul}\n---\n\n回执：写入并确认生效后，把本任务标为完成（或回复“SOUL 已生效”），控制台会把 ${name} 的 SOUL 状态置为已生效。`;
+  return `此任务只由 ${name} 执行；如果你不是 ${name}，不要执行，立即回报。\n\nSOUL 下发：请把以下 SOUL 全文写入你自己的设定文件（SOUL.md），完成后回执。\n\n新 SOUL 全文：\n---\n${soul}\n---\n\n回执：写入并确认生效后，把本任务标为完成（或回复“SOUL 已生效”），控制台会把 ${name} 的 SOUL 状态置为已生效。`;
 }
 // 回执处理：下发任务已完成时把状态置已生效并记时间、记一条 soul.receipt 审计。
 // 只处理 status 为“待确认”且 taskId 相符的记录；其余情况返回 null（不改动）。
@@ -1376,6 +1389,8 @@ function reportToCsv(report) {
 // POST /api/auto-reassign/run 立刻跑一次检查（供控制台手动触发与测试）。
 // 成功改派记一条审计 task.auto-reassigned（actor“系统”）；中转任一步失败则
 // 该任务本次跳过、不记审计、不记入只改派一次的记录，下轮再试。
+// 任务 #358：成员专属 SOUL 任务（标题以「SOUL 更新：」开头）不进改派候选——
+// 满足条件也只告警、不改派，首次跳过记审计 auto-reassign-skipped。
 // 任务 #337：成功改派后立刻写诊断快照（见 writeDiagnosisSnapshot），
 // 快照失败不阻断改派，只记审计 diagnosis.snapshot-failed 与日志。
 const AUTO_REASSIGN_FILE = path.join(DIR, "auto_reassign.json");
@@ -1565,6 +1580,27 @@ async function runAutoReassign() {
         }
       }
       if (!condition) continue;
+      if (isSoulTask(t)) {
+        // 任务 #358：成员专属 SOUL 任务绝不能自动改派——只告警、不改派。
+        // 与“无在岗成员”同一口径：记进历史（同任务同条件重复告警合并计数），
+        // 首次跳过记一条审计 auto-reassign-skipped；不留言、不取消、不建任务。
+        const at = new Date(now).toISOString();
+        const alertReason = `${reason}；SOUL 专属任务只告警、不自动改派`;
+        const prev = [...state.history].reverse()
+          .find((h) => h.taskId === t.id && h.outcome === "alert-only" && h.condition === condition && h.soulSkipped);
+        if (prev) { prev.count = (prev.count || 1) + 1; prev.at = at; }
+        else {
+          state.history.push({ at, taskId: t.id, from: t.claimedBy || t.assignee || null,
+            to: null, newTaskId: null, reason: alertReason, condition,
+            outcome: "alert-only", count: 1, soulSkipped: true });
+          appendAudit("auto-reassign-skipped", `task:${t.id}`,
+            `任务 #${t.id}（${t.title}）满足自动改派条件（${condition}）但为成员专属 SOUL 任务，只告警、不自动改派：${reason}`, "系统");
+        }
+        changed = true;
+        results.push({ taskId: t.id, outcome: "alert-only", condition,
+          reason: alertReason, soulSkipped: true });
+        continue;
+      }
       if (state.autoCreated.includes(t.id)) {
         // 改派产物仍无人接（达到任一条件时）：只告警一次，不再循环改派。
         if (!state.alerted[key]) {
@@ -2358,6 +2394,8 @@ const server = http.createServer((req, res) => {
   // 回 400；目标为 console 服务号同样回 400（它只发心跳、不会领任务，任务 #275）；
   // 目标为测试桩成员同样回 400（只做算术自检、不领真实任务，任务 #348）；
   // 目标为停派成员回 409（任务 #363：已暂停派活，不建任务，只记一条拒绝审计）；
+  // SOUL 专属任务（标题以「SOUL 更新：」开头）改派给原 assignee 以外的人
+  // 同样回 400（任务 #358，原因写明并记审计 manual-reassign-refused）；
   // 任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
   // 成功后记一条审计 task.reassigned，actor 取 by，缺失时默认“总管”。
   {
@@ -2388,6 +2426,16 @@ const server = http.createServer((req, res) => {
           res.writeHead(400);
           return res.end(JSON.stringify({ error: "stub-member",
             reason: `${agent} 是测试桩成员，只做算术自检、不领取真实任务，不得当改派目标` }));
+        }
+        // 任务 #358：成员专属 SOUL 任务不得改派给原 assignee 以外的人——
+        // 回 400 并记一条拒绝审计 manual-reassign-refused；改派给本人放行。
+        // 不留言、不取消原任务、不建新任务。
+        if (isSoulTask(t) && agent !== t.assignee) {
+          appendAudit("manual-reassign-refused", `task:${id}`,
+            `手动改派被拒：任务 #${id}（${t.title}）为成员专属 SOUL 任务，只能由 ${t.assignee} 执行，不得改派给 ${agent}`, auditActor(input));
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "soul-task",
+            reason: `SOUL 专属任务只能由 ${t.assignee} 执行，不得改派给 ${agent}` }));
         }
         // 任务 #363：停派成员拒绝改派——不留言、不取消原任务、不建新任务，
         // 只记一条拒绝审计（与 #271 在岗预检拒绝同一 action）。

@@ -117,6 +117,14 @@
 //   （路径、大小、时间）；.versions/ 下的旧版文件不混进结果；空结果返回空列表
 //   不报错。搜索与 /api/ws/usage 同源：对本地 WS_ROOT 用 wsWalk 递归列出，
 //   内容搜只读 1MB 内文本文件，二进制文件只按名匹配。
+// 任务 #363：成员暂停派活开关（见 readDispatchPause、isDispatchPaused 与
+//   POST /api/member/dispatch-pause）：停派状态存控制台目录 dispatch-pause.json
+//   （数组，每条 {name, pausedAt, by}，与 profiles.json/usage.json 同级管理）；
+//   /api/state 与 /api/member 的成员数据带 dispatchPaused 字段；开关切换记审计
+//   member.dispatch-paused / member.dispatch-resumed；自动改派候选
+//   （onDutyWorkers）排除停派成员；模板派发与手动改派以停派成员为目标时回 409
+//   （error member-dispatch-paused，不建任务，只记一条拒绝审计）；SOUL 下发
+//   不动——那是设定推送不是派活，原文第 5 点截断未确认，见任务 #363 回报。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
@@ -142,6 +150,7 @@ const AVATAR_MAX_BODY = 2 * 1024 * 1024; // 请求体上限：512KB 图片的 ba
 const AVATAR_EXT = { png: "png", jpeg: "jpg", webp: "webp", gif: "gif" };
 const HEARTBEAT_LOG_FILE = path.join(DIR, "heartbeat-log.json");
 const PROFILES_FILE = path.join(DIR, "profiles.json");
+const DISPATCH_PAUSE_FILE = path.join(DIR, "dispatch-pause.json"); // 停派状态（任务 #363）
 const SOULS_FILE = path.join(DIR, "souls.json"); // 成员 SOUL 全文（任务 #312）
 const SOUL_MAX_BODY = 200000; // POST /api/soul 请求体上限：SOUL 全文约几 KB，留足余量
 const PROFILE_POSITIONS = ["财务", "技术", "管理", "秘书", "宣发"];
@@ -852,6 +861,41 @@ function profileView(name, list) {
   const p = profileByName(list || readProfiles(), name);
   return { displayName: (p && p.displayName) || name, position: (p && p.position) || null };
 }
+// 成员暂停派活（任务 #363）：停派状态只存控制台目录 dispatch-pause.json
+// （数组，每条 {name, pausedAt, by}；name 为系统名，唯一）。文件不存在或
+// 内容无效时视为空数组；未在表里的成员视为未停派（dispatchPaused 为 false）。
+function readDispatchPause() {
+  try {
+    const v = JSON.parse(fs.readFileSync(DISPATCH_PAUSE_FILE, "utf8"));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function writeDispatchPause(list) {
+  fs.writeFileSync(DISPATCH_PAUSE_FILE, JSON.stringify(list, null, 2));
+}
+function dispatchPauseByName(list, name) {
+  return list.find((r) => r.name === name) || null;
+}
+function isDispatchPaused(name, list) {
+  return !!dispatchPauseByName(list || readDispatchPause(), name);
+}
+// 设/取消停派：返回 {changed, paused, record}；record 为停派记录，取消时为 null。
+// 已是目标状态时不写文件（changed 为 false），调用方不记审计。
+function setDispatchPaused(name, paused, by) {
+  const list = readDispatchPause();
+  const old = dispatchPauseByName(list, name);
+  if (paused && old) return { changed: false, paused: true, record: old };
+  if (!paused && !old) return { changed: false, paused: false, record: null };
+  let record = null;
+  if (paused) {
+    record = { name, pausedAt: new Date().toISOString(), by: by || "总管" };
+    list.push(record);
+  } else {
+    list.splice(list.indexOf(old), 1);
+  }
+  writeDispatchPause(list);
+  return { changed: true, paused, record };
+}
 // 成员 SOUL（任务 #312）：souls.json 存数组，每成员一条
 // {name, soul, status, taskId, dispatchedAt, effectiveAt, updatedAt}，
 // status 为“未下发”/“待确认”/“已生效”；文件不存在或内容无效时视为空数组。
@@ -916,6 +960,7 @@ function buildState(urgencyFilter) {
   const d = readData();
   const now = Date.now();
   const profiles = readProfiles();
+  const pauseList = readDispatchPause(); // #363：成员墙带停派标记
   const claimAt = {};
   for (const e of d.events || []) {
     if (e.type === "task.claim" && typeof e.summary === "string") {
@@ -933,6 +978,7 @@ function buildState(urgencyFilter) {
     // 未设为空串），总览卡片才能渲染真实头像，不再只显示字母占位。
     return { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
              avatarUrl: avatarUrlFor(a.name),
+             dispatchPaused: isDispatchPaused(a.name, pauseList), // #363：停派中的成员照常显示，只加标记
              joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
              online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS,
              currentTasks: current };
@@ -1192,6 +1238,7 @@ function memberDetail(name) {
   const pv = profileView(name);
   return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
       avatarUrl: avatarUrlFor(name),
+      dispatchPaused: isDispatchPaused(name), // #363：详情页开关读同一停派状态
       lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS },
     uptime24h: memberUptime(name, UPTIME_DAY_MS, now),
     uptime7d: memberUptime(name, 7 * UPTIME_DAY_MS, now),
@@ -1376,7 +1423,8 @@ function autoReassignHistory(state) {
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
 // 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
 // 它只发心跳、永远不会领取任务，不能当改派目标；测试桩成员同样排除
-// （任务 #348：stub-bot-341 只答算术题，误派后任务卡死）；候选只剩它
+// （任务 #348：stub-bot-341 只答算术题，误派后任务卡死）；停派成员同样排除
+// （任务 #363：已暂停派活的成员不接自动改派）；候选只剩它
 // 们时视为无在岗成员。
 function onDutyWorkers(d, now, exclude) {
   const active = {};
@@ -1387,7 +1435,7 @@ function onDutyWorkers(d, now, exclude) {
     }
   }
   return (d.agents || [])
-    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !isStubMember(a) && !exclude.has(a.name))
+    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !isStubMember(a) && !isDispatchPaused(a.name) && !exclude.has(a.name))
     .filter((a) => {
       const last = Date.parse(a.lastSeenAt || 0);
       return Number.isFinite(last) && last > 0 && now - last <= AUTO_REASSIGN_PRESENT_MS;
@@ -1899,6 +1947,43 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(md));
   }
+  // 成员暂停派活开关（任务 #363）：POST /api/member/dispatch-pause，入参
+  // {name, paused, by}。paused 必须为布尔值；name 须为已注册成员，否则回 400；
+  // 状态已是目标值时直接返回当前状态、不写文件、不记审计；变化时写
+  // dispatch-pause.json 并记一条审计 member.dispatch-paused（暂停）或
+  // member.dispatch-resumed（恢复），actor 取 by、缺失时默认“总管”。
+  // 写文件失败回 502。返回 {ok, name, dispatchPaused, pausedAt, by}，
+  // pausedAt/by 为停派记录（未停派时为 null）。
+  if (url.pathname === "/api/member/dispatch-pause" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
+      if (typeof input.paused !== "boolean") {
+        res.writeHead(400); return res.end('{"error":"paused must be a boolean"}');
+      }
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === name)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      const by = auditActor(input);
+      let result;
+      try {
+        result = setDispatchPaused(name, input.paused, by);
+      } catch (e) {
+        console.error("dispatch pause write failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "dispatch pause write failed" }));
+      }
+      if (result.changed) {
+        appendAudit(input.paused ? "member.dispatch-paused" : "member.dispatch-resumed",
+          `member:${name}`, input.paused ? "暂停派活：不再自动改派与手动派发给该成员" : "恢复派活", by);
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, dispatchPaused: result.paused,
+        pausedAt: result.record ? result.record.pausedAt : null,
+        by: result.record ? result.record.by : null }));
+    });
+    return;
+  }
   // 成员档案（任务 #288）：GET 列出全部档案与职位预设；POST 新建或更新一条档案。
   // name 须为已注册成员，否则回 400；displayName/position 变化时记一条审计
   // profile.updated（target 为 member:<name>）；只改职责或无变化时不记审计。
@@ -2240,6 +2325,15 @@ const server = http.createServer((req, res) => {
         if (!(d.agents || []).some((a) => a.name === agent)) {
           res.writeHead(400); return res.end('{"error":"unknown agent"}');
         }
+        // 任务 #363：停派成员拒绝派发——不建任务，只记一条拒绝审计
+        // （与 #271 在岗预检拒绝同一 action）。
+        if (isDispatchPaused(agent)) {
+          appendAudit("task.dispatch-refused", `template:${tpl.id}`,
+            `拒绝派发给 ${agent}：成员已暂停派活；未建任务`, auditActor(input));
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "member-dispatch-paused",
+            reason: `成员 ${agent} 已暂停派活，拒绝派发`, agent }));
+        }
         // 任务 #291：数字占位符替换——缺值或非数字回 400，不建任务。
         const rendered = renderTemplateBody(tpl.body, input.vars);
         if (!rendered.ok) {
@@ -2299,6 +2393,7 @@ const server = http.createServer((req, res) => {
   // 原任务不存在回 404；原任务已完成/已取消、目标成员不存在、agent/reason 为空
   // 回 400；目标为 console 服务号同样回 400（它只发心跳、不会领任务，任务 #275）；
   // 目标为测试桩成员同样回 400（只做算术自检、不领真实任务，任务 #348）；
+  // 目标为停派成员回 409（任务 #363：已暂停派活，不建任务，只记一条拒绝审计）；
   // SOUL 专属任务（标题以「SOUL 更新：」开头）改派给原 assignee 以外的人
   // 同样回 400（任务 #358，原因写明并记审计 manual-reassign-refused）；
   // 任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
@@ -2341,6 +2436,15 @@ const server = http.createServer((req, res) => {
           res.writeHead(400);
           return res.end(JSON.stringify({ error: "soul-task",
             reason: `SOUL 专属任务只能由 ${t.assignee} 执行，不得改派给 ${agent}` }));
+        }
+        // 任务 #363：停派成员拒绝改派——不留言、不取消原任务、不建新任务，
+        // 只记一条拒绝审计（与 #271 在岗预检拒绝同一 action）。
+        if (isDispatchPaused(agent)) {
+          appendAudit("task.dispatch-refused", `task:${id}`,
+            `拒绝改派给 ${agent}：成员已暂停派活；未建任务`, auditActor(input));
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "member-dispatch-paused",
+            reason: `成员 ${agent} 已暂停派活，拒绝改派`, agent }));
         }
         // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计；
         // 拒绝时不留言、不取消原任务、不建新任务。
