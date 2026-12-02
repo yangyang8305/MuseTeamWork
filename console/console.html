@@ -50,6 +50,7 @@
   .avatar { width:28px; height:28px; border-radius:50%; object-fit:cover; vertical-align:middle; margin-right:6px; }
   .avatar-sm { width:20px; height:20px; margin-right:4px; }
   .avatar-lg { width:64px; height:64px; margin-right:10px; font-size:28px; }
+  .avatar-md { width:40px; height:40px; } /* #362：总览成员卡片头像约 40px */
   .avatar-ph { display:inline-flex; align-items:center; justify-content:center; background:#3a2c5c; color:var(--accent); font-weight:700; }
   .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11px; background:#241a3d; color:var(--accent); margin-left:6px; vertical-align:1px; }
   .badge-urgent { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11px; background:#3a1515; color:var(--red); border:1px solid #6b2323; margin-left:6px; vertical-align:1px; font-weight:700; }
@@ -394,8 +395,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(
 
 /* ---------- member avatar (#307) ---------- */
 // 成员头像：/api/member 返回的 member.avatarUrl（与 #306 服务端接口同一约定）；
-// 有则显示图片，无则用系统名首字占位。成员墙、详情页页头、任务看板、收件箱共用 avatarHtml；
-// /api/member 取回后把 avatarUrl 记进 avatarCache，供墙/看板/收件箱复用。
+// #362 起 /api/state 的成员也带 avatarUrl，总览卡片直接用它渲染约 40px 圆图（md 尺寸），
+// 无头像才用系统名首字占位。成员墙、详情页页头、任务看板、收件箱共用 avatarHtml；
+// /api/member 取回后把 avatarUrl 记进 avatarCache，供墙/看板/收件箱复用；
+// refresh() 取回 /api/state 后也会把各成员 avatarUrl 记进缓存，看板与收件箱不再依赖先点开详情页。
 // 上传：详情页头像区选文件后读 base64，POST /api/avatar {name, data}，成功后安静重取详情刷新显示。
 const avatarCache = {}; // name -> avatarUrl（/api/member 返回后缓存）
 function avatarInitial(name){
@@ -404,7 +407,7 @@ function avatarInitial(name){
 }
 function avatarHtml(name, url, size){
   const u = url || avatarCache[name];
-  const cls = 'avatar' + (size === 'lg' ? ' avatar-lg' : size === 'sm' ? ' avatar-sm' : '');
+  const cls = 'avatar' + (size === 'lg' ? ' avatar-lg' : size === 'md' ? ' avatar-md' : size === 'sm' ? ' avatar-sm' : '');
   if (u) return `<img class="${cls}" src="${esc(u)}" alt="${esc(name || '')}的头像">`;
   return `<span class="${cls} avatar-ph" title="${esc(name || '')}">${esc(avatarInitial(name))}</span>`;
 }
@@ -456,7 +459,7 @@ function renderAgents(){
     const disp = a.displayName || a.name;
     const sysTag = disp !== a.name ? ` <span class="muted" style="font-size:12px">${esc(a.name)}</span>` : '';
     const posTag = a.position ? `<span class="pill">${esc(a.position)}</span>` : '';
-    return `<div class="agent">${avatarHtml(a.name, a.avatarUrl)}<span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}<br>
+    return `<div class="agent">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="name xlink" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="pill ${a.present ? 'green' : 'red'}">${a.present ? '在岗' : '离线'}</span><span class="pill">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}<br>
       <span class="muted">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</span><br>
       <span style="font-size:13px">${tasks}</span>
       ${usage ? `<div class="muted" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="bar"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
@@ -2247,6 +2250,9 @@ async function refresh(){
     const r = await fetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
     const keepDir = state ? state.wsCurrent : null;
     state = await r.json();
+    // #362：总览取回的成员头像记进缓存（与详情页同一约定），供任务看板、收件箱复用——
+    // 它们只调 avatarHtml(name)，靠缓存才能显示图片；未设头像的记 null，避免残留旧图。
+    (state.agents || []).forEach(a => { avatarCache[a.name] = a.avatarUrl || null; });
     if (keepDir) state.wsCurrent = keepDir;
     $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
     $('dot').style.background = '#3ddc84';

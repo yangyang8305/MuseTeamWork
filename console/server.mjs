@@ -916,7 +916,10 @@ function buildState(urgencyFilter) {
     const current = tasks.filter((t) => t.status === "claimed" && t.claimedBy === a.name)
       .map((t) => ({ id: t.id, title: t.title, claimedAt: claimAt[t.id] || t.updatedAt }));
     const pv = profileView(a.name, profiles);
+    // #362：成员墙也要头像——/api/state 的成员带上 avatarUrl（与 /api/member 同一约定，
+    // 未设为空串），总览卡片才能渲染真实头像，不再只显示字母占位。
     return { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+             avatarUrl: avatarUrlFor(a.name),
              joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
              online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS,
              currentTasks: current };

@@ -1119,3 +1119,9 @@
 - 用量：worker-01 31%（asof 12-02 06:53，约 3 小时）、worker-02 40%（asof 12-02 05:08，约 4.8 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均低于 80% 线，但用量突增 warning 已在控制台与 alert_push --check 里可见（warning 2、pending 0——只推 critical，不发邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 01:03:57Z、worker-02 00:59:54Z 派发时，console 01:0xZ）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 2026-12-02 11:23 JST 总管直部署（#362 验收）
+- #362 总览头像已由总管提前部署上线（不等 11:49 轮）：根因是 /api/state 成员数据缺 avatarUrl，界面早有渲染逻辑但拿不到图。修复仅 17 行（server +3、html 14 行），diff 已逐行核对无夹带。
+- 部署文件：server sha256 6592e964…、html sha256 1a15b454…；旧版备份在 A7A server.mjs.bak-v27 / console.html.bak-v27；服务已重启 active。
+- 总管 CDP 实测：总览两张成员卡头像 40×40、naturalWidth 1280/1600 已加载；总览高度 900 不变。截图 console-shots/console_overview_fixed_20261202.jpg 已发主人。
+- 11:49 轮注意：#362 已闭环，不要重复部署；待办仍是 #358 与 #351/#352 的部署验收＋worker-02 的 SOUL 正确重派。
