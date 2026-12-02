@@ -1,0 +1,41 @@
+{
+  "baseline": {
+    "heights": {
+      "overview": 900,
+      "alerts": 900,
+      "audit": 900,
+      "board": 900,
+      "review": 900,
+      "inbox": 900,
+      "project": 900,
+      "outputs": 900,
+      "workspace": 900,
+      "usage": 900,
+      "member": 900,
+      "project_selected": 900
+    },
+    "skipped": [
+      "展开态 review_decided_open：对应元素不存在，已跳过"
+    ]
+  },
+  "fixed": {
+    "heights": {
+      "overview": 900,
+      "alerts": 900,
+      "audit": 900,
+      "board": 900,
+      "review": 900,
+      "inbox": 900,
+      "project": 900,
+      "outputs": 900,
+      "workspace": 900,
+      "usage": 900,
+      "member": 900,
+      "project_selected": 900
+    },
+    "skipped": [
+      "展开态 review_decided_open：对应元素不存在，已跳过"
+    ]
+  },
+  "pass": true
+}

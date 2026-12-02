@@ -1,0 +1,92 @@
+{
+  "html": "console-v42-fix.html",
+  "tag": "after",
+  "issues": {
+    "1_workspace_badge": {
+      "found": true,
+      "btnText": "版本",
+      "btnH": 23,
+      "btnW": 42,
+      "btnScrollW": 40,
+      "btnClientW": 40,
+      "lineH": 16.8,
+      "fontSize": 12,
+      "whiteSpace": "nowrap",
+      "flexShrink": "0",
+      "rowW": 523,
+      "wraps": false,
+      "shot": "workspace_1600x900_after.png",
+      "shot_bytes": 136853
+    },
+    "3_usage_dup": {
+      "at_click": {
+        "activeTab": "usage",
+        "alertsLoaded": 2,
+        "alertKinds": [
+          "用量突增",
+          "用量突增"
+        ],
+        "barNotices": 0,
+        "barSpikeTitles": 0,
+        "spikeNotices": 2,
+        "spikeSpikeTitles": 2,
+        "barText": ""
+      },
+      "after_refresh": {
+        "activeTab": "usage",
+        "barNotices": 0,
+        "barSpikeTitles": 0,
+        "spikeNotices": 2,
+        "spikeSpikeTitles": 2
+      },
+      "shot": "usage_1600x900_after.png",
+      "shot_bytes": 146033
+    },
+    "4_alerts_clear_col": {
+      "found": true,
+      "wrapClientW": 822,
+      "wrapScrollW": 822,
+      "scrollable": false,
+      "hiddenPx": 0,
+      "lastCellRight": 1103,
+      "wrapRight": 1103,
+      "lastCellHiddenPx": 0,
+      "lastCellText": "进行中",
+      "lastCellLines": 3,
+      "tableClass": "data-table data-table--alerts",
+      "shot": "alerts_1600x900_after.png",
+      "shot_bytes": 223383
+    },
+    "2_project_filename": {
+      "found": true,
+      "nameLines": 1,
+      "nameH": 22,
+      "lineH": 21.7,
+      "nameScrollW": 325,
+      "nameClientW": 145,
+      "nameTruncated": true,
+      "overflowHidden": true,
+      "textOverflow": "ellipsis",
+      "whiteSpace": "nowrap",
+      "hasTitle": true,
+      "title": "demo/.versions/orphan-live.txt.20261201-135617",
+      "metaOnFirstLine": true,
+      "rectOverlap": false,
+      "nameRect": {
+        "x": 41,
+        "y": 508,
+        "w": 145,
+        "h": 22
+      },
+      "metaRect": {
+        "x": 194,
+        "y": 509,
+        "w": 155,
+        "h": 19
+      },
+      "shot": "project_390x844_after.png",
+      "shot_bytes": 89775
+    }
+  },
+  "ok": true
+}

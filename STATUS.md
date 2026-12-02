@@ -1300,3 +1300,26 @@
 - 实现：console/server.mjs 新增 applyUsageAutoPause()，buildAlerts 每次计算时执行；顺带修正 usage-line 告警文案（旧文案谎称 80% 已自动停派，现按 95% 线如实写）。
 - 测试：tests/test_usage_autopause.mjs 9 项断言全过；改坏验证两项（by 判断反转、阈值 >= 改 >）均变红。
 - 部署：server.mjs sha 74782f51…、usage.json sha 533c5d98… 已上 A7A 并重启 fleet-console；现网核验 /api/state 全员 dispatchPaused=false（现用量 31%/51%，无误触发），dispatch-pause.json 为 []。旧版备份 server.mjs.bak-20261203 在设备上。
+
+## 建造（2026-12-03 01:49–02:3x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 并行轮次记录补记（2026-12-03 00:37–00:45，未写 STATUS.md，本轮核对后补记）：用量 95% 自动停派（主人 00:34 下令，总管亲自实现，server sha 74782f51…，测试 9 项，部署并现网核验 dispatchPaused 全 false）；zhSummary 最近动态中文化；console 身份退出成员墙/计数；#406 告警手动清除合并部署（提交 4065cbc 等）。deliveries/v36.md「交付汇报」已由并行轮次按主人 2026-12-03 00:11 确认撰写，清单五项全部完成，v36 重写正式交付（现网形态为 v42）。
+- 轮次开头验收（23:49 轮派出的 #403/#404/#405，全部按实际产出核对）：
+  - #404（worker-02，bus-call.sh）：取回核对（与回报逐字一致），独立复跑 tests/test_bus_call.sh 17/17；现网只读调用 ./bus-call.sh bus_agents '{}' 返回真实成员列表。已过审。bus-call.sh 已入库。
+  - #405（worker-01，冒烟 o）：源文件 smoke-20261202o.txt（34 字节，sha256 f09b6b83…）与回写结果文件内容逐字一致。已过审。
+  - #406（worker-02，告警手动清除）：基线须用 server-v39.mjs.b64（共享区 server.mjs.b64 已被自动停派版覆盖）；用正确基线独立复跑 test_406.mjs 30/30；对已部署合并版复跑功能项 1–11 全过，仅 12a/12d diff 范围失败（符合预期）。已过审。
+  - #407（worker-01，v40 美学复审）：报告 reviews40/report-40review.md 取回核对（31652 字节，sha256 e981d92e…，与消息 #451 逐字一致）；结论整体未达标，28 缺陷，4 项必须改 → #409/#410；报告自述 60 张截图中有 23 张未逐张目视。已过审。
+  - #408（worker-02，详情页即时提示，#403 的改派）：取回核对（145290 字节，sha 1525dcc2…），test_408.mjs 独立复跑 14/14。已过审。
+  - #410（worker-02，v40 四项必须改）：取回核对（148089 字节，sha 64f4d3bd…），test_410.mjs 首跑 22/23（第 14 项因 #408 版桩缺 /api/project?name= 路由），换 #410 版桩后 23/23。已过审。
+  - #411（worker-01，v42 确认复审）：报告 reviews42/report-42review.md 取回核对（11095 字节，sha256 b9b3e25c…，与消息 #454 逐字一致），10 张截图齐全，结论 4 项全部修好、整体达标（覆盖 5 页）。已过审。
+  - #403（worker-01，详情页提示初版）：已被 #408 取代（#403 已取消）。
+- 控制台 v42 部署上线（A7A 8380）：总管 git merge-file 三向合并 #408 + #410（基线 v40，exit 0 无冲突），合并版 149405 字节 sha256 024f44eb…；合并版上复跑 test_408 13/14、test_410 22/23（各仅 diff 范围项失败，符合预期）。并行轮次已于 17:02Z 部署了字节完全相同的合并文件，本轮上传时现网已一致，无需重启；.bak-v41 是合并文件副本、非部署前 live 文件（部署前版本可从 git 4065cbc 恢复）。现网首页实测 149405 字节 sha 024f44eb…，/api/state seq 2538 与中转一致，告警 2 条（仅用量突增警告）。版本命名采纳并行轮次的 v42。共享区 console.html.b64 已更新为 v42。deliveries/v42.md 清单前四项已填证据；诚实边界：总管未亲自逐张看 #410 四项修复截图，#411 结论以 worker-01 复审报告为准。
+- 本轮新派任务：#412（worker-01，冒烟 a）：源 smoke-20261203a.txt（34 字节，sha256 1339b0e5…），已完成并核对通过，已过审。#413（worker-02，fleet_file.py 原始文本取回）：已完成——成员交付脚本独立跑 11/11，验收命令取回 reviews40/report-40review.md 得 sha256 e981d92e… 一致；但交付脚本是按 #394 基线重写的分支（无 put、凭证文件名与仓库不一致，仓库目录直接跑退出 2），未原样部署；总管把同款分支集成进仓库版 fleet_file.py（保留 put 与位置参数 CLI，另补 b64 解码失败与无参用法守卫），适配的 tests/test_fleet_file_raw.py 11/11 通过，集成后验收命令显式 sha 与查表两种模式均得 e981d92e…；已过审 #413。#414（worker-01，test_385 第 6 层实测任务）：已完成，结果 385-OK；评审留给 #415 的 B 阶段（其验收需一个未评审的已完成任务），本轮不评审。#415（worker-02，修 test_385 第 5/6 层 harness）：已派发（claimed 17:19Z），验收交下一轮。
+- test_385 结合/系统层实测 verdict FAIL（本轮，bus-call.sh 已入库后首跑）：第 5 层 1/2——L5-state-200 通过后 AttributeError（测试调 chc._LocalForwardProxy，实际为 task-331/console_height_check.py 的 _ForwardProxy，构造与接口均不同）；第 6 层 7/10——bus() 解析失败时返回 {"_raw","_stderr"}，L6-claim/L6-complete 把缺 "error" 键当成功（假通过），L6-claim-visible/L6-complete-visible/L6-review 失败（当时任务仍在排队），L6-review-visible 通过为空判。根因三条已写进 #415 验收。#414 的真实领取/完成（worker-01 17:16:44Z 领取，17:20:53Z 完成回报）证明第 6 层真实链路本身是通的，坏的是 harness。
+- 本轮新功能推进两项：队列首项「fleet_file.py 原始文本取回」派 #413 推进并集成落地（见上）；新提一项写进 PRODUCT.md 队列：「test_385 第 5/6 层 harness 修通」（#415 已派）。另闭合队列两项：「详情页即时提示不被 10 秒主刷新清掉」（#408，v42）、「补齐 bus-call.sh」（#404）。
+- 冒烟测试（真实系统，本轮）：#412 通过（见上）；上轮冒烟 #405 本轮开头核对通过并过审。控制台 /api/state 与中转 headSeq 一致，数据是活的；共享工作区双向传文件核 sha256（fleet_file.py get 取回 #404/#406/#407/#408/#410/#411/#413 交付，解码 sha 与回报逐字一致；原始 .md 取回修后实测 e981d92e…）。
+- 测试套件：Python 全套 181 项全过（87.5 秒，含新增 test_fleet_file_raw.py 11 项）；node 层 `cd verify && node --test test_*.mjs` 388 个顶层测试全过 0 失败；tests/ 十四份桩测试合跑 65 项全过 0 失败（158.6 秒；61→65 为新增 test_406、test_408、test_410、test_usage_autopause）。test_385 FAIL 见上（harness 问题，非产品缺陷）。tests/README.md 对应表与计数已更新（新增 bus-call/406/408/410/413 五行）。
+- 待审队列：本轮经控制台过审 #404/#405/#406/#407/#408/#410/#411/#412/#413（写回路径；#404 与 #411 抽查任务记录有 console 号「评审：过审」留言）。pending 只剩 #414（已完成，评审留给 #415 B 阶段）与 #415（进行中）。任务总数 415，open 1（#415 claimed），done 363，cancelled 51。
+- 用量：worker-01 31%（asof 12-02 06:53，约 19.5 小时）、worker-02 51%（asof 12-02 18:07，约 8.3 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 32 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新。两号均低于 80% 线；alert_push --check：pending 0、0 critical（warning 2 条：用量突增）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws（8378）、fleet-console（8380）、ghostbus-backup.timer 均为 active，端口监听正常。三号心跳在走（worker-01 lastSeen 16:47:04Z、worker-02 16:49:30Z、console 16:49:25Z 轮初；#414 完成时 worker-01 仍在岗）。本机 VM 本轮中重启过一次（/tmp 被清空，accept-0149 证据文件丢失，已从中转重新取回核对；持久副本在 ~/workspace/muse-fleet/，tunnel/askpass 仍在位）。headSeq 2456 → 2538。
+- 无需主人决定的事：#414/#415 的验收交下一轮；test_385 harness 修通后重跑。

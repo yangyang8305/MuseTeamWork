@@ -14,8 +14,14 @@ get <shared-name> <out-file>:
   Same, but the expected sha256 is first read from workspace_list_files
   (task #394: list entries now carry sha256). Fails if the file is not
   listed or the entry has no sha256 (old relay).
+
+Raw files (task #413: shared name NOT ending in .b64, e.g. reviews40/*.md):
+  The stored text is written as-is (no base64 decode); the sha256 checked
+  is the stored text's own sha256 (same value as the list field). The
+  printed JSON carries "raw": true. put() is unchanged.
 """
 import base64
+import binascii
 import hashlib
 import json
 import mimetypes
@@ -86,7 +92,25 @@ def do_get(shared, sha_expect, out):
             print(f"MISMATCH sha256 (stored text): got {actual_text_sha}, "
                   f"expected {sha_expect}", file=sys.stderr)
             return 1
-    data = base64.b64decode(text)
+    if not shared.endswith(".b64"):
+        # 任务 #413：非 .b64 共享名是原始文本，不做 base64 解码，原样写盘；
+        # 核对的是取回文本本身的 sha256（查表模式上面已核对过，显式模式
+        # 在这里核对，与列表字段同一口径）。
+        actual = hashlib.sha256(text.encode()).hexdigest()
+        if not lookup and actual != sha_expect:
+            print(f"MISMATCH sha256 (raw text): got {actual}, "
+                  f"expected {sha_expect}", file=sys.stderr)
+            return 1
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(json.dumps({"written": out, "size": len(text.encode()),
+                          "sha256": actual, "raw": True}, ensure_ascii=False))
+        return 0
+    try:
+        data = base64.b64decode(text)
+    except (ValueError, binascii.Error) as e:
+        print(f"INVALID base64 in {shared}: {e}", file=sys.stderr)
+        return 1
     sha = hashlib.sha256(data).hexdigest()
     if not lookup and sha != sha_expect:
         print(f"MISMATCH sha256: got {sha}, expected {sha_expect}", file=sys.stderr)
@@ -98,7 +122,13 @@ def do_get(shared, sha_expect, out):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("usage: fleet_file.py put <file> | get <shared> [sha256] <out>", file=sys.stderr)
+        sys.exit(2)
     if sys.argv[1] == "put":
+        if len(sys.argv) != 3:
+            print("usage: fleet_file.py put <file>", file=sys.stderr)
+            sys.exit(2)
         do_put(sys.argv[2])
     elif sys.argv[1] == "get":
         if len(sys.argv) == 5:

@@ -1,0 +1,58 @@
+{
+  "baseline": {
+    "heights": {
+      "overview": 900,
+      "alerts": 900,
+      "audit": 900,
+      "board": 900,
+      "review": 900,
+      "inbox": 900,
+      "project": 900,
+      "outputs": 900,
+      "workspace": 900,
+      "usage": 900,
+      "member": 900,
+      "project_selected": 900
+    },
+    "skipped": [
+      "展开态 review_decided_open：对应元素不存在，已跳过"
+    ]
+  },
+  "fixed": {
+    "heights": {
+      "overview": 900,
+      "alerts": 900,
+      "audit": 900,
+      "board": 900,
+      "review": 900,
+      "inbox": 900,
+      "project": 900,
+      "outputs": 900,
+      "workspace": 900,
+      "usage": 900,
+      "member": 900,
+      "project_selected": 900
+    },
+    "skipped": [
+      "展开态 review_decided_open：对应元素不存在，已跳过"
+    ]
+  },
+  "member": {
+    "baseline": {
+      "ok": true,
+      "detail": "高度=900（限 1350）有头像上传区=True",
+      "height": 900
+    },
+    "fixed": {
+      "ok": true,
+      "detail": "高度=900（限 1350）有头像上传区=True",
+      "height": 900
+    },
+    "fixed_with_msg": {
+      "ok": true,
+      "detail": "高度=900（限 1350）含提示=True 有关闭按钮=True",
+      "height": 900
+    }
+  },
+  "pass": true
+}

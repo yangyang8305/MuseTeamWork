@@ -1,0 +1,20 @@
+{
+  "before": {
+    "activeTab": "overview",
+    "barNotices": 2
+  },
+  "after_class_toggle": {
+    "activeTab": "overview",
+    "visiblePane": "usage",
+    "barNotices": 0,
+    "barSpikeTitles": 0,
+    "spikeNotices": 2
+  },
+  "after_refresh": {
+    "activeTab": "overview",
+    "visiblePane": "usage",
+    "barNotices": 0,
+    "barSpikeTitles": 0,
+    "spikeNotices": 2
+  }
+}

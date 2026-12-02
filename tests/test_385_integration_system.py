@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""任务 #385 第 5/6 层：前后端结合对账 + 系统全链路现网跑通。"""
+"""任务 #385 第 5/6 层：前后端结合对账 + 系统全链路现网跑通。
+任务 #404 改动：bus() 对写调用显式传 BUS_CALL_ALLOW_WRITE=1——bus-call.sh
+写操作默认拒绝，须显式确认；其余逻辑未动。"""
 import importlib.util
 import json
 import os
@@ -52,9 +54,16 @@ def curl_json(method, path, data=None, timeout=30):
     return code, parsed, body
 
 
+WRITE_TOOLS = {"bus_create_task", "bus_comment_task", "bus_claim_task", "bus_complete_task"}
+
+
 def bus(tool, args):
+    env = dict(os.environ)
+    if tool in WRITE_TOOLS:
+        # 任务 #404：bus-call.sh 写操作默认拒绝，写调用须显式确认。
+        env["BUS_CALL_ALLOW_WRITE"] = "1"
     r = subprocess.run([BUS_CALL, tool, json.dumps(args, ensure_ascii=False)],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60, env=env)
     try:
         d = json.loads(r.stdout)
         txt = d["result"]["content"][0]["text"]

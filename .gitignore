@@ -26,3 +26,13 @@ incoming/
 work-398/
 work-398v39/
 work-401/
+
+# 本轮工作目录（桩测试运行时生成，含测试用假密钥与截图，勿提交）
+live406/
+shots/
+work-408/
+work-410/
+work-413/
+*.inline.js
+tests/fixtures/live/
+tests/run-integration-system.json

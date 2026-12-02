@@ -1,0 +1,124 @@
+{
+  "pass": 23,
+  "fail": 0,
+  "total": 23,
+  "results": [
+    {
+      "name": "1 内联 JS node --check 通过",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "2 用量页（正常切页）：横幅过滤用量突增、只留其他告警",
+      "ok": true,
+      "detail": "<div class=\"notice notice--critical\"><span class=\"notice-level\">严重</span><strong>成员 worker-02 长时间无响应</strong><br><span class=\"text-dim\">已静默 2 小时</span></div>"
+    },
+    {
+      "name": "3 用量页（直接改类切页、activeTab 仍为 overview）：横幅仍过滤用量突增",
+      "ok": true,
+      "detail": "<div class=\"notice notice--critical\"><span class=\"notice-level\">严重</span><strong>成员 worker-02 长时间无响应</strong><br><span class=\"text-dim\">已静默 2 小时</span></div>"
+    },
+    {
+      "name": "4 总览页：横幅显示全部告警（含两条用量突增）",
+      "ok": true,
+      "detail": "<div class=\"notice notice--warning\"><span class=\"notice-level\">注意</span><strong>成员 worker-01 本周用量突增 21 个百分点（10% → 31%）</strong><br><span class=\"text-dim\">上一记录点 10%，最新 31%</span></div><div class=\"notic"
+    },
+    {
+      "name": "5 无可见页时兜底用 activeTab（usage 则过滤）",
+      "ok": true,
+      "detail": "<div class=\"notice notice--critical\"><span class=\"notice-level\">严重</span><strong>成员 worker-02 长时间无响应</strong><br><span class=\"text-dim\">已静默 2 小时</span></div>"
+    },
+    {
+      "name": "5b 无可见页时兜底用 activeTab（overview 则全显）",
+      "ok": true,
+      "detail": "<div class=\"notice notice--warning\"><span class=\"notice-level\">注意</span><strong>成员 worker-01 本周用量突增 21 个百分点（10% → 31%）</strong><br><span class=\"text-dim\">上一记录点 10%，最新 31%</span></div><div class=\"notic"
+    },
+    {
+      "name": "6 用量突增卡片仍只渲染用量突增告警（2 条），其他 kind 不进卡片",
+      "ok": true,
+      "detail": "<div class=\"notice notice--warning\"><span class=\"notice-level\">注意</span><strong>用量突增：worker-01</strong><br><span>本周用量上涨 21 个百分点</span><br><span class=\"text-dim\">上一记录点 10%，最新 31%</span></div><div class=\"notice notice--warning\"><span class=\"notice-level\">注意</span><strong>用量突增：worker-02</strong><br><sp"
+    },
+    {
+      "name": "7 首次/最后/清除三列不再 nowrap（可换行），清除时间戳完整保留",
+      "ok": true,
+      "detail": "<tr><td class=\"ident\"><strong>task-stuck</strong></td><td class=\"ident\">worker-01</td><td class=\"nowrap\">注意</td><td class=\"ident\">任务 #397</td><td class=\"num\">出现 1 次</td><td class=\"text-dim\">首次 2026/12/2 20:37:16</td><td class=\"text-dim\">最后 2026/12/2 20:41:16</td><td class=\"text-dim\">清除：2026/12/2 20:"
+    },
+    {
+      "name": "7b 进行中告警行：操作按钮列仍 nowrap，次数列仍 num 单行",
+      "ok": true,
+      "detail": "<tr><td class=\"ident\"><strong>用量突增</strong></td><td class=\"ident\">worker-02</td><td class=\"nowrap\">注意</td><td class=\"ident\">—</td><td class=\"num\">出现 1278 次</td><td class=\"text-dim\">首次 2026/12/2 09:57:17</td><td class=\"text-dim\">最后 2026/12/2 22:13:10</td><td class=\"text-dim\">已持续 15 小时 31 分</td><td cl"
+    },
+    {
+      "name": "8 项目文件行：project-file-row + project-file-name + title=完整路径",
+      "ok": true,
+      "detail": "    const filesHtml = p.files.length ? p.files.map(f => `<div class=\"file-row project-file-row\" data-file=\"${esc(f.path)}\" data-name=\"${esc(f.name)}\"><span class=\"project-file-name\" title=\"${esc(f.path)}\">📄 ${esc(f.path)}</span><span class=\"file-size\">${f.size != null ? f.size + ' 字节' : ''} · ${f.m"
+    },
+    {
+      "name": "8b 工作区文件行未动（仍是普通 .file-row，无 project 类、无 title）",
+      "ok": true,
+      "detail": "    return `<div class=\"file-row${isNew ? ' is-new' : ''}\" data-file=\"${esc(rel)}\" data-name=\"${esc(f.name)}\"><span>📄 ${esc(f.name)}</span>${isNew ? '<span class=\"new-tag\">新上传</span>' : ''}<span clas"
+    },
+    {
+      "name": "9a .file-row .btn 不折行、不被 flex 压窄",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "9b .new-tag 不折行",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "9c .project-file-name 单行省略",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "9d 告警历史表桌面端按容器宽排布",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "9e 历史表用上 data-table--alerts 类",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "9f MutationObserver 监听 .page 类变化重渲染横幅",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "10 diff 只动四项相关处（CSS 两处、项目文件行、横幅去重、历史表）",
+      "ok": true,
+      "detail": "新增 30 行、删除 7 行、hunks [[154,158],[209,210],[212,214],[1734,1734],[1848,1859],[1863,1863],[1870,1873],[1928,1928],[1938,1938]]"
+    },
+    {
+      "name": "11 行为实测：四项度量全过（按钮单行/文件名省略+title/横幅 0 条/历史表不滚动）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "12 根因对照：直接改类切页后横幅立即清空、总览页横幅仍在",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "13 临界点：1360–1600 全档版本按钮单行",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "14 三档视口回归：3840/2560/390 共 24 项全过",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "15 页面高度实测：限值内且与基线一致",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "baseline": "console.html (146367 bytes, sha256 43212d54…edd6c)",
+  "fixed": "console-v42-fix.html"
+}

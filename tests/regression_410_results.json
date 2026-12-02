@@ -1,0 +1,125 @@
+{
+  "pass": true,
+  "checks": [
+    {
+      "name": "workspace 3840x2160：版本按钮单行（高 23px）",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "workspace 3840x2160：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "usage 3840x2160：横幅 0 条、卡片 2 条",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "usage 3840x2160：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "project 3840x2160：长文件名 1 行省略 + title 完整",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "project 3840x2160：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 3840x2160：历史表不横向滚动、清除时间戳完整可见",
+      "ok": true,
+      "detail": "{\"scrollW\": 1654, \"clientW\": 1654, \"hiddenPx\": 0, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 3840x2160：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"scrollW\": 1654, \"clientW\": 1654, \"hiddenPx\": 0, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    },
+    {
+      "name": "workspace 2560x1440：版本按钮单行（高 23px）",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "workspace 2560x1440：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "usage 2560x1440：横幅 0 条、卡片 2 条",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "usage 2560x1440：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "project 2560x1440：长文件名 1 行省略 + title 完整",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "project 2560x1440：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 2560x1440：历史表不横向滚动、清除时间戳完整可见",
+      "ok": true,
+      "detail": "{\"scrollW\": 1457, \"clientW\": 1457, \"hiddenPx\": 0, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 2560x1440：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"scrollW\": 1457, \"clientW\": 1457, \"hiddenPx\": 0, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    },
+    {
+      "name": "workspace 390x844：版本按钮单行（高 23px）",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "workspace 390x844：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"btnH\": 23, \"overflow\": false}"
+    },
+    {
+      "name": "usage 390x844：横幅 0 条、卡片 2 条",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "usage 390x844：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"bar\": 0, \"spike\": 2, \"overflow\": false}"
+    },
+    {
+      "name": "project 390x844：长文件名 1 行省略 + title 完整",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "project 390x844：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"found\": true, \"lines\": 1, \"ellipsis\": true, \"title\": \"demo/.versions/orphan-live.txt.20261201-135617\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 390x844：窄屏历史表仍可横向滚动（原有行为）",
+      "ok": true,
+      "detail": "{\"scrollW\": 933, \"clientW\": 324, \"hiddenPx\": 609, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    },
+    {
+      "name": "alerts 390x844：页面无横向溢出",
+      "ok": true,
+      "detail": "{\"scrollW\": 933, \"clientW\": 324, \"hiddenPx\": 609, \"lastCellText\": \"\\u6e05\\u9664\\uff1a2026/12/2 20:41:16\", \"overflow\": false}"
+    }
+  ]
+}

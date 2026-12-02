@@ -1,0 +1,72 @@
+[
+  {
+    "vw": 1600,
+    "rowW": 523,
+    "nameW": "271x22",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1585,
+    "rowW": 516,
+    "nameW": "271x22",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1560,
+    "rowW": 506,
+    "nameW": "264x43",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1520,
+    "rowW": 489,
+    "nameW": "247x43",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1480,
+    "rowW": 473,
+    "nameW": "230x43",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1440,
+    "rowW": 456,
+    "nameW": "214x43",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  },
+  {
+    "vw": 1360,
+    "rowW": 423,
+    "nameW": "180x43",
+    "metaW": "168x19",
+    "btnW": "42x23",
+    "btnH": 23,
+    "wraps": false,
+    "hasVScroll": false
+  }
+]

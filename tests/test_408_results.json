@@ -1,0 +1,79 @@
+{
+  "pass": 14,
+  "fail": 0,
+  "total": 14,
+  "results": [
+    {
+      "name": "1 内联 JS node --check 通过",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "2 无保存提示时 avatar-msg 为空、无关闭按钮",
+      "ok": true,
+      "detail": "<div class=\"detail-block\"><h3 class=\"sub-title\">头像</h3><div class=\"toolbar\" style=\"margin:0\"><label class=\"file-picker\"><input type=\"file\" id=\"avatar-file\" accept=\"image/*\"><span class=\"btn\" role=\"but"
+    },
+    {
+      "name": "3 有保存提示时渲染提示文字 + 关闭按钮（同成员）",
+      "ok": true,
+      "detail": "<div class=\"detail-block\"><h3 class=\"sub-title\">头像</h3><div class=\"toolbar\" style=\"margin:0\"><label class=\"file-picker\"><input type=\"file\" id=\"avatar-file\" accept=\"image/*\"><span class=\"btn\" role=\"button\">选择图片</span><span class=\"file-picker-name\" id=\"avatar-file-name\">未选择文件</span></label><button cla"
+    },
+    {
+      "name": "4 换成员不串台（提示只属于 worker-02）",
+      "ok": true,
+      "detail": "<div class=\"detail-block\"><h3 class=\"sub-title\">头像</h3><div class=\"toolbar\" style=\"margin:0\"><label class=\"file-picker\"><input type=\"file\" id=\"avatar-file\" accept=\"image/*\"><span class=\"btn\" role=\"but"
+    },
+    {
+      "name": "5 保存的提示文案做 HTML 转义",
+      "ok": true,
+      "detail": "<div class=\"detail-block\"><h3 class=\"sub-title\">头像</h3><div class=\"toolbar\" style=\"margin:0\"><label class=\"file-picker\"><input type=\"file\" id=\"avatar-file\" accept=\"image/*\"><span class=\"btn\" role=\"but"
+    },
+    {
+      "name": "6 超限分支：保存提示 + 写 DOM，文案与基线一字不差",
+      "ok": true,
+      "detail": "async function uploadAvatar(name){\n  const input = $('avatar-file');\n  const f = input && input.files && input.files[0];\n  const msg = $('avatar-msg');\n  avatarMsgText = ''; avatarMsgName = '';\n  if (!f) { if (msg) msg.textContent = '请先选择图片文件'; return; }\n  if (f.size > MAX_UPLOAD_BYTES) { avatarMsgT"
+    },
+    {
+      "name": "7 类型错误分支：保存提示 + 写 DOM，文案与基线一字不差",
+      "ok": true,
+      "detail": "async function uploadAvatar(name){\n  const input = $('avatar-file');\n  const f = input && input.files && input.files[0];\n  const msg = $('avatar-msg');\n  avatarMsgText = ''; avatarMsgName = '';\n  if (!f) { if (msg) msg.textContent = '请先选择图片文件'; return; }\n  if (f.size > MAX_UPLOAD_BYTES) { avatarMsgT"
+    },
+    {
+      "name": "8 新一次点击先清保存态（避免过时提示被下次刷新恢复）",
+      "ok": true,
+      "detail": "async function uploadAvatar(name){\n  const input = $('avatar-file');\n  const f = input && input.files && input.files[0];\n  const msg = $('avatar-msg');\n  avatarMsgText = ''; avatarMsgName = '';\n  if (!f) { if (msg) msg.textContent = '请先选择图片文件'; return; }\n  if (f.size > MAX_UPLOAD_BYTES) { avatarMsgT"
+    },
+    {
+      "name": "9 renderMemberDetail 接线关闭按钮：清变量 + 清 DOM + 移除按钮",
+      "ok": true,
+      "detail": " () => saveSoul(m.name || detailMember);\n  const soulDispBtn = $('soul-dispatch');\n  if (soulDispBtn) soulDispBtn.onclick = () => dispatchSoul(m.name || detailMember);\n  const dpBtn = $('dp-toggle');\n  if (dpBtn) dpBtn.onclick = () => toggleDispatchPause(m.name || detailMember, !m.dispatchPaused);\n}"
+    },
+    {
+      "name": "10 成功/上传中/失败提示不进保存态（avatarMsgText 只在三处赋值：清一次 + 两条校验提示）",
+      "ok": true,
+      "detail": "赋值处共 3 处"
+    },
+    {
+      "name": "11 diff 只动头像上传提示相关处（新文件侧改动全在 594–621 与 849–852 行内）",
+      "ok": true,
+      "detail": "新增 21 行、删除 4 行、hunks [[595,597],[599,611],[612,611],[617,617],[619,620],[850,851]]"
+    },
+    {
+      "name": "12 两条提示文案与基线一字不差（只改保存，不改文案语义）",
+      "ok": true,
+      "detail": "超限=图片超过 10MB（已选  类型=请选择图片文件（png/jpg/webp/gif），当前文件不是图片"
+    },
+    {
+      "name": "13 页面高度实测：限值内、与基线一致、成员详情带提示仍在限值内",
+      "ok": true,
+      "detail": "退出码 0"
+    },
+    {
+      "name": "14 行为实测：超限/类型错误提示跨主刷新仍在、可手动关闭、成功提示不受影响、基线阴性对照",
+      "ok": true,
+      "detail": "退出码 0"
+    }
+  ],
+  "baseline": "console-v39-fix401.html (143974 bytes, sha256 b8aee0ee…40d)",
+  "fixed": "console-v40-fix408.html"
+}
