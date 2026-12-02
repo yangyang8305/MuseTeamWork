@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync member browser status every 10 minutes
+After=browser-sync.service
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+Unit=browser-sync.service
+
+[Install]
+WantedBy=timers.target

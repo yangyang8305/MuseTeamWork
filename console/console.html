@@ -1608,12 +1608,14 @@ function historySeries(h){
   };
   for (const e of (Array.isArray(h) ? h : [])) {
     if (!e || typeof e !== 'object') continue;
-    const t = Date.parse(e.at || e.asof || e.time || 0);
+    // #423：asof 常带中文后缀（解析失败），按 at、recorded_at、asof、time 依次试解析，第一个能解析出的为准；都不行则 t 为 NaN、沿用原有丢弃行为。
+    let t = NaN;
+    for (const k of ['at', 'recorded_at', 'asof', 'time']) { if (e[k] == null) continue; const v = Date.parse(e[k]); if (isFinite(v)) { t = v; break; } }
     if (Array.isArray(e.members)) { for (const m of e.members) push(m.name, t, m.week_pct); }
     else if (e.name) { push(e.name, t, e.week_pct); }
     else {
       for (const [k, v] of Object.entries(e)) {
-        if (k === 'at' || k === 'asof' || k === 'time') continue;
+        if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;
         if (typeof v === 'number') push(k, t, v);
       }
     }

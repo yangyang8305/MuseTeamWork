@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync member browser status from local CDP endpoints
+After=network.target
+
+[Service]
+Type=oneshot
+User=radxa
+ExecStart=/usr/bin/python3 /home/radxa/fleet-console/browser_sync.py --dir /home/radxa/fleet-console
+
+[Install]
+WantedBy=multi-user.target
