@@ -1203,3 +1203,17 @@
 ## 2026-12-02 15:47 JST 总管部署（宽屏站不满修复 v34 上线）
 - #377 已部署：现网 console.html 154796 字节 sha256 95f32b0e…（原子替换）。总管 CDP 三档实测无横向溢出（3840/2560/1600 scrollWidth 均等于视口宽）；3840 告警页截图确认：历史主列加静默设置侧栏两列，内容宽 2400 居中，右侧大片空白消除；2560 总览内容宽 1900。截图 console-shots/v34_*_20261202.jpg 已发主人。
 - 起因：主人 15:36 在 4K 上看告警页，内容限宽 1560 导致右侧大片空白，质疑「不是自适应」。规范第三节已改分档限宽并入库（提交 02b868a）。
+
+## 建造（2026-12-02 15:49–16:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 轮次开头验收（上一轮 13:49 与并行轮次 15:47 部署的 #377，全部按实际产出核对）：
+  - #377（worker-01，宽屏站不满 v34）：取回核对——中转共享区 console-v34.html.b64 解码 154796 字节 sha256 95f32b0e…，与现网 console.html（154796 字节，同 sha）逐字一致；tests/test_console_wide_377.mjs.b64 解码 7325 字节 sha256 c0f0b505…；桩测试独立复跑 15/15 全过（初跑 1 项失败系测试要对照 console-v33.html，补齐基线后通过）。并行轮次 15:47 已部署上线并 CDP 三档实测通过，本轮不再重复部署。
+  - 待审队列：经控制台 POST /api/review 过审 #377（写回路径，中转任务记录里有 console 号「评审：过审」留言），pending 0。任务总数 380，open 3（#378/#379/#380，本轮新派），done 334，cancelled 43。
+- 本轮新功能推进：队列首项「中转 /api/events 返回 headSeq」开工（见 PRODUCT.md 队列注记）。根因总管侧已钉死：core.mjs 的 _events 只返回事件数组，handler.mjs 的 GET /api/events 包成 {events:[...]} 也无 headSeq；bus.sync() 已返回 headSeq。拆两件派发：#378（worker-01，中转侧）与 #379（worker-02，fleet_state.py + verify_headseq.py），基线 core-live.mjs/handler-live.mjs/fleet_state.py.b64 已放中转共享区；部署与验收交下一轮。新提一项写进 PRODUCT.md 队列：「共享区文件列表带 sha256」（fleet_file.py 取文件要先有 sha256，成员回报常不写全值；workspace_list_files 加 sha256 字段）。
+- 冒烟测试（真实系统，本轮）：#380（worker-02）已派发：fleet-ws（8378 /files/，正文已写明存储）读 smoke-20261202k.txt（35 字节，总管 PUT 后 GET 核对 sha256 dc6e7282…一致）算 sha256 回写；回写核对交下一轮开头。控制台 /api/state seq 2009 与中转最新事件 seq 一致，数据是活的；/api/alerts 2 条 warning（用量突增，worker-02 +28、worker-01 +21），0 critical。冒烟源文件 PUT 时曾因请求头用错（Authorization: Bearer）回 403，改 x-fleet-token 后 200——fleet-ws 只认 x-fleet-token。
+- 测试套件：Python 全套 156 项全过（86.287 秒）；node 层 `cd verify && node --test test_*.mjs` 286 个顶层测试全过 0 失败；tests/ 九份桩测试合跑全过（position_ui、diagnosis_ui、usage_spike 各 1 顶层、theme_light_373 9 项、present_376 7 项、dispatch_pause 18 项、member_profiles 10 项、overview_avatar 1 顶层、soul 12 项）。tests/README.md 对应表与计数未变（本轮无新增测试文件进仓库，#378/#379 的测试随交付下轮进）。
+- 待审队列：pending 0（#377 已过审）。三件新派任务数秒内被守听领取：#378 worker-01、#379/#380 worker-02（派发后约 3 秒 claimed），两号均在岗（lastSeen 派发时 0 秒前）。
+- 用量：worker-01 31%（asof 12-02 06:53，约 9.0 小时）、worker-02 40%（asof 12-02 05:08，约 10.8 小时），均未超 24 小时；usage_freshness.py 实测无 stale 成员，不触发催报；两号均低于 80% 线。alert_push --check：pending 0（只有 2 条 warning，不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 06:54:37Z、worker-02 06:54:55Z 派发时；console 06:47:13Z）。
+- 备注（主人 2026-12-02 15:54–15:56 新定，MEMORY.md 已记）：控制台是高信息密度运维站，设计判断按密度一侧做，不照搬互相矛盾的参考设计；交图片结果前先自己看一眼再交（凭判断，不做成清单教条）。后续控制台界面活按此口径。
+- 无需主人决定的事：无账号需要他点设置或确认。
