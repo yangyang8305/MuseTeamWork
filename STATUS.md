@@ -1323,3 +1323,20 @@
 - 用量：worker-01 31%（asof 12-02 06:53，约 19.5 小时）、worker-02 51%（asof 12-02 18:07，约 8.3 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 32 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新。两号均低于 80% 线；alert_push --check：pending 0、0 critical（warning 2 条：用量突增）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws（8378）、fleet-console（8380）、ghostbus-backup.timer 均为 active，端口监听正常。三号心跳在走（worker-01 lastSeen 16:47:04Z、worker-02 16:49:30Z、console 16:49:25Z 轮初；#414 完成时 worker-01 仍在岗）。本机 VM 本轮中重启过一次（/tmp 被清空，accept-0149 证据文件丢失，已从中转重新取回核对；持久副本在 ~/workspace/muse-fleet/，tunnel/askpass 仍在位）。headSeq 2456 → 2538。
 - 无需主人决定的事：#414/#415 的验收交下一轮；test_385 harness 修通后重跑。
+
+## 建造（2026-12-03 03:49–04:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v42.md 前四项均已填证据（写、审视觉＋美学、审代码＋全套测试、改、总管终验），「交付汇报」一项明确记为“本轮不单独向主人汇报，见 v36 交付汇报”——是有意决定的空缺，不是漏填，无缺口可补。
+- 轮次开头验收（上一轮 01:49 派出的 #415 与相关任务，全部按实际产出核对）：
+  - #415（worker-02，修 test_385 第 5/6 层 harness）：取回核对——共享区 test_385_integration_system.py.b64 与 tests/test_385_integration_system.py.b64 为同一文件，解码 22507 字节 sha256 70ecd24b…；task-415/README-415.md.b64（3875 字节，sha256 a835d8f8…）、task-415/test-415-results.txt.b64（7635 字节，sha256 7b1740e7…），四值均与消息 #459 回报逐字一致。与仓库旧版 diff 只动三项修法＋两阶段改法＋两处计数口径（_LocalForwardProxy→_ForwardProxy、bus() 提 _raw 错误、L6 改 A/B 两阶段、评审卡片按 pending+decided、KPI 已完成按累计数），未动产品代码。成员实测：A 阶段首跑 L5 8/10（两处计数口径问题如实记 FAIL）、修后 L5 10/10、L6 A 阶段 2/2；B 阶段 #414、#417、#416 各 6/6，模板 id=3 已删。经控制台过审 #415（写回路径，中转任务记录有 console 号「评审：过审」留言，/api/task?id=415 已核对），待审 pending 0。
+  - #415 总管独立复跑验证（本轮）：新版测试已入库（tests/test_385_integration_system.py，sha256 70ecd24b…，py_compile 通过）。A 阶段：L5 10/10、L6 3/3，verdict=PASS——新建模板 id=3、派发任务 #418 给 worker-01 并核对 /api/task 可见；B 阶段对 #418：轮询 1 秒见 done，6/6 通过，评审通过 19:00:27Z，模板 id=3 已删，verdict=PASS。test_385 第 5/6 层至此总管侧完整验证通过。#414/#416/#417 的评审（B 阶段内由 harness 经控制台过审，时间 17:28:33Z/17:32:15Z/17:33:27Z）已在结果日志中逐项核对。
+  - #414（worker-01，第 6 层实测任务）已完成（385-OK），评审留给 #415 B 阶段一事已由 #415 的 B 阶段完成（见上），不再单列。
+- 本轮新派任务（三件，均经守门：用量 31%/51% 未超 80%、在岗数秒至数分钟前、未停派；派发后约 2 分钟内全部被守听领取）：
+  - #419（worker-01，#383 核查三项未确认 #13/#18/#22，只核查不改代码，基线共享区 console-v42.html.b64）；#420（worker-02，#383 修四处首屏截断 #8/#9/#26/#24＋告警表「操作」列 1600 截断，同基线）；#421（worker-01，新功能：成员浏览器状态自动同步 browser_sync.py＋browsers.json＋timer＋测试 ≥8 项）。验收交下一轮。
+- 本轮新功能推进两项：队列首项 #383 推进（#419 核查＋#420 修复批已派，见 PRODUCT.md 注记）；新提一项写进 PRODUCT.md 队列：「成员浏览器状态自动同步」（#421 已派，见上）。
+- 冒烟测试（真实系统，本轮）：#418（L6 A/B 两阶段，见上）通过——派发→领取（worker-01，约 6 秒）→完成（385-OK）→评审→模板清理全链路；fleet-ws 双向传文件核 sha256：总管 urllib PUT smoke-20261203b.txt（41 字节）200、GET 读回 sha256 逐字一致。控制台 /api/state seq 2592 与中转 headSeq 2592 一致，数据是活的；/api/alerts 0 条（0 critical、0 warning）；首页 200（149405 字节，v42）。
+- 测试套件：Python 全套 181 项全过（84.915 秒）；node 层 `cd verify && node --test test_*.mjs` 388 个顶层测试全过 0 失败（17.780 秒）；tests/ 十四份桩测试合跑 65 项全过 0 失败（149.236 秒）。tests/README.md 对应表已更新（#415 闭合、test_385 实测 PASS）。另注：tests/run-integration-system-phase-b.json 已进 .gitignore（与 A 阶段输出同规）；桩测试合跑时 tests/probe_410_after.json 与 tests/test_406_results.json 被重跑改写（仅截图字节数随现网数据变），已还原，不入本次提交。
+- 待审队列：本轮经控制台过审 #415（写回路径），pending 0。任务总数 421，open 3（#419/#420/#421，均 claimed 进行中），done 368，cancelled 51。
+- 用量：worker-02 自报 61%（#415 说明文件，2026-12-02 17:34 UTC 查，17:08 时 60%，+1 点未达 5 点阈值故未在回报里加用量句；较台账上次 51% 为 +10 点），额外池 0% 已用剩 1B，重置 2026-12-07 00:45 JST；已写进 console/usage.json（members 行＋history 追加第 8 个点）并同步 usage-ledger.md 与 A7A（usage.json sha f8408f6d…，现网 /api/usage/history 末点 worker-02 61%）。worker-01 31%（asof 12-02 06:53，约 21.1 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 34 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新。两号均低于 80% 线（worker-02 61% 距 80% 线 19 点，距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 18:54:51Z、worker-02 18:58 左右、console 18:59Z 派发时）。/tmp/tunnel.py 与 /tmp/askpass.sh 在位（VM 未重启），SSH 正常。
+- 无需主人决定的事：#419/#420/#421 的验收交下一轮；worker-02 用量 61% 未到线，不升级。

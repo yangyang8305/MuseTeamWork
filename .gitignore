@@ -36,3 +36,4 @@ work-413/
 *.inline.js
 tests/fixtures/live/
 tests/run-integration-system.json
+tests/run-integration-system-phase-b.json
