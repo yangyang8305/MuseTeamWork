@@ -898,6 +898,42 @@ function setDispatchPaused(name, paused, by) {
   writeDispatchPause(list);
   return { changed: true, paused, record };
 }
+// 用量自动停派（主人 2026-12-03 定）：除总管外，任一成员本周用量到
+// usage.json 的 pause_at_pct（缺省 95）即自动触发 #363 的停派开关，效果
+// 与手动停派一致（自动改派排除、手动/模板派发回 409、派活守门拦截）。
+// 自动停派的记录 by 记 AUTO_PAUSE_BY；用量回落到线下（周重置后自报新值）
+// 时只自动恢复 by 为 AUTO_PAUSE_BY 的记录，手动停派永不自动恢复。
+// buildAlerts 每次计算时执行一次；返回本次发生的变更列表（供测试断言）。
+const AUTO_PAUSE_BY = "auto-usage";
+function applyUsageAutoPause() {
+  const usage = readUsage();
+  const pauseAt = typeof usage.pause_at_pct === "number" ? usage.pause_at_pct : 95;
+  const changes = [];
+  for (const m of usage.members || []) {
+    if (!m || typeof m.name !== "string") continue;
+    if (m.name === "chovy" || m.role === "总管") continue;
+    if (typeof m.week_pct !== "number") continue;
+    const rec = dispatchPauseByName(readDispatchPause(), m.name);
+    if (m.week_pct >= pauseAt) {
+      if (!rec) {
+        const r = setDispatchPaused(m.name, true, AUTO_PAUSE_BY);
+        if (r.changed) {
+          appendAudit("member.dispatch-paused", `member:${m.name}`,
+            `本周用量 ${m.week_pct}% 到自动停派线 ${pauseAt}%`, AUTO_PAUSE_BY);
+          changes.push({ name: m.name, paused: true, week_pct: m.week_pct });
+        }
+      }
+    } else if (rec && rec.by === AUTO_PAUSE_BY) {
+      const r = setDispatchPaused(m.name, false, AUTO_PAUSE_BY);
+      if (r.changed) {
+        appendAudit("member.dispatch-resumed", `member:${m.name}`,
+          `本周用量 ${m.week_pct}% 回落到自动停派线 ${pauseAt}% 以下`, AUTO_PAUSE_BY);
+        changes.push({ name: m.name, paused: false, week_pct: m.week_pct });
+      }
+    }
+  }
+  return changes;
+}
 // 成员 SOUL（任务 #312）：souls.json 存数组，每成员一条
 // {name, soul, status, taskId, dispatchedAt, effectiveAt, updatedAt}，
 // status 为“未下发”/“待确认”/“已生效”；文件不存在或内容无效时视为空数组。
@@ -1048,10 +1084,13 @@ function computeAlerts() {
   }
   for (const m of usage.members || []) {
     if (typeof m.week_pct !== "number") continue;
-    if (m.week_pct >= alertAt)
+    if (m.week_pct >= alertAt) {
+      const pauseAt = typeof usage.pause_at_pct === "number" ? usage.pause_at_pct : 95;
       alerts.push({ level: "critical", kind: "usage-line", agent: m.name,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}% 已到警戒线 ${alertAt}%`,
-        detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}；已自动停派`, at: m.asof || null });
+        detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}；` +
+          (m.week_pct >= pauseAt ? `已自动停派（自动停派线 ${pauseAt}%）` : `到 ${pauseAt}% 自动停派`), at: m.asof || null });
+    }
     else if (m.week_pct >= alertAt - 10)
       alerts.push({ level: "warning", kind: "usage-near", agent: m.name,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}%，接近警戒线 ${alertAt}%`,
@@ -1106,6 +1145,7 @@ function computeAlerts() {
   return { alerts, alertAt, now };
 }
 function buildAlerts() {
+  applyUsageAutoPause();
   const { alerts, alertAt, now } = computeAlerts();
   // 任务 #245：每次算告警都记历史（仍在报的更新、消失的写 clearedAt）。
   updateAlertsHistory(alerts, new Date(now).toISOString());
@@ -2645,7 +2685,7 @@ const server = http.createServer((req, res) => {
 });
 // 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
 // 直接运行（node server.mjs）时行为不变。
-export { computeAlerts, buildAlerts, sampleAlertsHistory, updateAlertsHistory,
+export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, updateAlertsHistory,
   alertFingerprint, alertTaskId, listAlertsHistory, soulDispatchBody, soulView, wsSearch,
   sampleUptime, appendHeartbeatSamples, memberUptime };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {

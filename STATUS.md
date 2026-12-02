@@ -1294,3 +1294,9 @@
 - 用量：worker-01 31%（asof 12-02 06:53，约 17.1 小时）、worker-02 51%（asof 12-02 18:07，约 5.9 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 30 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新（无总管用量自查口径）。两号均低于 80% 线；alert_push --check：pending 0、0 critical（2 条 warning：用量突增）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 23:52、worker-02 23:50、console 23:50 JST 派发时）。本机 VM 本轮初又重启过（uptime 约 1.5 小时），/tmp 的 tunnel.py/askpass.sh 已从持久副本 cp 回 /tmp（askpass.sh 700 权限），SSH 恢复。
 - 无需主人决定的事：v36 交付汇报仍待主人确认后由总管写（清单唯一空缺）；#403/#404/#405 的验收交下一轮。
+
+## 2026-12-03 用量自动停派（总管亲自实现，主人 00:34 下令）
+- 规则：除总管外，成员本周用量到 95%（usage.json 的 pause_at_pct）自动触发 #363 停派开关；用量回落线下只自动恢复 auto-usage 标记的记录，手动停派不自动恢复。
+- 实现：console/server.mjs 新增 applyUsageAutoPause()，buildAlerts 每次计算时执行；顺带修正 usage-line 告警文案（旧文案谎称 80% 已自动停派，现按 95% 线如实写）。
+- 测试：tests/test_usage_autopause.mjs 9 项断言全过；改坏验证两项（by 判断反转、阈值 >= 改 >）均变红。
+- 部署：server.mjs sha 74782f51…、usage.json sha 533c5d98… 已上 A7A 并重启 fleet-console；现网核验 /api/state 全员 dispatchPaused=false（现用量 31%/51%，无误触发），dispatch-pause.json 为 []。旧版备份 server.mjs.bak-20261203 在设备上。

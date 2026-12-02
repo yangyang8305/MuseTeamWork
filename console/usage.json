@@ -1,5 +1,6 @@
 {
   "alert_at_pct": 80,
+  "pause_at_pct": 95,
   "members": [
     {
       "asof": "2026-12-01 17:52 自查",
