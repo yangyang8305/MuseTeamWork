@@ -1239,7 +1239,7 @@ function memberDetail(name) {
   return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
       avatarUrl: avatarUrlFor(name),
       dispatchPaused: isDispatchPaused(name), // #363：详情页开关读同一停派状态
-      lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS },
+      lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS }, // #376：详情页与总览页同一 10 分钟在岗口径（PRESENT_MS，与 /api/state 同一常量）；online 字段保留不动
     uptime24h: memberUptime(name, UPTIME_DAY_MS, now),
     uptime7d: memberUptime(name, 7 * UPTIME_DAY_MS, now),
     tasks: { active, done }, messages,

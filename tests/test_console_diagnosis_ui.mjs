@@ -154,7 +154,7 @@ check('取数接线：GET /api/diagnosis 取列表，抽屉经 /api/ws/file?path
   && script.includes('Array.isArray(d.snapshots)'));
 
 // ---------- 8. 内联 JS 语法 ----------
-const tmpJs = path.join(HERE, '.inline-check.tmp.js');
+const tmpJs = path.join(HERE, '.inline-check.diagnosis-ui.tmp.js');
 fs.writeFileSync(tmpJs, script);
 const chk = spawnSync('node', ['--check', tmpJs], { encoding: 'utf8' });
 fs.unlinkSync(tmpJs);

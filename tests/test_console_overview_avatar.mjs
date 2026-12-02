@@ -119,7 +119,7 @@ check('总览高度护栏：成员墙容器仍 max-height:360px（卡片长高�
   html.includes('#agents { max-height:360px; overflow-y:auto;'));
 
 // ---------- 8. 内联 JS 与服务端 JS 语法 ----------
-const tmpJs = path.join(HERE, '.inline-check.tmp.js');
+const tmpJs = path.join(HERE, '.inline-check.overview-avatar.tmp.js');
 fs.writeFileSync(tmpJs, script);
 const chk = spawnSync('node', ['--check', tmpJs], { encoding: 'utf8' });
 fs.unlinkSync(tmpJs);

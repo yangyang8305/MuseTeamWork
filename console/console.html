@@ -538,7 +538,7 @@ function renderEvents(){
 
 /* ---------- member detail ---------- */
 // 成员详情页：服务端接口 GET /api/member?name=X（与 #248 的服务端接口按约定并行开发），
-// 返回 {member:{name,role,lastSeenAt,online}, uptime24h, uptime7d, tasks:{active:[],done:[]}, messages:[],
+// 返回 {member:{name,role,lastSeenAt,online,present}, uptime24h, uptime7d, tasks:{active:[],done:[]}, messages:[], // #376：member 加 present（与 /api/state 同一 10 分钟口径）
 // usage:{week_pct,extra,reset,asof,history:[]}, browser:{pilot,cdp,note,vncUrl}}。
 // 任务 #328：browser 有 vncUrl 时详情页浏览器区显示“打开浏览器画面”链接（新标签页打开），无则不显示。
 // uptime24h/uptime7d（#284 服务端）：采样窗口内 lastSeen 距采样时刻≤10 分钟的采样占比（0–1），窗口内无采样为 null。
@@ -725,9 +725,10 @@ function renderMemberDetail(d, prof, soul){
   const disp = m.displayName || m.name || detailMember;
   const sysTag = disp !== (m.name || detailMember) ? ` <span class="muted" style="font-size:13px">${esc(m.name || detailMember)}</span>` : '';
   const duty = prof && prof.duty ? prof.duty : null;
+  const presentNow = m.present !== undefined ? m.present : m.online; // #376：详情页在岗改读 present（与总览页同一 10 分钟口径）；旧服务端缺 present 时回退 online
   if (m.name) avatarCache[m.name] = m.avatarUrl || null; // 详情取回的头像记进缓存，供墙/看板/收件箱复用
   $('member-detail').innerHTML =
-    `<div class="md-head" style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${m.online ? 'green' : 'red'}">${m.online ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? ' <span class="pill amber">停派中</span>' : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
+    `<div class="md-head" style="margin-bottom:10px">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag} <span class="pill ${presentNow ? 'green' : 'red'}">${presentNow ? '在岗' : '离线'}</span> <span class="pill">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? ` <span class="pill">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? ' <span class="pill amber">停派中</span>' : ''}<br><span class="muted">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）</span>${duty ? `<br><span>职责：${esc(duty)}</span>` : ''}</div>` +
     `<div class="md-head" style="margin-bottom:10px"><button class="pbtn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button> <span id="dp-msg" class="muted">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
     profileEditHtml(m, prof) +
     avatarUploadHtml(m) +

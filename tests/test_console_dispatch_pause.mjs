@@ -7,7 +7,10 @@
 // 持久化、/api/state 与 /api/member 带 dispatchPaused、模板派发与手动
 // 改派对停派成员回 409 且不建任务、自动改派候选排除停派成员。
 // 运行：node --test tests/test_console_dispatch_pause.mjs（在 task-363 目录下）
-// （server-v27.mjs / console-v27.html 在上一级目录；不碰任何令牌，不联网，不动现网文件）。
+// （仓库根目录的 server-v27-pause.mjs / console-v27-pause.html 是 #363 交付，
+// server-v27-base.mjs / console-v27-base.html 是 #363 基线；不碰任何令牌，不联网，不动现网文件）。
+// 注：仓库根已有的 server-v27.mjs / console-v27.html 是 #362 版（头像修复），不是 #363 交付，
+// 故 #363 交付与基线另存为 -pause / -base 文件，测试按下述四处取值（总管 2026-12-02 修）。
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -19,10 +22,10 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, "..");
-const UI_FILE = path.join(WORK, "console-v27.html");
-const BASE_FILE = path.join(WORK, "console-v27-base.html"); // 中转共享区取回的 v26 基线原文（已核 sha256），勿用被改过的文件
-const SERVER_FILE = path.join(WORK, "server-v27.mjs");
-const SERVER_BASE_FILE = path.join(WORK, "server-v27-base.mjs");
+const UI_FILE = path.join(WORK, "console-v27-pause.html"); // #363 交付（中转共享区取回，143806 字节，sha256 2d8cadac…）
+const BASE_FILE = path.join(WORK, "console-v27-base.html"); // #363 基线 = 仓库 console-v27.html（#362 版，sha256 1a15b454…）
+const SERVER_FILE = path.join(WORK, "server-v27-pause.mjs"); // #363 交付（142923 字节，sha256 ea37b219…）
+const SERVER_BASE_FILE = path.join(WORK, "server-v27-base.mjs"); // #363 基线 = 仓库 server-v27.mjs（#362 版，sha256 6592e964…）
 
 const html = fs.readFileSync(UI_FILE, "utf8");
 const baseHtml = fs.readFileSync(BASE_FILE, "utf8");
@@ -160,7 +163,7 @@ test("A5c 派发界面置灰：模板与改派下拉的停派选项带 disabled�
 
 // ---------- A6. 语法 ----------
 test("A6 内联 JS 与服务端 JS 语法通过", () => {
-  const tmpJs = path.join(HERE, ".inline-check.tmp.js");
+  const tmpJs = path.join(HERE, ".inline-check.dispatch-pause.tmp.js");
   fs.writeFileSync(tmpJs, script);
   try {
     const chk = spawnSync("node", ["--check", tmpJs], { encoding: "utf8" });
