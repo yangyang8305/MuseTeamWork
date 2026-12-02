@@ -645,8 +645,23 @@ function renderAgents(){
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
+// 中转事件摘要是英文定式句，显示前翻成中文（主人 2026-12-03 定：
+// 最近动态内容写中文）。译文写成动词短语，跟在加粗的执行者名后面读；
+// 认不出的格式原样返回，不吞内容。
+function zhSummary(e){
+  const s = e.summary || '';
+  let m;
+  if ((m = s.match(/^task #(\d+): (.*)$/))) return `创建了任务 #${m[1]}：${m[2]}`;
+  if ((m = s.match(/^task #(\d+) claimed by .+$/))) return `领取了任务 #${m[1]}`;
+  if ((m = s.match(/^task #(\d+) completed$/))) return `完成了任务 #${m[1]}`;
+  if ((m = s.match(/^task #(\d+) cancelled$/))) return `取消了任务 #${m[1]}`;
+  if ((m = s.match(/^.+ commented on task #(\d+)$/))) return `在任务 #${m[1]} 留言`;
+  if ((m = s.match(/^.+ wrote (.+) \((\d+) chars\)$/))) return `写入文件 ${m[1]}（${m[2]} 字符）`;
+  if ((m = s.match(/^.+ -> (.+) \(#(\d+)\)$/))) return `发消息给 ${m[1]}（#${m[2]}）`;
+  return s || e.type || '';
+}
 function eventLine(e){
-  return `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`;
+  return `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(zhSummary(e))}</div>`;
 }
 function renderEvents(){
   const all = state.events.slice().reverse();
@@ -982,7 +997,7 @@ async function showTask(id){
       ['租约到期', t.claimExpiresAt ? jst(t.claimExpiresAt) : '—'],
       ['结果', t.result ? esc(t.result) : '—'],
     ];
-    const evHtml = t.events.length ? t.events.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(e.summary || e.type)}</div>`).join('') : '<span class="text-dim">无事件</span>';
+    const evHtml = t.events.length ? t.events.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(zhSummary(e))}</div>`).join('') : '<span class="text-dim">无事件</span>';
     const msgHtml = t.messages.length ? t.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     const cmtList = Array.isArray(t.comments) ? t.comments : [];
     const cmtHtml = commentsHtml(cmtList);
@@ -2083,7 +2098,7 @@ function diagSnapshotHtml(s){
   const opens = Array.isArray(s.openTasks) ? s.openTasks : [];
   return `<div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${esc(rw[1])}</td></tr>`).join('')}</table></div>` +
     `<h3 class="sub-title">最近事件（${evs.length} 条）</h3>` + (evs.length
-      ? evs.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor || '')}</strong> ${esc(e.type || '')} ${esc(e.summary || '')}</div>`).join('')
+      ? evs.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor || '')}</strong> ${esc(zhSummary(e))}</div>`).join('')
       : '<span class="text-dim">无</span>') +
     `<h3 class="sub-title">心跳采样（${beats.length} 条）</h3>` + (beats.length
       ? beats.map(b => `<div class="line-item"><span class="text-dim">${jst(b.at)}</span> <strong>${esc(b.name || '')}</strong> 最后出现 ${jst(b.lastSeenAt)}</div>`).join('')

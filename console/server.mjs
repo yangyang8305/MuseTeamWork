@@ -1007,7 +1007,9 @@ function buildState(urgencyFilter) {
     }
   }
   const tasks = d.tasks || [];
-  const agents = (d.agents || []).filter((a) => !isArchived(a)).map((a) => {
+  // console 是控制台程序自己的中转身份（评审留言、自动改派、心跳都以它
+  // 的名义执行），不是成员，不进成员墙与在岗计数（主人 2026-12-03 问起后定）。
+  const agents = (d.agents || []).filter((a) => !isArchived(a) && a.name !== CONSOLE_AGENT).map((a) => {
     const last = Date.parse(a.lastSeenAt || 0);
     const current = tasks.filter((t) => t.status === "claimed" && t.claimedBy === a.name)
       .map((t) => ({ id: t.id, title: t.title, claimedAt: claimAt[t.id] || t.updatedAt }));
