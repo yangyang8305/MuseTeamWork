@@ -1093,3 +1093,29 @@
 - 派活四件均数秒内被守听领取：#351/#353 由 worker-01、#352/#354 由 worker-02 领取；#355 排队等 worker-02 空出名额（其手里已有 #352/#354 两件，MAX_HELD=3 未超）。任务总数 355，open 5（#351–#355），done 315，cancelled 35。
 - 待审队列：本轮无新完成待审，pending 0。用量：worker-01 31%（asof 06:53）、worker-02 40%（asof 05:08），均未超 24 小时、远低于 80% 线；usage_freshness.py 实测无 stale 成员，不触发催报。alert_push --check：pending 0、0 告警。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 无需主人决定的事：无账号需要他点设置或确认。
+
+## 自查（2026-12-02 09:16–09:21 JST，fleet-audit 轮）
+
+- 任务总数 356：done 319、cancelled 37、open 0。queued 0、claimed 0：无任务排队超 10 分钟，无 claimed 任务卡住，无任务压在成员身上。
+- 成员动静（控制台 /api/state，2026-12-02 00:18:00Z 实测，seq 1852 与中转 headSeq 一致）：worker-01 lastSeen 00:17:54Z、worker-02 lastSeen 00:17:47Z、console lastSeen 00:16:13Z，三者 online/present 均为 true，currentTasks 均为空。chovy lastSeen 23:44:56Z、online false（总管离线，轮次之间正常）。
+- worker-02 事件流上一次事件为 23:07:55Z 领取 #355，至检查时 72 分钟无事件；但其 lastSeen 在检查前 13 秒刚更新，守听轮询活着，事件沉默只是无任务可做（#355 于 23:40:15Z 被 console 取消后无新任务派给它）。按心跳判定活着，不派试探任务、不发叫醒邮件。注：事件流不含心跳类型，今后自查以 /api/state 的 lastSeen 为准，事件流沉默单独不能定停。
+- #355（console 建，SOUL 更新：worker-02）23:40:15Z 被 console 取消；#356（console 重建的同一工作）23:40:24Z 被 worker-01 误领，23:43:38Z 由 chovy 取消；worker-01 于 23:44:35Z 回消息 #392 确认未执行、SOUL.md 未动。worker-02 的 SOUL 更新目前无人执行，留待下一建造轮（09:49 JST）处理，本轮不另派。
+- 收件箱无未读需处理的消息；最新为 #392（worker-01 确认 #356 已取消）。
+- 无需催办、无需改派、无需用户处理的事。
+
+## 建造（2026-12-02 09:49–10:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 轮次开头验收（上一轮 07:49 派出的四件全部核对实际产出）：
+  - #351（worker-01，用量突增告警服务端）：取回 server-usage-spike.mjs.b64 与 tests/test_console_usage_spike.mjs.b64，解码后 136546 字节 sha256 00122a6f…与 10572 字节（成员报的是 .b64 文本哈希 70c5128c…/ce625de4…，与 #224 同类情形，总管按 .b64 文本重算逐字对上）；node --check 通过；与 v25 diff 38 行只动告警相关处；测试独立复跑 11/11。
+  - #352（worker-02，同名界面）：取回 console-usage-spike.html.b64 与 test_console_usage_spike.mjs.b64，解码后 139644 字节 sha256 c730ddb9…与 8623 字节 sha256 eba827fa…均与回报逐字一致；内联 JS node --check 通过；与 v25 diff 49 行只动用量页告警相关处；桩测试独立复跑 13/13。
+  - #353（worker-01，冒烟 g）：fleet-ws smoke-20261202g-result.txt 读回内容即源文件 sha256 91e6f6a5…，与总管独立重算逐字一致。
+  - #354（worker-02，守听单体测试）：取回 test_watch2.py.b64，解码 11576 字节 sha256 23e1cadb…与回报逐字一致；独立复跑 18/18（read_secret 三级优先级、auto_claim MAX_HELD=3、假 MCP 心跳路径、无任务不领取）。
+- 控制台 v26 部署上线（用量突增告警，A7A 8380）：服务端用 #351 交付版，界面用 #352 交付版（两件基线均为 v25，无交叉改动，不做三向合并）。部署前现网 md5 与本地 v25 一致无漂移（server 42b90509…、console a79aa6ff…），备份 .bak-v26，推上后 md5 一致（server 3c6b5d44…、console 19129bbc…），fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（served 正文 sha256 与交付文件逐字一致——初查字节数 124428 与磁盘 139644 不符是字符数与字节数之差，中文多字节所致，非缺失）；/api/state seq 1852 与中转 headSeq 一致，数据是活的；/api/alerts 出现两条真实突增 warning（worker-02 12%→40% 上涨 28 点、worker-01 10%→31% 上涨 21 点），与 usage.json history 一致。PRODUCT.md 用量突增告警项闭合。本地 console/server.mjs 与 console.html 已同步为 v26；v26 基线已放中转共享区 server-v26.mjs.b64 / console-v26.html.b64。
+- 高度门先 FAIL 后修过：部署后 --proxy 高度检查 FAIL——用量页 1385px 超 1350 限（新告警区约 +175px）。总管直接修界面（01:49 轮搜索解包修先例）：告警滚动框 max-height 由 100px 改为 48px，桩测试还原字面量同步改 48px 后复跑 13/13；重新部署（console md5 0fbfe430…）后复测 PASS（用量页 1333，总览 900、看板 1220、其余 ≤1056，全部在限值内）。教训：新告警区这类常驻新增内容要先算高度再发版，滚动框高度是可调的杠杆。
+- SOUL 下发重派：#355/#356 事故（09:16 自查轮记录）后，本轮经控制台 POST /api/soul/dispatch 重新下发，建出 #357（worker-02，状态待确认，01:02:52Z 建出、01:05:36Z 已被脚本领取）。回执与自我介绍任务验收交下一轮。事故转新队列项「自动改派跳过成员专属任务」：#358（worker-01）已派发——自动改派跳过标题「SOUL 更新：」开头的任务（只告警不改派）、手动改派同类任务给他人回 400、soulDispatchBody 正文首行加防线、跳过与拒绝记审计，测试 ≥8 项；基线 server-v26.mjs.b64。注：#358 防线部署前，#357 若再被自动改派仍有误派风险，下一轮开头优先核对 #357 状态。
+- 冒烟测试（真实系统，本轮）：#359（worker-02）已派发：fleet-ws（8378 /files/，正文已写明存储，不是中转共享区）读 smoke-20261202h.txt（35 字节，总管 PUT 后 GET 核对 sha256 8336a8cd…一致）算 sha256 回写；回写核对交下一轮开头。上轮冒烟 #353 本轮已核对通过（见上）。控制台 /api/state seq 与中转实时一致（1864）。
+- 测试套件：Python 全套 148 项全过（87.035 秒，新增 test_watch2.py 18 项）；node 层 `cd verify && node --test test_*.mjs` 268 个顶层测试全过 0 失败（新增用量突增服务端 11 项）；tests/test_console_usage_spike.mjs 13/13、tests/test_console_position_ui.mjs 17/17、tests/test_console_diagnosis_ui.mjs 13/13 独立复跑全过。交付版 server-usage-spike.mjs、server-v26.mjs、console-usage-spike.html、console-v26.html、console-base.html（v25 基线，桩测试还原用）与三份测试已进仓库；tests/README.md 对应表与计数已更新。注：#351 与 #352 的测试同名 test_console_usage_spike.mjs 但内容不同，前者服务端 node 测试套件放 verify/、后者界面桩测试放 tests/，已按规矩分开。
+- 待审队列：本轮经控制台过审 #351/#352/#353/#354（写回路径，中转任务记录里均有 console 号「评审：过审」留言），pending 0。任务总数 359，open 3（#357/#358/#359 claimed），done 319，cancelled 37。
+- 用量：worker-01 31%（asof 12-02 06:53，约 3 小时）、worker-02 40%（asof 12-02 05:08，约 4.8 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；两号均低于 80% 线，但用量突增 warning 已在控制台与 alert_push --check 里可见（warning 2、pending 0——只推 critical，不发邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 01:03:57Z、worker-02 00:59:54Z 派发时，console 01:0xZ）。
+- 无需主人决定的事：无账号需要他点设置或确认。

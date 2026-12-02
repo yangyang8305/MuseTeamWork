@@ -312,6 +312,7 @@
       <button class="pbtn" id="report-btn-usage">导出报表</button>
       <span class="muted report-msg" id="report-msg-usage"></span>
     </div><div class="scrollbox" id="usage" style="max-height:100px">—</div></section>
+    <section><h2>用量突增告警</h2><div class="scrollbox" id="usage-spike" style="max-height:48px"><span class="muted">读取中…</span></div></section>
     <section><h2>共享工作区用量</h2><div class="scrollbox" id="ws-usage" style="max-height:100px">读取中…</div></section>
     <section><h2>清理</h2>
       <div class="toolbar"><span class="muted">目录：</span><select id="ws-clean-dir"><option value="">请选择顶层目录</option></select>
@@ -370,7 +371,7 @@ function switchTab(name){
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
   if (name !== 'member') detailMember = null; // 离开详情页就不再重取该成员
-  if (name === 'usage') { loadUsageHistory(); loadWsUsage(); } // 切到用量页时重画（画布在隐藏面板里量不到宽）并刷新工作区用量
+  if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); } // 切到用量页时重画（画布在隐藏面板里量不到宽）并刷新工作区用量与突增告警
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
@@ -1722,6 +1723,44 @@ async function loadAlerts(){
   } catch (e) { $('alertbar').style.display = 'none'; }
 }
 
+/* ---------- usage spike alerts (#352) ---------- */
+// 接口约定（与 #351 服务端同一套）：GET /api/alerts 返回 {alerts:[...]}；
+// 用量突增告警为 level 'warning'、kind '用量突增'，含成员名（agent）与上涨点数
+// （detail 文本内，如“上涨 12 个百分点”）及起止值。只在用量页显示，不进总览页。
+function spikePoints(a){
+  if (a == null) return null;
+  if (typeof a.points === 'number') return a.points;
+  if (typeof a.rise === 'number') return a.rise;
+  if (typeof a.delta === 'number') return a.delta;
+  const text = (a.detail || '') + ' ' + (a.title || '');
+  const m = text.match(/(\d+(?:\.\d+)?)\s*个百分点/);
+  return m ? Number(m[1]) : null;
+}
+function usageSpikeHtml(alerts){
+  const spikes = (alerts || []).filter(x => x && x.level === 'warning' && x.kind === '用量突增');
+  if (!spikes.length) return '<span class="muted">本周用量无突增</span>';
+  return spikes.map(x => {
+    const member = x.agent || x.member || x.name || '—';
+    const pts = spikePoints(x);
+    const ptsText = pts == null ? '' : `本周用量上涨 ${pts} 个百分点`;
+    return `<div class="alert warning"><span class="lvl">注意</span><strong>用量突增：${esc(member)}</strong>` +
+      (ptsText ? `<br><span>${esc(ptsText)}</span>` : '') +
+      (x.detail ? `<br><span class="muted">${esc(x.detail)}</span>` : '') + `</div>`;
+  }).join('');
+}
+async function loadUsageSpike(){
+  const box = $('usage-spike');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/alerts');
+    if (!r.ok) throw new Error('用量突增告警读取失败（' + r.status + '）');
+    const d = await r.json();
+    box.innerHTML = usageSpikeHtml(d.alerts || []);
+  } catch (e) {
+    box.innerHTML = '<span class="muted">用量突增告警读取失败：' + esc(e.message) + '</span>';
+  }
+}
+
 /* ---------- alert history & silence ---------- */
 // 接口约定（与 #245 服务端同一套）：GET /api/alerts/history 返回
 // {history:[{fingerprint, level, kind, agent, taskId, firstSeen, lastSeen, clearedAt, count}]}，最新在前；
@@ -2214,7 +2253,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
-    loadAlerts(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadUsageSpike(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = '#e05252'; $('ws').textContent = '连接断开：' + e.message; }
 }
 /* ---------- inbox filter ---------- */

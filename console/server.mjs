@@ -58,6 +58,11 @@
 // 任务 #309：告警历史主动采样（见 sampleAlertsHistory）：每 4 分钟与自动改派
 //   同节拍，对当前告警集做一次历史采样——与 /api/alerts 同一套 computeAlerts
 //   与 updateAlertsHistory、同一指纹规则；无人调 /api/alerts 时历史也不留空。
+// 任务 #351：用量突增告警（见 computeAlerts 内用量突增一段）：读 usage.json
+//   的 history，任一成员最新记录点较上一记录点上涨超 10 个百分点时，
+//   /api/alerts 出一条 warning（kind 用量突增，含成员名、上涨点数、起止值）；
+//   不上涨不报警；不改 critical 逻辑与 alert_push 去重（指纹 level:kind:agent
+//   已区分新 kind，历史采样沿用同一规则）。
 //   不新增进程与触发器；采样失败只记日志。
 // 任务 #318：在岗统计服务端定时采样（见 sampleUptime）：复用自动改派的
 //   4 分钟定时器节拍（与告警历史主动采样 #309 同一节拍），每次把各成员
@@ -948,7 +953,7 @@ function buildState(urgencyFilter) {
     wsRoot: wsList("") || [] };
 }
 
-// 告警：成员无动静、任务卡住/排队超时、用量到线、租约将过期。
+// 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期。
 // 阈值与 DESIGN.md 总管监督一致：成员 40 分钟没动静、领取后 30 分钟没更新、排队超 15 分钟；
 // 用量警戒线取 usage.json 的 alert_at_pct（80%）。
 const SILENT_MS = 40 * 60 * 1000;
@@ -987,6 +992,33 @@ function computeAlerts() {
       alerts.push({ level: "warning", kind: "usage-near", agent: m.name,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}%，接近警戒线 ${alertAt}%`,
         detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}`, at: m.asof || null });
+  }
+  // 任务 #351：用量突增——usage.json 的 history 里，任一成员最新记录点较上
+  // 一记录点上涨超 10 个百分点时报一条 warning（kind 用量突增，含成员名、
+  // 上涨点数、起止值）；上涨 ≤10 点、持平或下降、记录点不足两个时不报警。
+  // 只读 history，不改 critical 逻辑与 alert_push 去重（指纹 level:kind:agent
+  // 已区分新 kind；history 缺失或脏记录时跳过，不报错）。
+  // 最新点按 recorded_at（ISO，可解析）排序取最后两点；无 recorded_at 时
+  // 按台账追加顺序（asof 是自由文本，不可解析，不用它排序）。
+  const SPIKE_POINTS = 10;
+  const spikeByMember = new Map();
+  for (const h of usage.history || []) {
+    if (!h || typeof h.member !== "string" || typeof h.week_pct !== "number") continue;
+    if (!spikeByMember.has(h.member)) spikeByMember.set(h.member, []);
+    spikeByMember.get(h.member).push(h);
+  }
+  for (const [name, points] of spikeByMember) {
+    if (points.length < 2) continue;
+    const ordered = [...points].sort((a, b) =>
+      (Date.parse(a.recorded_at || 0) || 0) - (Date.parse(b.recorded_at || 0) || 0));
+    const prev = ordered[ordered.length - 2];
+    const latest = ordered[ordered.length - 1];
+    const rise = latest.week_pct - prev.week_pct;
+    if (rise > SPIKE_POINTS)
+      alerts.push({ level: "warning", kind: "用量突增", agent: name,
+        title: `成员 ${name} 本周用量突增 ${rise} 个百分点（${prev.week_pct}% → ${latest.week_pct}%）`,
+        detail: `上一记录点 ${prev.week_pct}%（${prev.asof || prev.recorded_at || "未知"}），最新 ${latest.week_pct}%（${latest.asof || latest.recorded_at || "未知"}）`,
+        at: latest.recorded_at || latest.asof || null });
   }
   for (const t of d.tasks || []) {
     if (t.status === "queued" && now - Date.parse(t.createdAt) > QUEUED_MS)
