@@ -1511,3 +1511,23 @@
 - 用量：worker-01 53%（asof 12-03 10:07，约 8 小时）、worker-02 61%（asof 12-03 02:34，约 15.5 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11，约 3.9 小时）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0（critical 已推邮件并 mark-sent）、1 critical（worker-02 静默）、1 warning（#447 卡住）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。worker-01 心跳在走（派发时静默 42–55 秒）；worker-02 静默自 07:35:19Z（本轮核查时 85 分钟以上）；console 号心跳在走。headSeq 2808 → 2827。
 - 无需主人决定的事：#447/#449 的验收与 #447 租约到期后的改派交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。
+
+## 建造（2026-12-03 19:49–20:05 JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v49.md「交付汇报」一项已在 17:49 轮记为有意决定的空缺（v49 是 v48 的增量修复，不单独汇报），无缺口可补。本轮新增 deliveries/v50.md 清单，前五项已填证据，「交付汇报」一项记为不单独汇报（v50 是 v49 的增量功能，租约到期自动改派）。
+- 本机 VM 本轮初又重启过（uptime 1:06，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。
+- 轮次开头验收（上一轮 17:49 派出的 #447/#449，全部按实际产出核对）：
+  - #447（worker-02，定位 verify 偶发断言失败）：已完成（09:06:00Z，消息 #491）。结论未复现、未修代码：5 遍全量（tests36 8 文件 3 遍各 96 测试；72 文件全库 2 遍各 424 测试）+ 8 个文件逐个单跑均未出现 expected 70 / actual undefined；候选定位：全库唯一含 70 的夹具在 test_385_backend_api-385.mjs:87 与 test_console_v36_backend.mjs:115，相关断言只查长度/成员，不直接断言 70；已排查端口冲突、并行共享状态、采样时序、history 改写、周边界，均未证实；对照证明当时用的不是 v48 服务端。报告 flaky-verify-446.md（7355 字节，sha256 c52b1b64…）取回核对与回报逐字一致。另发现：全库 59/58 项失败多为版本漂移所致（v36 system 现网 HTML 已漂移、interaction favicon 404 时序敏感）——已立新队列项「verify 偶发失败首跑输出保留与漂移清单」（#451 已派）。已过审。
+  - #449（worker-01，租约到期自动改派·服务端）：交付 .b64 文本与解码后 sha256 均与消息 #490 回报逐字一致（服务端 .b64 239248 字节 3d2c5e48…、解码 179435 字节 2035726d…；测试 .b64 30928 字节 0997460e…、解码 23194 字节 41eff259…）；与 v49 diff 仅自动改派相关处（97 行），node --check 通过；tests/test_lease_expiry_reassign.mjs 总管独立复跑 12/12。方案选“租约到期前 15 分钟窗口内取消重建”，lineage 上限 3 次。已过审。
+  - 两件评审：经一次批量评审均 ok、deduped=false，中转上各只有一条 console 号「评审：过审」留言。
+- 控制台 v50 部署上线（A7A 8380）：部署文件即 #449 交付的解码后文件原样（服务端只改一处，无界面改动）；部署前现网 server.mjs c03ecd86…/console.html 39d4e449… 与 v49 基线一致无漂移，备份 .bak-v50，原子替换，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（162520 字节，同 sha 39d4e449…）、/api/state seq 与中转 headSeq 一致、/api/alerts 0 条、高度检查 --proxy PASS（全部页面 900px）。注：部署后首次首页读数 150508 字节，系重启窗口内截断读数；重读 162520 字节且 sha 与 A7A 文件一致。v50 基线已放中转共享区 server-v50.mjs.b64（解码 sha 与部署文件一致 2035726d…）。deliveries/v50.md 清单已填证据。
+- 本轮新派任务（两件，均经守门：用量 53%/61% 未超 80%、在岗数秒前、未停派）：
+  - #450（worker-01，冒烟：fleet-ws 读 smoke-20261203j.txt 42 字节 sha256 8530d083… 回写）：本轮内已完成（消息 #492/#493）；总管独立 GET 核对回写结果文件（65 字节）内容即源 sha256，一致；已过审。
+  - #451（worker-02，verify 首跑输出保留与漂移清单）：已领取，进行中；验收交下一轮开头。
+- 本轮新功能推进两项：队列「租约到期自动改派」随 v50 闭合；新提一项写进 PRODUCT.md 队列：「verify 偶发失败首跑输出保留与漂移清单」（#451 已派）。
+- 冒烟测试（真实系统，本轮）：#450 已派发、完成并核对通过（验收在本轮内完成）；上轮冒烟 #448 在 17:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261203j.txt（42 字节）200、GET 读回 sha256 8530d083…一致。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 202 项全过（88.8 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.3 秒）；tests/ 桩测试合跑 111 项全过 0 失败（149.7 秒；99→111 为新增 test_lease_expiry_reassign.mjs 12 项）。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #447/#449（批量）与 #450（单项），pending 为本轮新派的一件（#451 进行中），验收交下一轮。任务总数 451，open 1（#451 claimed），done 396，cancelled 54。
+- 用量：worker-01 53%（asof 12-03 10:07，约 10 小时）、worker-02 61%（asof 12-03 02:34，约 17.5 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11，约 5.9 小时）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 9 秒、worker-02 19 秒）。headSeq 2835 → 2850。
+- 无需主人决定的事：#451 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。

@@ -103,6 +103,21 @@
 //   assignee 发一条通知消息（不是任务），正文含任务号、改派原因、新成员
 //   三要素，并写明“请立即停手，不要再做这件；不用回复”；通知失败只记
 //   审计 auto-reassign.notify-failed，不影响改派本身。只改服务端。
+// 任务 #449：租约到期自动改派（见 LEASE_EXPIRY_WINDOW_MS、
+//   autoReassignLineageCount 与 runAutoReassign 内租约到期一段）：
+//   alert-only 后的卡住任务（如 #447）在租约到期后被中转 10 秒内返回排队、
+//   成员守听 10 秒内又重新领取（新租约 2 小时），反复重新锁定。本任务选
+//   “租约到期前取消重建”，不选“回队列后按排队规则改派”：回队列窗口只有
+//   约 10 秒，控制台每 4 分钟检查一次几乎撞不上，等排队超 15 分钟更不可
+//   能（任务早已被重新领取）；而 claimExpiresAt 事先已知，租约到期前
+//   15 分钟窗口内取消重建，可在中转回队列、守听重领之前把任务交给在岗
+//   成员，确定性打破重领循环。边界：claimExpiresAt 缺失/非法不走本路径；
+//   窗口外（租约还长）不走本路径，仍按 v49 只告警一次；窗口内且领取超
+//   30 分钟、成员静默超 40 分钟时才改派；SOUL 专属任务永不改派；无在岗
+//   成员只告警。防循环：同一 lineage 内自动改派总次数上限 3 次（含首次
+//   正常改派），到上限后只告警、不再改派；计数由 reassigned 链反推，
+//   不新增持久字段，重启后仍有效。改派成功后与正常改派同一流程：留言→
+//   取消→建任务→审计 task.auto-reassigned→诊断快照→通知原成员停手。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -1598,12 +1613,44 @@ function reportToCsv(report) {
 // 任务 #443：成功改派后通知原成员（见 buildReassignNotice 与 notifyReassign），
 // 经 bus_send 发通知消息（不是任务），正文含任务号、改派原因、新成员；
 // 通知失败只记审计 auto-reassign.notify-failed，不阻断改派。
+// 任务 #449：租约到期自动改派（见 LEASE_EXPIRY_WINDOW_MS 与
+// autoReassignLineageCount）：claimed 的改派产物在领取超 30 分钟、持有
+// 人静默超 40 分钟、租约到期前 15 分钟窗口内（含已过期）时改派；同一
+// lineage 自动改派总次数上限 3 次，到上限后只告警。选“到期前取消重建”
+// 而非“回队列后按排队规则改派”（回队列窗口仅约 10 秒，4 分钟检查撞不上）。
 const AUTO_REASSIGN_FILE = path.join(DIR, "auto_reassign.json");
 const AUTO_REASSIGN_SILENT_MS = SILENT_MS;
 const AUTO_REASSIGN_QUEUED_MS = QUEUED_MS;
 const AUTO_REASSIGN_STUCK_MS = STUCK_MS;
 const AUTO_REASSIGN_PRESENT_MS = PRESENT_MS;
 const AUTO_REASSIGN_INTERVAL_MS = Number(process.env.AUTO_REASSIGN_INTERVAL_MS || HEARTBEAT_MS);
+// 任务 #449：租约到期自动改派常量与 lineage 计数。
+// LEASE_EXPIRY_WINDOW_MS：租约到期前 15 分钟进入改派窗口（到期后仍在
+// 窗口内：now >= expiry - window 含已过期情形）；窗口外的卡住改派产物
+// 仍按 v49 只告警一次，不提前抢走仍在租约内的任务。
+// LEASE_EXPIRY_MAX_PER_LINEAGE：同一 lineage 内自动改派总次数上限 3 次
+// （含首次正常改派与本路径改派），到上限后只告警、不再改派。
+const LEASE_EXPIRY_WINDOW_MS = 15 * 60 * 1000;
+const LEASE_EXPIRY_MAX_PER_LINEAGE = 3;
+// 同一 lineage 已自动改派次数：沿 state.reassigned 的 newTaskId 链反推
+// 到根任务（446→447 计 1 次，447→新任务计 2 次……）；链外任务计 0 次。
+// 不新增持久字段：reassigned/autoCreated 本就持久化，重启后仍可反推。
+function autoReassignLineageCount(state, taskId) {
+  let count = 0;
+  let cur = taskId;
+  const seen = new Set();
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    let prev = null;
+    for (const [orig, rec] of Object.entries(state.reassigned || {})) {
+      if (rec && rec.newTaskId === cur) { prev = Number(orig); break; }
+    }
+    if (prev === null || !Number.isFinite(prev)) break;
+    count += 1;
+    cur = prev;
+  }
+  return count;
+}
 function readAutoReassign() {
   try {
     const v = JSON.parse(fs.readFileSync(AUTO_REASSIGN_FILE, "utf8"));
@@ -1793,7 +1840,7 @@ async function runAutoReassign() {
     for (const t of d.tasks || []) {
       if (t.status !== "queued" && t.status !== "claimed") continue;
       const key = String(t.id);
-      if (state.reassigned[key]) continue; // 同一任务只自动改派一次
+      if (state.reassigned[key] && !state.autoCreated.includes(t.id)) continue; // 同一任务只自动改派一次（#449：改派产物例外，租约到期路径见下）
       let condition = null;
       let reason = null;
       if (t.status === "queued") {
@@ -1833,7 +1880,48 @@ async function runAutoReassign() {
           reason: alertReason, soulSkipped: true });
         continue;
       }
+      // 任务 #449：租约到期路径（仅 claimed 的改派产物）。条件：已领取超
+      // 30 分钟（condition 已为 task-stuck）、持有人静默超 40 分钟、
+      // claimExpiresAt 在到期前 15 分钟窗口内或已过期。缺失/非法租约、
+      // 持有人在岗、窗口外时不改 condition，仍走 v49 的只告警分支。
+      if (t.status === "claimed" && state.autoCreated.includes(t.id) && condition === "task-stuck") {
+        const expiryMs = Date.parse(t.claimExpiresAt || "");
+        const holder = t.claimedBy || t.assignee;
+        const holderAgent = (d.agents || []).find((x) => x.name === holder);
+        const holderLast = holderAgent ? Date.parse(holderAgent.lastSeenAt || 0) : 0;
+        const holderSilent = !holderAgent
+          || (holderAgent.role === "worker" && (!holderLast || now - holderLast > AUTO_REASSIGN_SILENT_MS));
+        if (Number.isFinite(expiryMs) && holderSilent && now >= expiryMs - LEASE_EXPIRY_WINDOW_MS) {
+          const minsTo = Math.round((expiryMs - now) / 60000);
+          condition = "lease-expiry";
+          reason = `任务 #${t.id} 租约${expiryMs > now ? `将于 ${minsTo} 分钟后到期` : "已到期"}，领取后超 ${Math.round(AUTO_REASSIGN_STUCK_MS / 60000)} 分钟无完成，成员 ${holder} 超 ${Math.round(AUTO_REASSIGN_SILENT_MS / 60000)} 分钟没动静，租约到期前改派给在岗成员`;
+        }
+      }
       if (state.autoCreated.includes(t.id)) {
+        if (condition === "lease-expiry") {
+          // #449：租约到期改派——防循环：同一 lineage 内自动改派总次数
+          // 上限 LEASE_EXPIRY_MAX_PER_LINEAGE（含首次正常改派），到上限
+          // 后只告警、不再改派；未到上限时进入候选，走与正常改派同一条
+          // 留言→取消→建任务→审计→快照→通知流程。
+          const lineageCount = autoReassignLineageCount(state, t.id);
+          if (lineageCount + 1 > LEASE_EXPIRY_MAX_PER_LINEAGE) {
+            const alreadyCapAlerted = state.alerted[key]
+              && String(state.alerted[key].reason || "").includes("已达上限");
+            if (!alreadyCapAlerted) {
+              const at = new Date(now).toISOString();
+              const alertReason = `${reason}；同一 lineage 自动改派已达上限 ${LEASE_EXPIRY_MAX_PER_LINEAGE} 次，只告警、不再改派`;
+              state.alerted[key] = { at, reason: alertReason };
+              state.history.push({ at, taskId: t.id, from: t.claimedBy || t.assignee || null,
+                to: null, newTaskId: null, reason: alertReason, condition,
+                outcome: "alert-only", count: 1 });
+              changed = true;
+              results.push({ taskId: t.id, outcome: "alert-only", condition, reason: alertReason });
+            }
+            continue;
+          }
+          candidates.push({ t, condition, reason });
+          continue;
+        }
         // 改派产物仍无人接（达到任一条件时）：只告警一次，不再循环改派。
         if (!state.alerted[key]) {
           const at = new Date(now).toISOString();
