@@ -1,16 +1,15 @@
-// 任务 #423：修用量历史曲线不显示——historySeries() 时间解析。
-// 基线 console-v43.html（= v42-fix420）-> 改后 console-v43-fix423.html。
-// 改动只限 historySeries()：按 at、recorded_at、asof、time 依次试 Date.parse，
-// 第一个能解析出的为准；都不行则 t 为 NaN、沿用原有丢弃行为；
-// else 分支键扫描跳过列表加 'recorded_at'。
-// 用法：node tests/test_423.mjs（在 work-423/ 下运行）。全部为静态 + 函数实跑断言，不依赖浏览器与服务端。
+// 任务 #427（#426修）：修 #423 遗留的分组问题——historySeries() 的 else 分支把 week_pct 当系列名，
+// 两成员的值混进一条 week_pct 线、图例也错。修法：else 分支优先用 e.member 作系列名
+// （有 member 时 push(e.member, t, e.week_pct)）；无 member 再走现有键扫描。
+// 基线 console-v44.html -> 改后 console-v44-fix426.html。改动只限 historySeries() 的 else 分支。
+// 用法：node tests/test_423.mjs（在 work 根目录下运行）。全部为静态 + 函数实跑断言，不依赖浏览器与服务端。
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const base = readFileSync(join(root, 'console-v43.html'), 'utf8');
-const fixed = readFileSync(join(root, 'console-v43-fix423.html'), 'utf8');
+const base = readFileSync(join(root, 'console-v44.html'), 'utf8');
+const fixed = readFileSync(join(root, 'console-v44-fix426.html'), 'utf8');
 const live = JSON.parse(readFileSync(join(root, 'usage-history-live.json'), 'utf8'));
 
 // 从 html 里抽取 historySeries 函数源码并实跑（与 test_420.mjs 同法：直接读文件、断言源码）。
@@ -33,13 +32,14 @@ function check(name, ok, detail = '') {
 const totalPoints = s => Object.values(s).reduce((n, a) => n + a.length, 0);
 const allSorted = s => Object.values(s).every(a => a.every((p, i) => i === 0 || a[i - 1].t <= p.t));
 
-// 1. 含中文后缀 asof＋recorded_at 的现网记录能解析出点，且 t 等于 recorded_at。
+// 1. 含中文后缀 asof＋recorded_at 的现网记录能解析出点，且 t 等于 recorded_at；系列名取成员名（#427 分组）。
 const rec1 = live[0];
 const s1 = historySeries([rec1]);
-check('1 中文后缀 asof＋recorded_at 的记录能解析，t 等于 recorded_at',
+check('1 中文后缀 asof＋recorded_at 的记录能解析，t 等于 recorded_at，系列名为成员名',
   totalPoints(s1) === 1 &&
-  s1['week_pct'][0].t === Date.parse(rec1.recorded_at) &&
-  s1['week_pct'][0].v === rec1.week_pct,
+  Object.keys(s1).join() === rec1.member &&
+  s1[rec1.member][0].t === Date.parse(rec1.recorded_at) &&
+  s1[rec1.member][0].v === rec1.week_pct,
   JSON.stringify(s1));
 
 // 2. at 存在时优先用 at（不取 recorded_at / asof）。
@@ -59,17 +59,19 @@ check('4 纯 asof 旧记录解析行为不变（新旧输出一致）',
   JSON.stringify(historySeries(oldStyle)) === JSON.stringify(historySeriesOld(oldStyle)) &&
   totalPoints(historySeries(oldStyle)) === 1);
 
-// 5. 现网真实记录全部解析出点。
+// 5. 9 条现网真实记录全部解析出点，按成员名分两条系列（worker-01 4 点、worker-02 5 点）。
 const s5 = historySeries(live);
-check('5 现网真实记录全部解析出点',
-  totalPoints(s5) === live.length && Object.values(s5).flat().every(p => isFinite(p.t)),
-  `共 ${totalPoints(s5)} 个点`);
+check('5 9 条现网真实记录全部解析出点，按成员名分组',
+  totalPoints(s5) === 9 && Object.values(s5).flat().every(p => isFinite(p.t)) &&
+  JSON.stringify(Object.keys(s5).sort()) === JSON.stringify(['worker-01', 'worker-02']) &&
+  s5['worker-01'].length === 4 && s5['worker-02'].length === 5,
+  `共 ${totalPoints(s5)} 个点，names=${JSON.stringify(Object.keys(s5).sort())}`);
 
 // 6. 解析出的点按 t 排序（乱序输入仍升序）。
-const shuffled = live.map((_, i) => live[(i * 5 + 3) % live.length]);
+const shuffled = [live[8], live[2], live[5], live[0], live[6], live[3], live[1], live[4], live[7]];
 const s6 = historySeries(shuffled);
 check('6 解析出的点按 t 排序',
-  totalPoints(s6) === live.length && allSorted(s6) &&
+  totalPoints(s6) === 9 && allSorted(s6) &&
   JSON.stringify(s6) === JSON.stringify(s5),
   '乱序输入结果与顺序输入一致');
 
@@ -78,10 +80,11 @@ const s7 = historySeries([{ name: 'worker-02', recorded_at: '2026-12-02T06:53:33
 check('7 只有 recorded_at、无 asof 的记录能解析',
   totalPoints(s7) === 1 && s7['worker-02'][0].t === Date.parse('2026-12-02T06:53:33+09:00'));
 
-// 8. historySeries（真实记录）非空——曲线面板不再走无数据分支（drawUsageChart 的 !names.length 分支）。
+// 8. historySeries(9 条真实记录）按成员名分两条系列——曲线面板不再走无数据分支（drawUsageChart 的 !names.length 分支）。
 const names8 = Object.keys(s5).filter(n => s5[n].length);
-check('8 真实记录的 series 非空（曲线面板不再走无数据分支）',
-  names8.length > 0 && totalPoints(s5) === live.length,
+check('8 9 条真实记录的 series 按成员名分两条（worker-01 4 点、worker-02 5 点）',
+  JSON.stringify([...names8].sort()) === JSON.stringify(['worker-01', 'worker-02']) &&
+  s5['worker-01'].length === 4 && s5['worker-02'].length === 5 && totalPoints(s5) === 9,
   `names=${JSON.stringify(names8)}`);
 
 // 9. recorded_at 优先于可解析的 asof（优先级 at > recorded_at > asof）。
@@ -102,19 +105,13 @@ check('11 只有 time 字段的记录仍能解析',
   totalPoints(s11) === 1 && s11['worker-02'][0].t === Date.parse('2026-12-02T00:00:00Z'));
 
 // 12. diff 只动 historySeries() 一处：把改动还原后，改后文件须与基线逐字节一致。
-const commentAdd = "    // #423：asof 常带中文后缀（解析失败），按 at、recorded_at、asof、time 依次试解析，第一个能解析出的为准；都不行则 t 为 NaN、沿用原有丢弃行为。\n";
-const parseOld = '    const t = Date.parse(e.at || e.asof || e.time || 0);\n';
-const parseNew = "    let t = NaN;\n    for (const k of ['at', 'recorded_at', 'asof', 'time']) { if (e[k] == null) continue; const v = Date.parse(e[k]); if (isFinite(v)) { t = v; break; } }\n";
-const skipOld = "        if (k === 'at' || k === 'asof' || k === 'time') continue;\n";
-const skipNew = "        if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;\n";
+const memberNew = "    else {\n      // #427：现网记录形状 {member, week_pct, ...}，优先用 member 作系列名；无 member 再走现有键扫描。\n      if (e.member) { push(e.member, t, e.week_pct); }\n      else {\n        for (const [k, v] of Object.entries(e)) {\n          if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;\n          if (typeof v === 'number') push(k, t, v);\n        }\n      }\n    }";
+const memberOld = "    else {\n      for (const [k, v] of Object.entries(e)) {\n        if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;\n        if (typeof v === 'number') push(k, t, v);\n      }\n    }";
 let reverted = fixed, ok12 = true;
-for (const [needle, replacement, label] of [
-  [commentAdd + parseNew, parseOld, '时间解析逻辑'],
-  [skipNew, skipOld, '键扫描跳过列表'],
-]) {
-  const n = reverted.split(needle).length - 1;
-  if (n !== 1) { ok12 = false; console.log(`  （还原失败：${label} 出现 ${n} 次）`); }
-  else reverted = reverted.replace(needle, replacement);
+{
+  const n = reverted.split(memberNew).length - 1;
+  if (n !== 1) { ok12 = false; console.log(`  （还原失败：#427 成员分组分支出现 ${n} 次）`); }
+  else reverted = reverted.replace(memberNew, memberOld);
 }
 check('12 diff 只动 historySeries() 一处（还原后与基线逐字节一致）',
   ok12 && reverted === base,

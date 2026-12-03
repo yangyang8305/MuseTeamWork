@@ -114,6 +114,9 @@ textarea{line-height:1.5}
 .notice-level{font-weight:500;margin-right:8px}
 .notice--critical .notice-level{color:var(--bad-ink)}
 .notice--warning .notice-level{color:var(--warn-ink)}
+/* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），详情点展开再看；不再每页挂两条大横幅。 */
+.notice--summary{padding:6px 12px;line-height:1.5}
+.notice--summary .alertbar-all{margin-top:6px;border-top:1px solid var(--border);padding-top:6px}
 #alertbar{margin-bottom:16px}
 #alertbar:empty{display:none}
 
@@ -145,6 +148,8 @@ span.avatar{border:1px solid var(--border)}
 .line-item .body-text:not(.is-open){display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .line-item.is-urgent{background:var(--bad-bg);border-radius:var(--radius-ctl);padding-left:8px;padding-right:8px}
 .line-item.is-unread{font-weight:500}
+/* #428 #14：收件箱行宽约束——列表项收成可读列，不再通栏拉满成文字墙（390 不受影响）。 */
+#inbox .line-item{max-width:90ch}
 .unread-mark{color:var(--bad-ink);font-size:10px;margin-right:4px;vertical-align:2px}
 .show-more-row{padding-top:10px;text-align:center}
 
@@ -159,6 +164,17 @@ span.avatar{border:1px solid var(--border)}
 @media (min-width:1000px){
   .table-scroll table.data-table.data-table--alerts{width:100%}
 }
+/* #428 390 下用量台账右列被裁：与 #8/#9/#24/#26 同法收敛列宽——窄屏下用量表改固定布局、允许换行，390 内一次看全五列，不再横向滚动。 */
+@media (max-width:500px){
+  .table-scroll table.data-table.data-table--usage{width:100%;table-layout:fixed}
+  .table-scroll table.data-table.data-table--usage th,.table-scroll table.data-table.data-table--usage td{padding:6px 4px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+  .table-scroll table.data-table.data-table--usage td.num{white-space:normal}
+  .table-scroll table.data-table.data-table--usage td.ident{white-space:normal}
+  .table-scroll table.data-table.data-table--usage .ts-full{display:none}
+  .table-scroll table.data-table.data-table--usage .ts-short{display:inline}
+}
+/* #428 390 下用量台账：窄屏显示去年份/去秒的短时间（与完整时间同值不同形）。 */
+.ts-short{display:none}
 table.data-table{border-collapse:collapse;width:100%;font-size:13px}
 table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-weight:500;padding:6px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 table.data-table td{padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:top}
@@ -212,6 +228,9 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 /* #410 #21：版本按钮不折行、不被 flex 压窄；收窄由文件名单行负责（可任意处断行） */
 .file-row .btn{margin-left:auto;white-space:nowrap;flex-shrink:0}
 .file-row.is-new{background:var(--ok-bg)}
+/* #428 文件夹图标改主色调：黄色文件夹表情换成主色调钢蓝内联 SVG 文件夹。 */
+.file-icon{display:inline-flex;vertical-align:-3px;color:var(--accent)}
+.file-icon svg{width:15px;height:15px}
 .new-tag{background:var(--ok-bg);color:var(--ok-ink);border-radius:999px;font-size:12px;padding:0 8px;line-height:20px;white-space:nowrap}
 /* #410 #17：项目页长文件名单行省略（title 给完整路径），元信息同行不碰撞 */
 .project-file-row .project-file-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -491,6 +510,8 @@ canvas.chart{width:100%;display:block}
               <div class="toolbar"><span class="text-dim">目录：</span><select id="ws-clean-dir"><option value="">请选择顶层目录</option></select>
               <span class="text-dim" id="ws-clean-msg"></span></div>
               <div id="ws-clean-list"><span class="text-dim">先选目录并列出超期文件。</span></div>
+              <p class="text-dim" style="margin:8px 0 0">只删超 30 天未改的文件，先列清单再删。</p>
+              <div class="text-dim" id="ws-clean-summary" style="margin-top:6px">工作区用量读取中…</div>
               <div style="margin-top:8px"><button class="btn btn--danger" id="ws-clean-confirm" disabled>确认清理</button>
               <button class="btn" id="ws-clean-cancel">取消</button></div>
             </section>
@@ -1149,6 +1170,7 @@ let inboxWindow = [];
 let inboxPage = 0;
 let inboxEnd = false;
 let inboxLoading = false;
+let inboxText = {};
 function inboxOrder(a, b){
   const ua = urgencyOf(a), ub = urgencyOf(b);
   if (ua !== ub) return ua === 'urgent' ? -1 : 1;
@@ -1258,9 +1280,14 @@ function renderInbox(){
   const unread = list.filter(m => !read.has(Number(m.id)));
   const unreadUrgent = unread.filter(m => urgencyOf(m) === 'urgent');
   $('inbox-counts').textContent = `第 ${inboxPage + 1} 页 · 本页 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}${inboxEnd ? ' · 已到最早' : ''}`;
+  inboxText = {};
   $('inbox').innerHTML = list.length ? list.map((m, i) => {
     const u = urgencyOf(m), isUnread = !read.has(Number(m.id));
-    return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><span class="text-dim">${jst(m.at || m.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(m.from, m.avatarUrl)} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：</span><span class="body-text" id="inb-${i}">${esc(m.body)}</span> ${String(m.body).length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
+    const body = String(m.body || '');
+    const chars = Array.from(body);
+    const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
+    inboxText['inb-' + i] = {full: body, summary};
+    return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><span class="text-dim">${jst(m.at || m.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(m.from, m.avatarUrl)} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：</span><span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
   }).join('') : '<span class="text-dim">空</span>';
   document.querySelectorAll('#inbox .line-item[data-msg]').forEach(el => el.onclick = ev => {
     if (ev.target.dataset.expand) return;
@@ -1288,18 +1315,20 @@ function bindExpand(){
   document.querySelectorAll('[data-expand]').forEach(a => a.onclick = ev => {
     ev.stopPropagation();
     const el = document.getElementById(a.dataset.expand);
-    if (el) { el.classList.toggle('is-open'); a.textContent = el.classList.contains('is-open') ? '收起' : '展开'; }
+    if (el) { const open = el.classList.toggle('is-open'); const t = inboxText[a.dataset.expand]; if (t) el.textContent = open ? t.full : t.summary; a.textContent = open ? '收起' : '展开'; }
   });
 }
 
 /* ---------- 共享工作区 ---------- */
+/* #428 文件夹图标：黄色文件夹表情换成主色调（--accent 钢蓝）内联 SVG，颜色跟随主色调。 */
+const FOLDER_ICON = '<span class="file-icon"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.5 3.5a1 1 0 0 1 1-1h3.6l1.2 1.5h6.2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-12a1 1 0 0 1-1-1v-8.5z"/></svg></span>';
 function renderWs(){
   const parts = curDir ? curDir.split('/') : [];
   $('crumb').innerHTML = `<a data-dir="">根目录</a>` + parts.map((p, i) => ` / <a data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('');
   $('crumb').querySelectorAll('a').forEach(a => a.onclick = () => { curDir = a.dataset.dir; loadWs(); });
   $('wslist').innerHTML = (state.wsCurrent || []).map(f => {
     const rel = curDir ? curDir + '/' + f.name : f.name;
-    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>📁 ${esc(f.name)}</span></div>`;
+    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
     return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span>📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
   }).join('') || '<div class="empty-note"><p style="margin:0">这个目录是空的。用上方上传按钮往当前目录放文件，或点子目录进入。</p></div>';
@@ -1329,7 +1358,7 @@ function renderWsSearch(){
   box.innerHTML = wsSearchResults.map(f => {
     const rel = wsSearchRel(f);
     const name = f.name || rel.split('/').pop();
-    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>📁 ${esc(rel)}</span></div>`;
+    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(rel)}</span></div>`;
     return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span>📄 ${esc(rel)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; clearWsSearch(); loadWs(); });
@@ -1458,10 +1487,42 @@ function preview(relPath, name){
 }
 
 /* ---------- 用量 ---------- */
+/* #428 390 下用量台账：窄屏显示去年份/去秒的短时间（12-07 00:45），与完整时间同值不同形。 */
+function shortTs(s){ return String(s || '').replace(/^\d{4}[-/]/, '').replace(/:\d{2}$/, '').replace(/\s*JST$/, '').trim() || '—'; }
 function renderUsage(){
   const u = state.usage;
-  $('usage').innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th></tr>` +
-    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td>${esc(m.reset)}</td><td>${esc(m.asof)}</td></tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
+  $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th><th>催报</th></tr>` +
+    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
+  document.querySelectorAll('#usage [data-nudge]').forEach(b => { b.onclick = () => nudgeUsage(b.dataset.nudge); });
+}
+/* #430 用量页催报：每成员一行「催报」按钮，点后 POST /api/usage/nudge {member}；
+   成功行内显示已派发任务号，失败显示服务端返回的原因；404（#429 未合入时）
+   不抛错，行内显示接口未就绪。停派或离线成员按钮置灰并注明原因
+   （用 /api/state 的 present 与 dispatchPaused 判断）。状态记 usageNudgeMsg，
+   刷新重渲染后仍保留；进行中记 usageNudgeBusy，防重复点击。 */
+let usageNudgeMsg = {};
+let usageNudgeBusy = {};
+function usageNudgeCell(m){
+  const a = (state.agents || []).find(x => x.name === m.name);
+  const why = !a ? '' : a.dispatchPaused ? '停派中' : !a.present ? '离线' : '';
+  const busy = !!usageNudgeBusy[m.name];
+  const dis = (why || busy) ? ' disabled' : '';
+  const note = busy ? '催报中…' : (why || usageNudgeMsg[m.name] || '');
+  return `<td><button class="btn btn--small" data-nudge="${esc(m.name)}"${dis} title="${why ? '该成员' + why + '，不可催报' : '向该成员催报本周用量'}">催报</button>${note ? ` <span class="text-dim">${esc(note)}</span>` : ''}</td>`;
+}
+async function nudgeUsage(name){
+  if (usageNudgeBusy[name]) return;
+  usageNudgeBusy[name] = true;
+  usageNudgeMsg[name] = '催报中…';
+  renderUsage();
+  try {
+    const r = await fetch('/api/usage/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: name }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((typeof d.error === 'string' && d.error) || (r.status === 404 ? '接口未就绪（404）' : '催报失败（' + r.status + '）'));
+    usageNudgeMsg[name] = d.id != null ? '已派发任务 #' + d.id : '已派发';
+  } catch (e) { usageNudgeMsg[name] = '催报失败：' + e.message; }
+  delete usageNudgeBusy[name];
+  renderUsage();
 }
 const WS_CLEAN_DAYS = 30;
 let wsUsageData = null;
@@ -1489,6 +1550,8 @@ function renderWsUsage(){
     `<div class="table-scroll"><table class="data-table"><tr><th>顶层目录</th><th>占用</th><th class="num">文件数</th></tr>` +
     ((d.dirs || []).map(x => `<tr><td class="ident">${esc(x.name)}</td><td>${fmtBytes(x.bytes)}</td><td class="num">${x.files ?? '—'}</td></tr>`).join('') || '<tr><td colspan="3"><span class="text-dim">暂无目录</span></td></tr>') + `</table></div>`;
   renderWsCleanDir();
+  const cs = $('ws-clean-summary');
+  if (cs) cs.textContent = `工作区 ${fmtBytes(d.totalBytes)} · ${d.totalFiles ?? '—'} 个文件；选目录列出超期文件。`;
 }
 async function loadWsUsage(){
   const my = ++wsUsageReq;
@@ -1537,7 +1600,7 @@ function renderWsCleanList(){
   if (msg) msg.textContent = wsCleanupMsg;
   const btn = $('ws-clean-confirm');
   if (!wsCleanupDir) {
-    box.innerHTML = '<span class="text-dim">先选目录并列出超期文件。</span>';
+    box.innerHTML = '<span class="text-dim">先选目录，列出其中超期文件。</span>';
     if (btn) btn.disabled = true;
     return;
   }
@@ -1614,9 +1677,13 @@ function historySeries(h){
     if (Array.isArray(e.members)) { for (const m of e.members) push(m.name, t, m.week_pct); }
     else if (e.name) { push(e.name, t, e.week_pct); }
     else {
-      for (const [k, v] of Object.entries(e)) {
-        if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;
-        if (typeof v === 'number') push(k, t, v);
+      // #427：现网记录形状 {member, week_pct, ...}，优先用 member 作系列名；无 member 再走现有键扫描。
+      if (e.member) { push(e.member, t, e.week_pct); }
+      else {
+        for (const [k, v] of Object.entries(e)) {
+          if (k === 'at' || k === 'recorded_at' || k === 'asof' || k === 'time') continue;
+          if (typeof v === 'number') push(k, t, v);
+        }
       }
     }
   }
@@ -1895,15 +1962,23 @@ function visiblePane(){
   const p = document.querySelector('.page.is-active');
   return p ? p.dataset.pane : activeTab;
 }
+let alertbarOpen = false;
+/* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），点「展开全部」再看全部；严重级仍保持红色。 */
 function renderAlertbar(){
   const bar = $('alertbar');
   if (!bar) return;
   const shown = visiblePane() === 'usage'
     ? currentAlerts.filter(x => x.kind !== '用量突增')
     : currentAlerts;
-  bar.innerHTML = shown.length
-    ? shown.map(x => `<div class="notice ${x.level === 'critical' ? 'notice--critical' : 'notice--warning'}"><span class="notice-level">${x.level === 'critical' ? '严重' : '注意'}</span><strong>${esc(x.title)}</strong><br><span class="text-dim">${esc(x.detail || '')}</span></div>`).join('')
-    : '';
+  if (!shown.length) { bar.innerHTML = ''; return; }
+  const crit = shown.filter(x => x.level === 'critical').length;
+  const warn = shown.length - crit;
+  const top = shown.find(x => x.level === 'critical') || shown[0];
+  const counts = '当前告警 ' + shown.length + ' 条' + (crit ? '（严重 ' + crit + (warn ? ' · 注意 ' + warn : '') + '）' : '（注意 ' + warn + '）');
+  bar.innerHTML = `<div class="notice notice--summary ${crit ? 'notice--critical' : 'notice--warning'}"><span class="notice-level">${crit ? '严重' : '注意'}</span><strong>${counts}</strong><span class="text-dim"> — ${esc(top.title)}</span> <button class="link-button" id="alertbar-toggle">${alertbarOpen ? '收起' : '展开全部'}</button><div class="alertbar-all"${alertbarOpen ? '' : ' hidden'}>` +
+    shown.map(x => `<div class="line-item"><span class="badge ${x.level === 'critical' ? 'badge--bad' : 'badge--warn'}">${x.level === 'critical' ? '严重' : '注意'}</span> <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`).join('') + `</div></div>`;
+  const tgl = $('alertbar-toggle');
+  if (tgl) tgl.onclick = () => { alertbarOpen = !alertbarOpen; renderAlertbar(); };
 }
 if (typeof MutationObserver !== 'undefined') {
   const paneObserver = new MutationObserver(() => renderAlertbar());

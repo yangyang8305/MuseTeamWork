@@ -1382,3 +1382,36 @@
 - 用量：worker-01 51%（asof 12-03 06:03，约 2.1 小时）、worker-02 61%（asof 12-03 02:34，约 5.6 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 38 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新。两号均低于 80% 线（worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点；worker-01 距 80% 线 29 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 42 秒、worker-02 数十秒）。本机 VM 本轮初又重启过（/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。headSeq 2642 → 2683。
 - 无需主人决定的事：#425/#427/#428/#429/#430/#431 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-01 用量 51% 与 worker-02 61% 未到线，不升级。
+
+## 自查（2026-12-03 09:16–09:18 JST）
+- 任务总数 431：queued 0、claimed 0、needs-approval 0、done 379、cancelled 52。无 queued 超 10 分钟任务，无 claimed 超 30 分钟未更新任务，无任务压在没动静的成员身上。
+- 成员在岗（bus_agents lastSeenAt）：worker-01 00:10:35Z（查时约 7 分钟前）、worker-02 00:13:52Z（约 4 分钟前）、console 00:17:36Z 在线。事件流最后动静 worker-01 23:19:12Z（58 分钟前）、worker-02 23:32:01Z（45 分钟前）——空闲轮次间隙无事件属正常，不判停；未派试探任务，未发叫醒邮件。
+- 收件箱：发给总管的未读 0，urgent 0。
+- 无需处理，无需向主人发消息。#425/#427/#428/#429/#430/#431 的验收交下一建造轮。
+
+## 建造（2026-12-03 09:49–10:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v44.md「交付汇报」一项已在 07:49 轮记为有意决定的空缺（v44 是 v43 的增量修复，不单独汇报），无缺口可补。本轮新增 deliveries/v45.md 清单，前四项已填证据，「交付汇报」一项记为不单独汇报（v45 是 v44 的增量修复，#383 剩余项闭合后再汇总汇报）。
+- 轮次开头验收（上一轮 07:49 派出的 #425/#427/#428/#429/#430/#431，全部按实际产出核对）：
+  - #425（worker-01，手动清除用量突增告警复现）：交付 server-usage-spike-refix.mjs.b64 解码 157191 字节 sha256 d1aee884… 与回报逐字一致；与 v44 基线 diff 仅 alertFingerprint 与突增生成处（4 删/18 增）；node --check 通过；tests/test_console_usage_spike_refix.mjs 总管独立复跑 10/10（初跑 0/10 是复跑环境缺 /tmp/alert_push.py 夹具——测试 before 钩子从父目录拷它，补齐后 10/10，见 PRODUCT.md 缺陷清单同类教训）。已过审（写回路径，中转任务记录有 console 号「评审：过审」留言）。
+  - #427（worker-01，historySeries 按成员分系列）：交付 console-v44-fix426.html.b64 解码 151375 字节 sha256 5f9f1a91… 与回报逐字一致；与 v44 diff 仅 historySeries 一处；tests/test_423.mjs 独立复跑 12/12。已过审。
+  - #428（worker-02，#383 剩余美学五项）：交付 console-v44-fix428.html.b64 解码 155425 字节 sha256 39777668… 与回报逐字一致；与 v44 diff 仅五处相关范围；tests/test_428.mjs 独立复跑 12/12；20 张前后截图在共享区 reviews44fix/，总管抽看 4 张（390 用量台账修复后五列一次看全、收件箱行宽有界、横幅合并为一条）。另发现：用量突增告警卡片里「本周用量上涨 12 个百分点」连写两行，前后截图均有、属既有行为，已立新队列项「用量突增告警卡片去重行」（#435 已派）。已过审。
+  - #429（worker-01，用量催报服务端）：交付 server-usage-nudge.mjs.b64 解码 161898 字节 sha256 ec952e6c… 与回报逐字一致；与 v44 diff 恰好 0 删/99 增；tests/test_console_usage_nudge.mjs 独立复跑 10/10。已过审。
+  - #430（worker-02，用量催报界面）：交付 console-v44-nudge-ui.html.b64 解码 153177 字节 sha256 b68e65ea… 与回报逐字一致；与 v44 diff 仅用量块一处；tests/test_430.mjs 独立复跑 10/10（总管补齐成员未交付的 stub_server.py，见 PRODUCT.md 缺陷清单同款教训）。已过审。
+  - #431（worker-02，冒烟）：总管独立 GET 核对 fleet-ws smoke-20261203d.txt（43 字节，sha256 fba198fc…）与回写结果文件内容逐字一致。已过审。
+  - 六件评审全部一次 POST 200（无 502），中转上各只有一条过审留言，无 #423 式重复。
+- 控制台 v45 部署上线（A7A 8380）：总管三向合并——服务端 v44 + #425 + #429 为 server-v45.mjs（163068 字节，sha256 003d1157…，与 v44 diff 恰好 4 删/117 增）；界面 v44 + #427 + #428 + #430 为 console-v45.html（157653 字节，sha256 a3f75242…，与 v44 diff 13 删/88 增；#428 与 #430 在用量表同一行冲突 1 处，手工合：保留 #428 的 data-table--usage 窄屏布局与 ts-full/ts-short，叠加 #430 的催报列与接线）。部署前现网 server.mjs 835cccd2…/console.html 9582502b… 与 v44 基线一致无漂移，备份 .bak-v45，原子替换，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（157653 字节，同 sha）、/api/state seq 2713 与中转 headSeq 一致、高度检查 --proxy PASS（全部页面 900px）。合并版回归：test_425 10/10、test_429 10/10、test_423 11/12、test_428 11/12、test_430 9/10（各仅 diff 范围项失败，合并版含兄弟修复，符合预期）。
+- v45 现网验证两项修复生效：① /api/alerts 出现 worker-01 31%→51% 突增 warning（指纹 warning:用量突增:worker-01:31-51），正是 05:49 轮被旧指纹清除屏蔽、应报未报的那一跳，#425 修复现网生效；② POST /api/usage/nudge {member: worker-01} 回 200 建出真实任务 #432（用量自报，weekPct 51），#429/#430 联动通路真实跑通。
+- #383 剩余 9 项随 v45 全部闭合（PRODUCT.md 已划）。deliveries/v45.md 清单前四项已填证据。
+- 本轮新派任务（四件，均经守门：用量 51%/61% 未超 80%、在岗数十秒前、未停派）：
+  - #432（控制台催报 worker-01，本轮实测建出）：已完成——用量自报 53%（任务结果，查询时间 2026-12-03 10:07 JST），额外池 0% 已用剩 1B，重置 2026-12-06 23:09 JST；台账已更新（console/usage.json members 行＋history 第 10 个点）并同步 usage-ledger.md 与 A7A（两边 sha d2dd1231… 一致，现网 /api/usage/history 末点 worker-01 53%）。正式验收交下一轮开头。
+  - #433（worker-01，评审写回 502 后重试去重）：已完成（消息 #476 回报）：根因是 busCall 10 秒超时发生在留言已落地、响应丢失之后，旧代码无读回确认直接回 502；修法为写回前查相同 verdict 留言则跳过、写回失败先读回确认再判 502；测试 13 项全过；交付 server-review-dedup.mjs.b64（解码 165614 字节 sha256 fff54089…）与测试、夹具均在共享区。验收交下一轮开头。
+  - #434（worker-02，冒烟）：已完成——fleet-ws smoke-20261203e.txt（43 字节，sha256 ecd64f79…）读回写一致。验收交下一轮开头。
+  - #435（worker-02，用量突增告警卡片去重行）：claimed 进行中，验收交下一轮。
+- 本轮新功能推进两项：队列首项「评审写回 502 后重试去重」派 #433 推进（见上）；新提一项写进 PRODUCT.md 队列：「用量突增告警卡片去重行」（#435 已派）。另：390 下用量页加催报列后六列是否仍一次看全未及实测，现网 390 截图待下轮补（记为 v45 待核项）。
+- 冒烟测试（真实系统，本轮）：#431 已派发并完成（上轮冒烟，本轮开头核对通过并过审）；#434 已派发并完成（验收交下一轮开头）；#432 催报任务真实建出并完成（用量自报 53%）。控制台 /api/state seq 与中转 headSeq 一致，数据是活的；共享工作区双向传文件核 sha256（fleet_file.py get 取回五份交付文件，解码 sha 与回报逐字一致）。
+- 测试套件：Python 全套 202 项全过（93.2 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.1 秒；388→408 为新增 test_console_usage_spike_refix.mjs 10 项与 test_console_usage_nudge.mjs 10 项）；tests/ 桩测试合跑 69 项全过 0 失败（148.1 秒；67→69 为新增 test_428.mjs 与 test_430.mjs 各 1 个顶层测试；test_423.mjs 已更新为 #427 版）。tests/README.md 对应表与计数已更新。另：仓库根 server.mjs 与 server-usage-nudge.mjs 均为 v45 合并版（163068 字节，sha256 003d1157…），供两份服务端测试作夹具；console-v44-fix426.html / console-v44-fix428.html / console-v44-nudge-ui.html 为三份界面交付原文件。
+- 待审队列：本轮经控制台过审 #425/#427/#428/#429/#430/#431（写回路径，各一条留言），pending 为本轮新派的四件（#432/#433/#434 已完成待验收、#435 进行中），验收交下一轮。任务总数 435，open 1（#435 claimed），done 382，cancelled 52。
+- 用量：worker-01 53%（asof 12-03 10:07 任务 432 回报，+2 点）、worker-02 61%（asof 12-03 02:34，约 7.7 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 asof 12-01 17:52 已超 40 小时判 stale——按规矩总管行由总管自查更新，不派任务，本轮未更新。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 1 条 warning：worker-01 31%→51% 突增，#425 修复后复现）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 55 秒、worker-02 数十秒）。本机 VM 本轮初又重启过（/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，SSH 恢复）。headSeq 2707 → 2731。
+- 无需主人决定的事：#432/#433/#434/#435 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-01 用量 53% 与 worker-02 61% 未到线，不升级。

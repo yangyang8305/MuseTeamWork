@@ -125,6 +125,13 @@
 //   （onDutyWorkers）排除停派成员；模板派发与手动改派以停派成员为目标时回 409
 //   （error member-dispatch-paused，不建任务，只记一条拒绝审计）；SOUL 下发
 //   不动——那是设定推送不是派活，原文第 5 点截断未确认，见任务 #363 回报。
+// 任务 #429：用量催报（见 USAGE_NUDGE_LIMIT_PCT、memberWeekPct 与
+//   POST /api/usage/nudge）：控制台用量页「催报」按钮的服务端——经 console 号
+//   bus_create_task 建「用量自报」任务，正文要求成员回当前本周用量、额外池、
+//   重置时间。建任务前走与模板派发同一守门：停派成员、在岗预检
+//   （checkMemberLiveness，静默超 30 分钟拒绝）、本周用量 ≥80% 各回 409，
+//   不建任务；拒绝只记一条拒绝审计 usage.nudge-refused，不记成功审计；
+//   成功返回任务 id 并记审计 usage.nudge。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
@@ -383,14 +390,22 @@ function renderTemplateBody(body, vars) {
 }
 // 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
 // 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
-// taskId 从标题里的 #数字取。
+// taskId 从标题里的 #数字取；例外见 alertFingerprint（任务 #425：用量突增
+// 指纹另带起止值 level:kind:agent:from-to）。
 function alertTaskId(a) {
   const m = String(a.title || "").match(/#(\d+)/);
   return m ? Number(m[1]) : null;
 }
 function alertFingerprint(a) {
   const taskId = alertTaskId(a);
-  return `${a.level}:${a.kind}:${a.agent ?? ""}${taskId !== null ? ":" + taskId : ""}`;
+  let fp = `${a.level}:${a.kind}:${a.agent ?? ""}${taskId !== null ? ":" + taskId : ""}`;
+  // 任务 #425：用量突增指纹带起止值（如 warning:用量突增:worker-01:31-51）。
+  // 旧指纹与数值无关，清掉上一跳（10%→31%）后新一跳（31%→51%）指纹相同
+  // 也被 visibleAlerts 隐藏、永不复现；带上起止值后新一跳是新指纹，可
+  // 重新出现，同一跳指纹不变、不重复推、不重复记历史。其他 kind 不变。
+  if (a.kind === "用量突增" && Number.isFinite(a.spikeFrom) && Number.isFinite(a.spikeTo))
+    fp += `:${a.spikeFrom}-${a.spikeTo}`;
+  return fp;
 }
 function readAlertsHistory() {
   try {
@@ -429,7 +444,9 @@ function writeClears(list) {
 // 审计记一条 alert.clear（actor 取 by、缺失时默认“总管”）。
 // 重新出现语义：清除记录只在触发条件持续存在期间抑制该告警；
 // 条件消失后清除记录失效，若之后再次触发则作为新告警重新出现
-// （见 visibleAlerts 的过期清理）。
+// （见 visibleAlerts 的过期清理）。任务 #425：用量突增指纹带起止值，
+// 新一跳（31%→51%）与已清除的上一跳（10%→31%）指纹不同，即使触发
+// 条件持续存在，新一跳也不被旧清除记录抑制。
 function clearAlert(fingerprint, by) {
   const fp = typeof fingerprint === "string" ? fingerprint.trim() : "";
   if (!fp) return { ok: false, status: 400, error: "need fingerprint" };
@@ -1184,6 +1201,8 @@ function computeAlerts() {
   // 上涨点数、起止值）；上涨 ≤10 点、持平或下降、记录点不足两个时不报警。
   // 只读 history，不改 critical 逻辑与 alert_push 去重（指纹 level:kind:agent
   // 已区分新 kind；history 缺失或脏记录时跳过，不报错）。
+  // 任务 #425：突增指纹另带起止值（见 alertFingerprint），清掉上一跳后
+  // 新一跳是新指纹、可重新出现；同一跳指纹不变，不重复推。
   // 最新点按 recorded_at（ISO，可解析）排序取最后两点；无 recorded_at 时
   // 按台账追加顺序（asof 是自由文本，不可解析，不用它排序）。
   const SPIKE_POINTS = 10;
@@ -1202,6 +1221,7 @@ function computeAlerts() {
     const rise = latest.week_pct - prev.week_pct;
     if (rise > SPIKE_POINTS)
       alerts.push({ level: "warning", kind: "用量突增", agent: name,
+        spikeFrom: prev.week_pct, spikeTo: latest.week_pct,
         title: `成员 ${name} 本周用量突增 ${rise} 个百分点（${prev.week_pct}% → ${latest.week_pct}%）`,
         detail: `上一记录点 ${prev.week_pct}%（${prev.asof || prev.recorded_at || "未知"}），最新 ${latest.week_pct}%（${latest.asof || latest.recorded_at || "未知"}）`,
         at: latest.recorded_at || latest.asof || null });
@@ -1225,7 +1245,8 @@ function computeAlerts() {
   }
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
-  // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]），
+  // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]；
+  // 用量突增另带起止值，见 alertFingerprint），
   // 界面手动清除时直接用它调接口，不用再从标题里解析任务号。
   for (const a of alerts) a.fingerprint = alertFingerprint(a);
   return { alerts, alertAt, now };
@@ -1863,6 +1884,25 @@ function livenessRefusalDetail(agent, gate, verb) {
   return `拒绝${verb}给 ${agent}：${gate.reason}；静默 ${silent}；未建任务`;
 }
 
+// 用量催报（任务 #429）：本周用量达到该线（含）不再催报——已到线，催无意义。
+const USAGE_NUDGE_LIMIT_PCT = 80;
+// 用量催报任务：标题固定，正文要求成员回当前本周用量、额外池、重置时间。
+const USAGE_NUDGE_TITLE = "用量自报";
+function usageNudgeBody() {
+  return "请自报当前用量（控制台催报）：\n"
+    + "- 本周用量：当前本周用量百分比\n"
+    + "- 额外池：当前额外池用量/剩余额度\n"
+    + "- 重置时间：用量重置时间\n"
+    + "请直接回复本任务，写明以上三项当前数值。";
+}
+// 用量催报（任务 #429）：读 usage.json 里该成员的本周用量（week_pct）。
+// 无记录或非数字时返回 null（无法判定已到线，按未到线处理，允许催报）。
+function memberWeekPct(name) {
+  const u = readUsage();
+  const m = (u.members || []).find((x) => x.name === name) || null;
+  return m && typeof m.week_pct === "number" ? m.week_pct : null;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -2004,6 +2044,79 @@ const server = http.createServer((req, res) => {
     const u = readUsage();
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(Array.isArray(u.history) ? u.history : []));
+  }
+  // 用量催报（任务 #429）：POST /api/usage/nudge {member}，经 console 号
+  // bus_create_task 建「用量自报」任务。建任务前走与模板派发同一守门
+  // （同一顺序：停派 → 在岗预检 → 用量线）：停派成员回 409
+  // （error member-dispatch-paused），静默超 30 分钟回 409
+  // （error member-silent，checkMemberLiveness），本周用量 ≥80% 回 409
+  // （error usage-at-limit）；三类拒绝都不建任务，只记一条拒绝审计
+  // usage.nudge-refused，不记成功审计。入参缺 member 回 400；
+  // 非注册成员回 400；中转建任务失败或未返回任务 id 回 502。
+  // 成功回 {ok, id, taskId, member, title, weekPct} 并记审计 usage.nudge
+  // （weekPct 为建任务时读到的本周用量，无记录时为 null）。
+  if (url.pathname === "/api/usage/nudge" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async (input) => {
+      // 任务 #367 同款别名：member 为主，agent/assignee 为别名。
+      const member = typeof input.member === "string" && input.member.trim()
+        ? input.member.trim()
+        : (typeof input.agent === "string" ? input.agent.trim()
+          : (typeof input.assignee === "string" ? input.assignee.trim() : ""));
+      if (!member) { res.writeHead(400); return res.end('{"error":"need member"}'); }
+      const d = readData();
+      if (!(d.agents || []).some((a) => a.name === member)) {
+        res.writeHead(400); return res.end('{"error":"no member"}');
+      }
+      // 任务 #363：停派成员拒绝催报——与模板派发同一顺序与同一拒绝审计口径。
+      if (isDispatchPaused(member)) {
+        appendAudit("usage.nudge-refused", `member:${member}`,
+          `拒绝催报给 ${member}：成员已暂停派活；未建任务`, auditActor(input));
+        res.writeHead(409);
+        return res.end(JSON.stringify({ error: "member-dispatch-paused",
+          reason: `成员 ${member} 已暂停派活，拒绝催报`, member }));
+      }
+      // 任务 #271：在岗预检——静默超 30 分钟拒绝催报，只记一条拒绝审计。
+      const gate = checkMemberLiveness(d, member);
+      if (!gate.ok) {
+        appendAudit("usage.nudge-refused", `member:${member}`,
+          livenessRefusalDetail(member, gate, "催报"), auditActor(input));
+        res.writeHead(409);
+        return res.end(JSON.stringify({ error: "member-silent",
+          reason: gate.reason, member, silentMinutes: gate.silentMinutes,
+          lastSeenAt: gate.lastSeenAt }));
+      }
+      // 任务 #429：本周用量 ≥80% 不催——已到线，催无意义。
+      const weekPct = memberWeekPct(member);
+      if (weekPct !== null && weekPct >= USAGE_NUDGE_LIMIT_PCT) {
+        appendAudit("usage.nudge-refused", `member:${member}`,
+          `拒绝催报给 ${member}：本周用量 ${weekPct}% 已到 ${USAGE_NUDGE_LIMIT_PCT}%（含）以上，催无意义；未建任务`,
+          auditActor(input));
+        res.writeHead(409);
+        return res.end(JSON.stringify({ error: "usage-at-limit",
+          reason: `成员 ${member} 本周用量 ${weekPct}% 已到 ${USAGE_NUDGE_LIMIT_PCT}%（含）以上，催无意义`,
+          member, weekPct }));
+      }
+      let created;
+      try {
+        created = await busCall("bus_create_task",
+          { agent: CONSOLE_AGENT, assignee: member,
+            title: USAGE_NUDGE_TITLE, body: usageNudgeBody() });
+      } catch (e) {
+        console.error("usage nudge failed:", e.message);
+        res.writeHead(502); return res.end(JSON.stringify({ error: "nudge failed" }));
+      }
+      const taskId = created && (created.id ?? (created.task && created.task.id));
+      if (!taskId) {
+        res.writeHead(502); return res.end(JSON.stringify({ error: "nudge failed" }));
+      }
+      appendAudit("usage.nudge", `member:${member}`,
+        `催报用量自报任务 #${taskId} 给 ${member}（本周用量 ${weekPct === null ? "未知" : weekPct + "%"}）`,
+        auditActor(input));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, id: taskId, taskId, member,
+        title: USAGE_NUDGE_TITLE, weekPct }));
+    });
+    return;
   }
   if (url.pathname === "/api/audit" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });

@@ -1,0 +1,16 @@
+url: http://127.0.0.1:8933/console-v44.html
+viewport: 1600x900（要求 1600x900）
+overview: 900（限 1080）
+alerts: 900（限 1350）
+audit: 900（限 1350）
+board: 900（限 1350）
+review: 900（限 1350）
+inbox: 900（限 1350）
+project: 900（限 1350）
+outputs: 900（限 1350）
+workspace: 900（限 1350）
+usage: 900（限 1350）
+project_selected: 900（限 1350）
+跳过：展开态 member：对应元素不存在，已跳过
+跳过：展开态 review_decided_open：对应元素不存在，已跳过
+PASS：全部页面高度在限值内
