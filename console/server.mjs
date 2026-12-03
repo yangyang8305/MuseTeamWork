@@ -98,6 +98,11 @@
 //   的约定：只记审计 diagnosis.snapshot-failed 与日志，改派照常完成）。
 //   GET /api/diagnosis 返回快照列表（文件名、时间、成员、原任务号），
 //   与 /api/ws 同源：读本地 WS_ROOT 的 diagnosis/ 目录并解析各快照内容。
+// 任务 #443：改派后通知原成员（见 buildReassignNotice 与 notifyReassign）：
+//   自动改派与手动改派在取消原任务、建出新任务后，经中转 bus_send 给原
+//   assignee 发一条通知消息（不是任务），正文含任务号、改派原因、新成员
+//   三要素，并写明“请立即停手，不要再做这件；不用回复”；通知失败只记
+//   审计 auto-reassign.notify-failed，不影响改派本身。只改服务端。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -1575,6 +1580,9 @@ function reportToCsv(report) {
 // 满足条件也只告警、不改派，首次跳过记审计 auto-reassign-skipped。
 // 任务 #337：成功改派后立刻写诊断快照（见 writeDiagnosisSnapshot），
 // 快照失败不阻断改派，只记审计 diagnosis.snapshot-failed 与日志。
+// 任务 #443：成功改派后通知原成员（见 buildReassignNotice 与 notifyReassign），
+// 经 bus_send 发通知消息（不是任务），正文含任务号、改派原因、新成员；
+// 通知失败只记审计 auto-reassign.notify-failed，不阻断改派。
 const AUTO_REASSIGN_FILE = path.join(DIR, "auto_reassign.json");
 const AUTO_REASSIGN_SILENT_MS = SILENT_MS;
 const AUTO_REASSIGN_QUEUED_MS = QUEUED_MS;
@@ -1725,6 +1733,33 @@ function listDiagnosisSnapshots() {
   return out;
 }
 
+// 改派后通知原成员（任务 #443）：自动改派与手动改派在取消原任务、建出
+// 新任务后，经中转 bus_send 给原 assignee 发一条通知消息（不是任务）。
+// 正文含任务号、改派原因、新成员三要素，并写明“请立即停手，不要再做
+// 这件；不用回复”。通知失败不影响改派本身：只记一条审计
+// auto-reassign.notify-failed 与日志，改派结果照常返回。
+// 原成员为空、与新成员相同、或为 console 服务号时不发通知（本人接手
+// 无需停手提醒，服务号不读收件箱）。
+function buildReassignNotice({ taskId, reason, to, from }) {
+  return `任务 #${taskId} 已改派：${reason}，现由 ${to} 接手。\n请立即停手，不要再做这件；不用回复。`;
+}
+async function notifyReassign({ taskId, reason, to, from }) {
+  if (!from || from === to || from === CONSOLE_AGENT)
+    return { ok: true,
+      skipped: !from ? "no-from" : from === to ? "same-member" : "console-agent" };
+  const body = buildReassignNotice({ taskId, reason, to, from });
+  try {
+    await busCall("bus_send", { agent: CONSOLE_AGENT, to: from, body });
+  } catch (e) {
+    // 通知失败不阻断改派：只记审计与日志，调用方继续完成改派流程。
+    console.error("auto-reassign notify failed:", e.message);
+    appendAudit("auto-reassign.notify-failed", `task:${taskId}`,
+      `任务 #${taskId} 改派给 ${to} 后通知原成员 ${from} 失败：${e.message}；改派本身不受影响`, "系统");
+    return { ok: false, error: e.message };
+  }
+  return { ok: true };
+}
+
 let autoReassignRunning = false;
 async function runAutoReassign() {
   if (autoReassignRunning)
@@ -1858,6 +1893,9 @@ async function runAutoReassign() {
       // （writeDiagnosisSnapshot 内部消化错误，只记审计与日志）。
       await writeDiagnosisSnapshot(d, { agent: from || t.assignee, taskId: t.id,
         trigger: condition, nowMs: Date.now(), newTaskId, to: target, reason });
+      // 任务 #443：改派成功后通知原成员停手；通知失败不阻断改派
+      // （notifyReassign 内部消化错误，只记审计与日志）。
+      await notifyReassign({ taskId: t.id, from: from || t.assignee, to: target, reason });
       changed = true;
       results.push({ taskId: t.id, outcome: "reassigned", condition, from: from || null, to: target, newTaskId });
     }
@@ -2774,6 +2812,8 @@ const server = http.createServer((req, res) => {
   // 同样回 400（任务 #358，原因写明并记审计 manual-reassign-refused）；
   // 任一步中转失败回 502 且不建新任务（取消失败时尤其如此，不继续建任务）。
   // 成功后记一条审计 task.reassigned，actor 取 by，缺失时默认“总管”。
+  // 任务 #443：成功后经 bus_send 通知原成员停手（见 notifyReassign），
+  // 通知失败不影响本次改派结果。
   {
     const m = url.pathname.match(/^\/api\/tasks\/(\d+)\/reassign$/);
     if (m && req.method === "POST") {
@@ -2862,6 +2902,9 @@ const server = http.createServer((req, res) => {
         }
         appendAudit("task.reassigned", `task:${id}`,
           `任务 #${id} 由 ${t.assignee} 改派给 ${agent}（新任务 #${taskId}）：${reason}`, by);
+        // 任务 #443：改派成功后通知原成员停手；通知失败不影响本次改派结果
+        // （notifyReassign 内部消化错误，只记审计与日志）。
+        await notifyReassign({ taskId: id, from: t.claimedBy || t.assignee, to: agent, reason });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, oldTaskId: id, id: taskId, taskId,
           assignee: agent, fromAssignee: t.assignee, title: t.title, reason }));
