@@ -1933,6 +1933,60 @@ function memberWeekPct(name) {
   return m && typeof m.week_pct === "number" ? m.week_pct : null;
 }
 
+// 任务 #436：批量评审服务端——单项评审抽成 applyReview，供 POST /api/review 与
+// POST /api/review/bulk 共用同一路写回、去重（#433）与审计；单项接口的
+// 请求校验、状态码与成功回包形状保持不变。返回 { id, ok, deduped, error, rec }，
+// rec 只在成功时有值（单项接口回包用）；error 取值与单项接口旧回包一致。
+// 批量上限 50 项（REVIEW_BULK_MAX_IDS），逐项结果不中断整批。
+const REVIEW_BULK_MAX_IDS = 50;
+async function applyReview(id, decision, by, note) {
+  const numId = Number(id);
+  const outId = Number.isFinite(numId) ? numId : id;
+  if (!numId || (decision !== "approved" && decision !== "rejected")) {
+    return { id: outId, ok: false, deduped: false, error: "need id and decision approved|rejected", rec: null };
+  }
+  if (decision === "rejected" && !String(note || "").trim()) {
+    return { id: outId, ok: false, deduped: false, error: "rejected needs a reason", rec: null };
+  }
+  const d = readData();
+  const t = (d.tasks || []).find((x) => x.id === numId);
+  if (!t || t.status !== "done") {
+    return { id: outId, ok: false, deduped: false, error: "task not done", rec: null };
+  }
+  // 先把 verdict 写回中转任务记录，再写本地 reviews.json。
+  const at = new Date().toISOString();
+  const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
+  let comment = `${verdictLine}\n${by} ${at}`;
+  if (decision === "rejected") comment += `\n原因：${note}`;
+  // 写本地 reviews.json（去重命中时 deduped 为 true，只写本地）。
+  const finishReview = (deduped) => {
+    const reviews = readReviews();
+    const prev = reviews[String(numId)];
+    const rec = { status: decision, by, at, note,
+      history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
+    reviews[String(numId)] = rec;
+    writeReviews(reviews);
+    appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
+      `task:${numId}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
+    return { id: outId, ok: true, deduped: !!deduped, error: null, rec };
+  };
+  // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
+  // hasReviewVerdict / fetchTaskForReview）：有则跳过写回只写本地。
+  const pre = await fetchTaskForReview(numId);
+  if (pre && hasReviewVerdict(pre, verdictLine)) return finishReview(true);
+  try {
+    await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id: numId, body: comment });
+  } catch (e) {
+    // 写回失败先读回确认再判 502：busCall 10 秒超时常发生在留言已
+    // 落地、响应丢失之后，直接回 502 会让界面重试并写出第二条相同留言。
+    const fresh = await fetchTaskForReview(numId);
+    if (fresh && hasReviewVerdict(fresh, verdictLine)) return finishReview(true);
+    console.error("review write-back failed:", e.message);
+    return { id: outId, ok: false, deduped: false, error: "review write-back failed", rec: null };
+  }
+  return finishReview(false);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -1952,44 +2006,50 @@ const server = http.createServer((req, res) => {
       if (decision === "rejected" && !note.trim()) {
         res.writeHead(400); return res.end('{"error":"rejected needs a reason"}');
       }
-      const d = readData();
-      const t = (d.tasks || []).find((x) => x.id === id);
-      if (!t || t.status !== "done") {
-        res.writeHead(400); return res.end('{"error":"task not done"}');
+      // 任务 #436：单条评审走共用流程 applyReview
+      const r = await applyReview(id, decision, by, note);
+      if (!r.ok) {
+        const status = r.error === "review write-back failed" ? 502 : 400;
+        res.writeHead(status); return res.end(JSON.stringify({ error: r.error }));
       }
-      // 先把 verdict 写回中转任务记录，再写本地 reviews.json。
-      const at = new Date().toISOString();
-      const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
-      let comment = `${verdictLine}\n${by} ${at}`;
-      if (decision === "rejected") comment += `\n原因：${note}`;
-      // 写本地 reviews.json 并回 200（去重命中时 deduped 为 true，只写本地）。
-      const finishReview = (deduped) => {
-        const reviews = readReviews();
-        const prev = reviews[String(id)];
-        const rec = { status: decision, by, at, note,
-          history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
-        reviews[String(id)] = rec;
-        writeReviews(reviews);
-        appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
-          `task:${id}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id, ...rec, deduped: !!deduped }));
-      };
-      // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
-      // hasReviewVerdict / fetchTaskForReview）：有则跳过写回只写本地。
-      const pre = await fetchTaskForReview(id);
-      if (pre && hasReviewVerdict(pre, verdictLine)) { finishReview(true); return; }
-      try {
-        await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
-      } catch (e) {
-        // 写回失败先读回确认再判 502：busCall 10 秒超时常发生在留言已
-        // 落地、响应丢失之后，直接回 502 会让界面重试并写出第二条相同留言。
-        const fresh = await fetchTaskForReview(id);
-        if (fresh && hasReviewVerdict(fresh, verdictLine)) { finishReview(true); return; }
-        console.error("review write-back failed:", e.message);
-        res.writeHead(502); return res.end(JSON.stringify({ error: "review write-back failed" }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: r.id, ...r.rec, deduped: r.deduped }));
+    });
+    return;
+  }
+  // 任务 #436：批量评审。入参 { ids, decision, by, note }，逐项走 applyReview
+  //（与单项同一路写回、#433 去重、每项记 review.approved/review.rejected
+  // 审计）；逐项结果不中断整批，单项失败只记进 results；最后另记一条
+  // review.bulk 汇总审计（target review:bulk）。ids 为空、超过 50 个、
+  // decision 非法或驳回无原因回 400。
+  if (url.pathname === "/api/review/bulk" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", async () => {
+      let input = {};
+      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+      const ids = input.ids;
+      const decision = input.decision;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > REVIEW_BULK_MAX_IDS
+          || (decision !== "approved" && decision !== "rejected")) {
+        res.writeHead(400); return res.end(JSON.stringify({ error: "need ids (1-50) and decision approved|rejected" }));
       }
-      finishReview(false);
+      const by = String(input.by || "总管").slice(0, 20);
+      const note = String(input.note || "").slice(0, 500);
+      if (decision === "rejected" && !note.trim()) {
+        res.writeHead(400); return res.end(JSON.stringify({ error: "rejected needs a reason" }));
+      }
+      const results = [];
+      for (const rawId of ids) {
+        const r = await applyReview(rawId, decision, by, note);
+        results.push({ id: r.id, ok: r.ok, deduped: r.deduped, error: r.error });
+      }
+      const okCount = results.filter((r) => r.ok).length;
+      const dedupCount = results.filter((r) => r.deduped).length;
+      appendAudit("review.bulk", "review:bulk",
+        `批量评审${decision === "approved" ? "过审" : "驳回"}：共 ${results.length} 项，成功 ${okCount}，去重 ${dedupCount}，失败 ${results.length - okCount}（任务 ${ids.join("、")}）`, by);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results, decision, by }));
     });
     return;
   }
