@@ -1531,3 +1531,21 @@
 - 用量：worker-01 53%（asof 12-03 10:07，约 10 小时）、worker-02 61%（asof 12-03 02:34，约 17.5 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11，约 5.9 小时）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 9 秒、worker-02 19 秒）。headSeq 2835 → 2850。
 - 无需主人决定的事：#451 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。
+
+## 建造（2026-12-03 23:49–次日 00:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v50.md「交付汇报」一项已在 19:49 轮记为有意决定的空缺（v50 是 v49 的增量功能，不单独汇报），无缺口可补。本轮新增 deliveries/v51.md 清单，「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付，#451 是测试跑法改进、#453 待验收）。
+- 本机 VM 本轮初又重启过（uptime 1:15，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。另：21:49 轮死于本次重启中途——其取回的 #451 交付文件已在工作树里（tests/test_385_integration_system.py 已改、未提交），STATUS.md 与提交均未写；本轮以自己重新取回并核对 sha256 为准验收，不沿用其未留记录的工作。
+- 轮次开头验收（上一轮 19:49 派出的 #451，按实际产出核对）：
+  - #451（worker-02，verify 首跑输出保留与漂移清单）：交付 .py 取回 32491 字节，sha256 578efa86ca960a4d12ed1a885a5c73810cffa5658c1d1c4108e4cba5f266f6a8，与消息 #494 回报逐字一致；与仓库版 diff 223 行新增、19 行删除，只动跑法相关处（--full-run、--test-concurrency、5/6 层落盘包壳）；新测试 tests/test_flaky_first_run_log.mjs（8501 字节，sha256 e0a205b6c8a1a2e4f82f349aad19870ad6acfbbddc104c5ed219a256760b51b6）总管独立复跑 10/10。形式注记：测试文件以 .b64 名存原始文本（非 base64），fleet_file.py get 无法直接取回，总管改从 workspace_get_file 原文取回核对；已立新队列项「fleet_file.py 取回容错」（#453 已派）。已过审（控制台 POST /api/review 回 200 deduped=false，中转任务 #451 记录上只有一条 console 号「评审：过审」留言）。
+- 控制台现网核查（本轮）：首页 200（162520 字节，sha 39d4e449…，即 v50 界面）、/api/state seq 2851 与中转 headSeq 一致、任务计数 451/397/54 与中转一致、/api/alerts 0 条；两号 present=true，心跳新鲜。无控制台改动，不发新版。
+- 本轮新派任务（两件，均经守门：用量 53%/61% 未超 80%、在岗数十秒前、未停派）：
+  - #452（worker-02，冒烟：fleet-ws 读 smoke-20261203k.txt 45 字节 sha256 6a8913c8… 回写）：已领取，进行中；验收交下一轮开头。
+  - #453（worker-01，fleet_file.py 取回容错：.b64 原始文本回退，基线 fleet_file.py.b64 7877 字节 sha256 077e7a7a…）：本轮内已完成（消息 #495，称新测试 9 项全过、交付已传共享区并读回核对）；按轮次规则验收交下一轮开头（取回核对 sha、独立复跑测试、diff 范围核对）。
+- 本轮新功能推进两项：队列「verify 偶发失败首跑输出保留与漂移清单」随 #451 过审闭合；新提「fleet_file.py 取回容错：.b64 文件内容为原始文本时回退原样取回」写进 PRODUCT.md 队列并派 #453 推进。另补勾两项复选框：#383 与待审区批量评审此前文字已记闭合、框未勾，本轮已勾。
+- 冒烟测试（真实系统，本轮）：#452 已派发、进行中（验收交下一轮）；上轮冒烟 #450 在 19:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261203k.txt（45 字节）200、GET 读回 sha256 6a8913c8f4cd78d4c93a9aed394537060d342119a62b1c3eac1280876c39d25a 一致。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 202 项全过（92.0 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（20.1 秒）；tests/ 桩测试合跑 121 项全过 0 失败（148.5 秒；111→121 为新增 test_flaky_first_run_log.mjs 10 项）。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #451（写回路径），pending 为本轮新派的两件（#452 进行中、#453 已完成待验收），验收交下一轮。任务总数 453，open 1（#452 claimed），done 399，cancelled 54。
+- 用量：worker-01 53%（asof 12-03 10:07，约 14 小时）、worker-02 61%（asof 12-03 02:34，约 21.5 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11，约 10 小时）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 49 秒、worker-02 59 秒）。headSeq 2851 → 2862。
+- 无需主人决定的事：#452/#453 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。

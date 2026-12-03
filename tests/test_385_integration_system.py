@@ -30,15 +30,30 @@ claim/complete，改轮询等真实成员走完链路）：
   (4) 第 5 层两处计数口径（harness 侧，与产品无关）：评审 pane 卡片含已决
       历史，L5-review-pending 按 pending+decided 对；KPI“已完成”是累计数，
       L5-kpi-done 按 state.counts.done 对，不再按当前已完成列长度对。
+任务 #451 改动（全量跑法首跑输出保留与漂移清单）：
+  (1) 新增 --full-run [DIR] 全量跑法：对 DIR 下的 test_*.mjs 逐文件跑
+      node --test，每个文件即一“层”；任何一层失败时把该层首跑的完整
+      stdout/stderr 原样写进 tests/run-logs/<层名>-<UTC时间戳>.log，不截断；
+      同目录写 drift-report.json，逐文件标有效失败还是版本漂移，判定规则
+      写进报告（规则来源：任务 #447 报告 flaky-verify-446.md 的失败分类）。
+  (2) 新增 --test-concurrency=N：全量跑法并行度；=1 时一次只跑一个文件
+      （串行对照，排除并行共享状态嫌疑）；默认按 CPU 数并行。
+  (3) 第 5/6 层同样落盘：任一层有失败检查或异常时，把该层首跑完整输出
+      写进 tests/run-logs/<层名>-<UTC时间戳>.log（--run-logs-dir 可改写出目录）。
 """
 import argparse
+import concurrent.futures
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = "http://100.126.115.63:8380"
@@ -51,6 +66,172 @@ TPL_TITLE = "【385测试】v36全链路派发验证"
 TPL_BODY = "【385测试】请回复“385-OK”并完成本任务，不要做其他事。"
 POLL_TIMEOUT = 1500
 POLL_INTERVAL = 10
+
+# 任务 #451：全量跑法首跑输出保留与漂移清单。
+RUN_LOGS_DIRNAME = "run-logs"
+DRIFT_REPORT_NAME = "drift-report.json"
+
+# 漂移判定规则（按顺序匹配，命中即判漂移；均未命中且失败即有效失败）。
+# 规则来源：任务 #447 报告 flaky-verify-446.md 的失败分类。
+DRIFT_RULES = [
+    {"id": "sha-mismatch",
+     "pattern": r"sha256.*(?:不一致|不匹配|mismatch)|(?:不一致|不匹配|mismatch).*sha256",
+     "description": "现网文件 sha256 与本地基线不一致（现网已演进，基线过期）"},
+    {"id": "no-route",
+     "pattern": r'"error"\s*:\s*"no route"|no route',
+     "description": "服务端返回 no route 404：测试文件拿到的服务端版本无该路由"},
+    {"id": "missing-baseline",
+     "pattern": r"(?:Cannot find module|ENOENT).*(?:baseline|server-v\d+|console-v\d+)",
+     "description": "缺失旧基线文件（服务端/控制台基线不在共享区）"},
+    {"id": "favicon-404",
+     "pattern": r"favicon\.ico.*404|404.*favicon\.ico",
+     "description": "现网控制台 favicon.ico 404 被记为 log error（现网漂移敏感）"},
+    {"id": "blocked-baseline",
+     "pattern": r"BLOCKED",
+     "description": "基线检查 BLOCKED：现网版本已超出测试基线时代"},
+]
+
+
+def utc_stamp():
+    """UTC 时间戳，供日志文件名用，如 20261203T110500Z。"""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def run_logs_dir(custom=None):
+    """首跑日志与漂移清单的写出目录（默认 tests/run-logs）。"""
+    return custom or os.path.join(HERE, RUN_LOGS_DIRNAME)
+
+
+def classify_failure(output):
+    """按漂移规则给一次失败定性：返回 (verdict, rule_id)。
+
+    verdict 为 "drift"（版本漂移）或 "real"（有效失败）。"""
+    for rule in DRIFT_RULES:
+        if re.search(rule["pattern"], output, re.IGNORECASE):
+            return "drift", rule["id"]
+    return "real", None
+
+
+def save_first_run_log(logs_dir, layer, stdout, stderr):
+    """首跑完整 stdout/stderr 原样落盘（不截断），返回写出的文件路径。"""
+    os.makedirs(logs_dir, exist_ok=True)
+    path = os.path.join(logs_dir, f"{layer}-{utc_stamp()}.log")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(stdout)
+        f.write(stderr)
+    return path
+
+
+class _Tee:
+    """同时写原流与缓冲区的输出流（供层输出捕获用）。"""
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, s):
+        for st in self._streams:
+            st.write(s)
+        return len(s)
+
+    def flush(self):
+        for st in self._streams:
+            st.flush()
+
+
+@contextlib.contextmanager
+def capture_layer_output():
+    """捕获一段层执行的 stdout/stderr（同时照常打印），产出两个缓冲区。"""
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    old_out, old_err = sys.stdout, sys.stderr
+    sys.stdout = _Tee(old_out, buf_out)
+    sys.stderr = _Tee(old_err, buf_err)
+    try:
+        yield buf_out, buf_err
+    finally:
+        sys.stdout, sys.stderr = old_out, old_err
+
+
+def save_layer_log_if_failed(logs_dir, layer, layer_results, buf_out, buf_err):
+    """该层有失败检查时，把首跑完整输出落盘；无失败返回 None。"""
+    if any(not r["ok"] for r in layer_results):
+        path = save_first_run_log(logs_dir, layer, buf_out.getvalue(), buf_err.getvalue())
+        log(f"该层有失败，首跑完整输出已写进 {path}")
+        return path
+    return None
+
+
+def discover_suite_files(test_dir):
+    """全量套件的测试文件（test_*.mjs），按文件名排序。"""
+    return sorted(os.path.join(test_dir, f) for f in os.listdir(test_dir)
+                  if f.startswith("test_") and f.endswith(".mjs"))
+
+
+def run_one_suite_file(path, logs_dir):
+    """跑一个文件（即一层），返回该层的结果记录；失败时首跑输出已落盘。"""
+    layer = os.path.splitext(os.path.basename(path))[0]
+    r = subprocess.run(["node", "--test", path], capture_output=True, text=True, timeout=600)
+    ok = r.returncode == 0
+    log_path = None
+    if not ok:
+        log_path = save_first_run_log(logs_dir, layer, r.stdout, r.stderr)
+    return {"file": os.path.basename(path), "layer": layer, "ok": ok,
+            "stdout": r.stdout, "stderr": r.stderr, "log": log_path}
+
+
+def write_drift_report(logs_dir, suite_dir, concurrency, entries):
+    """写漂移清单：逐文件标有效失败还是版本漂移，判定规则写进报告。"""
+    os.makedirs(logs_dir, exist_ok=True)
+    report = {"generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+              "suite_dir": os.path.abspath(suite_dir),
+              "concurrency": concurrency,
+              "rules": DRIFT_RULES,
+              "files": entries}
+    path = os.path.join(logs_dir, DRIFT_REPORT_NAME)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    return path
+
+
+def run_full_suite(test_dir, concurrency, logs_dir):
+    """全量跑法：逐文件跑 node --test，失败落盘首跑输出并写漂移清单。
+
+    concurrency 为 None 时按 CPU 数并行；为 1 时一次只跑一个文件（串行对照）。
+    返回 0（全过）或 1（有失败）。"""
+    test_dir = os.path.abspath(test_dir)
+    files = discover_suite_files(test_dir)
+    if not files:
+        log(f"全量跑法：{test_dir} 下没有 test_*.mjs 文件")
+        return 2
+    workers = concurrency if concurrency else (os.cpu_count() or 4)
+    log(f"全量跑法：{len(files)} 个文件，并行度 {workers}（--test-concurrency={concurrency}）")
+    results = []
+    if workers == 1:
+        for path in files:
+            results.append(run_one_suite_file(path, logs_dir))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(lambda p: run_one_suite_file(p, logs_dir), files))
+    entries = []
+    for res in results:
+        if res["ok"]:
+            entries.append({"file": res["file"], "status": "pass", "verdict": "n/a",
+                            "rule": None, "log": None})
+        else:
+            verdict, rule = classify_failure(res["stdout"] + "\n" + res["stderr"])
+            entries.append({"file": res["file"], "status": "fail", "verdict": verdict,
+                            "rule": rule,
+                            "log": os.path.basename(res["log"]) if res["log"] else None})
+            log(f"[FAIL] {res['file']} :: {verdict}"
+                + (f"（规则 {rule}）" if rule else "（有效失败）")
+                + f" 首跑输出见 {res['log']}")
+    report_path = write_drift_report(logs_dir, test_dir, concurrency, entries)
+    n_pass = sum(1 for e in entries if e["status"] == "pass")
+    n_drift = sum(1 for e in entries if e["verdict"] == "drift")
+    n_real = sum(1 for e in entries if e["verdict"] == "real")
+    log(f"== 全量汇总：{n_pass}/{len(entries)} 通过；失败中漂移 {n_drift} 项、"
+        f"有效失败 {n_real} 项；漂移清单见 {report_path} ==")
+    return 0 if n_pass == len(entries) else 1
+
 
 results = {"layer5": [], "layer6": [], "verdict": "UNKNOWN"}
 
@@ -402,25 +583,33 @@ def finish(out_name):
     return 0 if results["verdict"] == "PASS" else 1
 
 
-def phase_a():
-    try:
-        layer5()
-    except Exception as e:
-        log(f"第 5 层异常：{e!r}")
-        results["layer5"].append({"name": "L5-exception", "ok": False, "detail": repr(e)[:300]})
+def phase_a(logs_dir=None):
+    logs_dir = run_logs_dir(logs_dir)
+    # 任务 #451：第 5 层有失败时把首跑完整输出落盘。
+    with capture_layer_output() as (buf_out, buf_err):
+        try:
+            layer5()
+        except Exception as e:
+            log(f"第 5 层异常：{e!r}")
+            results["layer5"].append({"name": "L5-exception", "ok": False, "detail": repr(e)[:300]})
+    save_layer_log_if_failed(logs_dir, "layer5", results["layer5"], buf_out, buf_err)
     task_id, tpl_id = None, None
-    try:
-        task_id, tpl_id = layer6_phase_a()
-    except Exception as e:
-        log(f"第 6 层 A 阶段异常：{e!r}")
-        results["layer6"].append({"name": "L6-exception", "ok": False, "detail": repr(e)[:300]})
+    # 任务 #451：第 6 层 A 阶段有失败时把首跑完整输出落盘。
+    with capture_layer_output() as (buf_out, buf_err):
+        try:
+            task_id, tpl_id = layer6_phase_a()
+        except Exception as e:
+            log(f"第 6 层 A 阶段异常：{e!r}")
+            results["layer6"].append({"name": "L6-exception", "ok": False, "detail": repr(e)[:300]})
+    save_layer_log_if_failed(logs_dir, "layer6-phase-a", results["layer6"], buf_out, buf_err)
     results["phase"] = "A"
     results["task_id"] = task_id
     results["template_id"] = tpl_id
     sys.exit(finish("run-integration-system.json"))
 
 
-def phase_b(task_id_arg):
+def phase_b(task_id_arg, logs_dir=None):
+    logs_dir = run_logs_dir(logs_dir)
     if task_id_arg == "__from_json__":
         try:
             with open(os.path.join(HERE, "run-integration-system.json")) as f:
@@ -440,11 +629,14 @@ def phase_b(task_id_arg):
         except Exception:
             log(f"B 阶段任务号非法：{task_id_arg!r}")
             sys.exit(2)
-    try:
-        layer6_phase_b(task_id)
-    except Exception as e:
-        log(f"第 6 层 B 阶段异常：{e!r}")
-        results["layer6"].append({"name": "L6-exception", "ok": False, "detail": repr(e)[:300]})
+    # 任务 #451：第 6 层 B 阶段有失败时把首跑完整输出落盘。
+    with capture_layer_output() as (buf_out, buf_err):
+        try:
+            layer6_phase_b(task_id)
+        except Exception as e:
+            log(f"第 6 层 B 阶段异常：{e!r}")
+            results["layer6"].append({"name": "L6-exception", "ok": False, "detail": repr(e)[:300]})
+    save_layer_log_if_failed(logs_dir, "layer6-phase-b", results["layer6"], buf_out, buf_err)
     results["phase"] = "B"
     results["task_id"] = task_id
     sys.exit(finish("run-integration-system-phase-b.json"))
@@ -456,11 +648,23 @@ def main():
                     metavar="TASK_ID",
                     help="跑 B 阶段：轮询 TASK_ID 等真实成员完成；不给 TASK_ID 则读 "
                          "run-integration-system.json 里 A 阶段记下的任务号")
+    # 任务 #451：全量跑法与串行对照开关。
+    ap.add_argument("--full-run", nargs="?", const=".", default=None, metavar="DIR",
+                    help="全量跑法：对 DIR 下的 test_*.mjs 逐文件跑 node --test；"
+                         "失败时首跑完整输出写进 run-logs，漂移清单写进 drift-report.json；"
+                         "不给 DIR 则用当前目录")
+    ap.add_argument("--test-concurrency", type=int, default=None, metavar="N",
+                    help="全量跑法并行度；=1 时一次只跑一个文件（串行对照）")
+    ap.add_argument("--run-logs-dir", default=None, metavar="DIR",
+                    help="首跑日志与漂移清单的写出目录（默认 tests/run-logs）")
     args = ap.parse_args()
+    if args.full_run is not None:
+        sys.exit(run_full_suite(args.full_run, args.test_concurrency,
+                                run_logs_dir(args.run_logs_dir)))
     if args.phase_b is None:
-        phase_a()
+        phase_a(args.run_logs_dir)
     else:
-        phase_b(args.phase_b)
+        phase_b(args.phase_b, args.run_logs_dir)
 
 
 if __name__ == "__main__":
