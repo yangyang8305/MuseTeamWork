@@ -19,6 +19,13 @@ Raw files (task #413: shared name NOT ending in .b64, e.g. reviews40/*.md):
   The stored text is written as-is (no base64 decode); the sha256 checked
   is the stored text's own sha256 (same value as the list field). The
   printed JSON carries "raw": true. put() is unchanged.
+
+Raw .b64 name holding raw text (task #453: e.g. tests/*.mjs.b64 storing
+  raw .mjs text, not base64): base64 decode failure no longer errors out;
+  the raw text is written as-is with a WARNING (raw-text fallback) and
+  its sha256; lookup mode verifies against the list sha, explicit mode
+  against the raw-text sha. Valid base64, double-encoded (#420) and
+  non-.b64 raw (#413) paths are unchanged.
 """
 import base64
 import binascii
@@ -107,10 +114,28 @@ def do_get(shared, sha_expect, out):
                           "sha256": actual, "raw": True}, ensure_ascii=False))
         return 0
     try:
-        data = base64.b64decode(text)
+        # 严格解码：去掉空白后仍含非 base64 字符（含非 ASCII，如 #451 的
+        # .mjs 原文）即算解码失败；旧的无 validate 解码会静默丢弃非法字符
+        # 解出垃圾字节，无法区分原始文本。
+        data = base64.b64decode("".join(text.split()), validate=True)
     except (ValueError, binascii.Error) as e:
-        print(f"INVALID base64 in {shared}: {e}", file=sys.stderr)
-        return 1
+        # 任务 #453：.b64 名存原始文本时不再直接报错退出，改按原始文本
+        # 原样写盘并打印 WARNING（raw-text fallback）。查表模式下列表 sha
+        # 即所存文本哈希（上面已核对通过）；显式 sha 模式按原始文本哈希核对。
+        raw_sha = hashlib.sha256(text.encode()).hexdigest()
+        if not lookup and raw_sha != sha_expect:
+            print(f"MISMATCH sha256 (raw text): got {raw_sha}, "
+                  f"expected {sha_expect}", file=sys.stderr)
+            return 1
+        print(f"WARNING: raw-text fallback for {shared}: not valid base64 "
+              f"({e}), wrote raw text as-is (sha256 {raw_sha})",
+              file=sys.stderr)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(json.dumps({"written": out, "size": len(text.encode()),
+                          "sha256": raw_sha, "raw": True,
+                          "raw_text_fallback": True}, ensure_ascii=False))
+        return 0
     sha = hashlib.sha256(data).hexdigest()
     if not lookup and sha != sha_expect:
         # 双层编码容错（任务 #420：成员把 .b64 文本又编了一层 base64 再上传，
@@ -137,6 +162,20 @@ def do_get(shared, sha_expect, out):
             print(json.dumps({"written": out, "size": len(inner),
                               "sha256": inner_sha,
                               "double_encoded": True}, ensure_ascii=False))
+            return 0
+        # 任务 #453（续）：严格解码成功但解码后 sha 失配、且原始文本哈希
+        # 与给定值一致时，同样按原始文本回退（ASCII 原文可能恰好全由
+        # base64 字符组成而“解码成功”出垃圾字节）；双层编码优先于此分支。
+        raw_sha = hashlib.sha256(text.encode()).hexdigest()
+        if raw_sha == sha_expect:
+            print(f"WARNING: raw-text fallback for {shared}: decoded sha "
+                  f"{sha} != expected, but raw text sha256 matches "
+                  f"({raw_sha}); wrote raw text as-is", file=sys.stderr)
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+            print(json.dumps({"written": out, "size": len(text.encode()),
+                              "sha256": raw_sha, "raw": True,
+                              "raw_text_fallback": True}, ensure_ascii=False))
             return 0
         print(f"MISMATCH sha256: got {sha}, expected {sha_expect}", file=sys.stderr)
         return 1

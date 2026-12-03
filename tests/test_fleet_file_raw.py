@@ -14,7 +14,9 @@
   5. .b64 不传 sha 时走列表核对编码文本 sha256 后解码写盘
   6. 原始 .md 显式 sha 不符时报错且不写输出文件
   7. .b64 解码后 sha 不符时报错且不写输出文件
-  8. .b64 内容损坏（非合法 base64）时报错且不写输出文件
+  8. .b64 内容损坏（非合法 base64）时按原始文本回退写盘（#453 改行为：
+     查表模式 rc=0、内容原样、JSON 含 raw_text_fallback；显式 sha 不符
+     时仍报错且不写输出文件）
   9. 列表中没有该文件时报错
  10. put 仍在：上传为 <名>.b64，参考块含原文件大小与 sha256
  11. CLI 用法守卫：无参数 / put 缺参数 / get 参数个数不对时退出 2
@@ -162,8 +164,18 @@ class GetRawTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_b64_invalid_base64_errors_no_file(self):
-        "8. .b64 内容损坏（非合法 base64）时报错且不写输出文件。"
-        rc, _ = self.run_get("bad.b64", None)
+        "8. .b64 内容损坏（非合法 base64）时按原始文本回退写盘（#453 改行为）。"
+        rc, printed = self.run_get("bad.b64", None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"),
+                         "!!!not-base64!!!")
+        ref = json.loads(printed)
+        self.assertTrue(ref["raw_text_fallback"])
+        self.assertEqual(ref["sha256"],
+                         hashlib.sha256("!!!not-base64!!!".encode()).hexdigest())
+        # 显式 sha 不符时仍报错且不写输出文件。
+        self.out.unlink()
+        rc, _ = self.run_get("bad.b64", "0" * 64)
         self.assertEqual(rc, 1)
         self.assertFalse(self.out.exists())
 

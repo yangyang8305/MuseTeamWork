@@ -1549,3 +1549,21 @@
 - 用量：worker-01 53%（asof 12-03 10:07，约 14 小时）、worker-02 61%（asof 12-03 02:34，约 21.5 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11，约 10 小时）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 49 秒、worker-02 59 秒）。headSeq 2851 → 2862。
 - 无需主人决定的事：#452/#453 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。
+
+## 建造（2026-12-04 01:49–02:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v51.md「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付），无缺口可补。本轮新增 deliveries/v52.md 清单，「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付，#453 是取回容错修补、#455 待验收）。
+- 本机 VM 本轮初又重启过（uptime 1:26，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700，SSH 恢复）。
+- 轮次开头验收（上一轮 23:49 派出的 #452/#453，按实际产出核对）：
+  - #453（worker-01，fleet_file.py 取回容错）：交付三件从中转共享区原文取回核对——fleet_file.py（10430 字节，sha256 614364d4bd4df6248e3a8cb250a9838d036fe2a53ecc16eea70bc9e5e7d6b6a4）、tests/test_fleet_file_rawb64.py（10940 字节，sha256 74d18375cbb0b16710f1de44f3b07c751a1de1d26ddda6f02647693d360cd0d0）、tests/fixtures/test_flaky_first_run_log.mjs（8501 字节，sha256 e0a205b6c8a1a2e4f82f349aad19870ad6acfbbddc104c5ed219a256760b51b6），均与消息 #495 回报逐字一致；新测试总管独立复跑 9/9；与仓库版 diff 51 行只动取回相关处；现网对 #451 同款文件（tests/test_flaky_first_run_log.mjs.b64）查表与显式 sha 两种模式均取回成功（WARNING 打印、sha256 e0a205b6…一致）。已过审（控制台 POST /api/review 回 200 deduped=false，中转 #453 记录上只有一条 console 号「评审：过审」留言）。三件交付与新测试、夹具已入库。
+  - #452（worker-02，冒烟）事故：未完成且被控制台取消，无替代任务。核查经过：worker-02 于 15:07:17Z 领取后 30 分钟零执行、零消息，心跳活着（lastSeen 16:47:52Z）；fleet-ws 结果文件 smoke-20261203k-result.txt GET 404，冒烟工作根本没做。控制台 4 分钟定时器连续四轮触发 task-stuck 自动改派，每轮 busCall（AbortSignal.timeout 10000）报 The operation was aborted due to timeout，但中转上写操作实际已落地——同一任务留下四条相同改派留言（15:39:20/15:43:19/15:47:19/15:51:19Z），第四轮取消调用同样超时、取消实际已落地（15:51:25Z），代码按失败 continue，没建新任务；任务总数仍 453，无替代任务；auto_reassign.json 里没有任何 #452 的历史记录。A7A 日志原文四条已取到（前三轮 auto-reassign comment failed、第四轮 auto-reassign cancel failed，均为 timeout）。根因：自动改派三步一抛错就 continue，不做读回确认——与 #423 评审写回事故同根因，评审路径已修（#433/#445），改派路径没修。快照 diagnosis-20261203T155125Z-452.json 已写 fleet-ws（PUT 200、GET 读回一致）。worker-02 停滞第 11 次同类表象，已记进 PRODUCT.md 缺陷清单；改派侧超时误判已立新队列项并派 #455 修。
+- 本轮新派任务（两件，均经守门：用量 53%/61% 未超 80%、在岗数分钟前、未停派）：
+  - #454（worker-01，冒烟：fleet-ws 读回写 sha256）：源 smoke-20261204a.txt（43 字节，sha256 d9669ebc…）总管 PUT 200、GET 读回一致；16:54:32Z 派发，worker-01 于 16:56:45Z 完成回报（消息 #496）；fleet-ws 回写文件 smoke-20261204a-result.txt 读回核对，内含 sha256 d9669ebc…与源一致。正式评审交下一轮开头。
+  - #455（worker-02，自动改派超时误判读回确认：服务端，基线 server-v50.mjs.b64）：16:54:59Z 派发，16:56:24Z 被 worker-02 领取，进行中；验收交下一轮开头。
+- 本轮新功能推进两项：队列「fleet_file.py 取回容错」随 #453 过审闭合；新提「自动改派超时误判读回确认」写进 PRODUCT.md 队列并派 #455 推进。
+- 冒烟测试（真实系统，本轮）：#454 通过（见上，评审交下一轮）；上轮冒烟 #452 事故见上（任务丢失，已重派 #454 补测）。控制台 /api/state seq 2874 与中转 headSeq 一致，数据是活的；/api/alerts 0 条。
+- 测试套件：Python 全套 211 项全过（约 93 秒，202→211 为新增 test_fleet_file_rawb64.py 9 项）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.4 秒）；tests/ 桩测试合跑 121 项全过 0 失败（145.2 秒）。附带修：旧测试 test_fleet_file_raw.py 第 8 项（损坏 base64 应报错）的预期与 #453 新行为冲突，总管按新行为改写（查表模式回退写盘、显式 sha 不符仍报错）——初跑 210/211 仅此一项红，改写后三件 fleet_file 测试 27/27、全套 211/211 全过。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #453（写回路径），pending 只剩本轮新派的两件（#454 已完成待验收、#455 进行中），验收交下一轮。任务总数 455，open 1（#455 claimed），done 399，cancelled 55。
+- 用量：worker-01 53%（asof 12-03 10:07，约 18 小时）、worker-02 61%（asof 12-03 02:34，约 23.3 小时），均未超 24 小时；usage_freshness.py 实测两成员均不 stale，不触发催报；总管自己那行 67%（asof 12-03 14:11）。两号均低于 80% 线（worker-01 距 80% 线 27 点、距 95% 自动停派线 42 点；worker-02 距 80% 线 19 点、距 95% 自动停派线 34 点）；alert_push --check：pending 0、0 critical（/api/alerts 0 条）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（派发时 worker-01 静默 265 秒、worker-02 135 秒）。headSeq 2867 → 2874。
+- 无需主人决定的事：#454/#455 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；用量均未到线，不升级。
