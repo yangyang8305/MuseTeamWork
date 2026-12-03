@@ -1591,3 +1591,26 @@
 - 用量：worker-01 53%（asof 12-03 10:07，约 18 小时）、worker-02 71%（asof 12-04 03:59 任务 457 回报，刚更新），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 14 小时）。worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点，/api/alerts 现有 1 条 warning（用量接近 80%）；+10 点一跳未出用量突增 warning（与 51%→61% 一跳相同，阈值应为严格大于 10 点，属既有行为，非缺陷）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 1–35 秒、worker-02 175–181 秒）。headSeq 2874 → 2907。
 - 无需主人决定的事：#456/#457/#458/#460 的验收交下一轮；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
+
+## 建造（2026-12-04 05:49–06:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v53.md「交付汇报」一项已在 03:49 轮记为不单独汇报（v51 是 #452 事故的修复），无缺口可补。本轮新增 deliveries/v54.md 清单，「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付，#463/#464 待验收；#460 执行放行需主人定，见下）。
+- 本机 VM 本轮初又重启过（uptime 58 分钟，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。
+- 轮次开头验收（上一轮 03:49 派出的 #456/#457/#458/#460，按实际产出核对）：
+  - #456（worker-01，冒烟）：总管独立 GET 核对 fleet-ws smoke-20261204b.txt（43 字节，sha256 80e6ee12…）与回写结果文件（65 字节）内容逐字一致。已过审。
+  - #457（worker-02，用量自报）：本周已用 71%（台账上次 61%，+10 点）、额外池 0% 已用剩 1B、重置 2026-12-07 00:45 JST；台账已更新（console/usage.json members 行＋history 第 12 个点，A7A 两边 sha fffd6973… 一致，现网 /api/usage/history 12 条）。注：+10 点一跳未出用量突增 warning（与 51%→61% 一跳相同，阈值应为严格大于 10 点，属既有行为，非缺陷）。已过审。
+  - #458（worker-02，异构机器人试点对象调研，Grok 以外）：交付 docs/adapter-pilot-candidates.md 取回核对——17301 字节，sha256 cc4d85fa…6819，与消息 #500 回报逐字一致。内容：Telegram Bot API、Discord Bot、Slack App/Bot 三候选，各含认证、接口形态、价格、限流、长期在线可行性判断与出处链接，横向对比表齐全，结论推荐 Telegram 先试点（单 token、长轮询与现有守听同构、免费、无结构性天花板）。抽查：Slack Pro $7.25/用户/月（年付）与官方定价页 slack.com/pricing 一致；Discord 特权意图审查规则（2026-06-10 改为 10,000 用户门槛）作者自注为第三方转述、未在官方页逐字复核，试点 Discord 前须再复核。已过审。
+  - #460（worker-01，a7a-put.sh 测试）：交付 tests/test_a7a_put.sh 取回核对——5901 字节，sha256 69219da0…；内容检视：8 项（缺参、单参、本地文件不存在、scp 成功、scp 失败退回 ssh stdin 管道、两路失败、远端 sha 不一致、远端 sha 为空），桩 scp/ssh/a7a.sh、不联网、只拷一份被测脚本到临时目录跑；消息 #501 称 8 项全过。另附共享区 tests/README.md 短版（736 字节）——仓库 tests/README.md（91858 字节）未登记该测试，成员“跑法已写进新建的 tests/README.md”说法不准确，登记须总管补。**本件未过审，留待主人决定**：取回该交付文件的一次工具调用未通过安全检查，按系统要求不得执行或复制该文件内容，总管未独立跑这 8 项，故不予过审。另：worker-01 同批上传 tests/test_watch2.py.b64（解码 14405 字节，sha256 bd642bbd…），与仓库 tests/test_watch2.py（11576 字节，sha256 23e1cadb…）不一致，内容未核对（同一检查），疑似 #459 取消前的工作副本，不影响 #460 本体。
+  - 五件评审核对：#456/#457/#458 经一次批量评审均 ok、deduped=false；中转任务记录核对每件各只有一条 console 号「评审：过审」留言，#460 为 0 条（正确暂缓）。
+- 本轮新派任务（四件，均经守门：用量 53%/71% 未超 80%、在岗数十秒前、未停派）：
+  - #461（worker-01，冒烟：fleet-ws 读 smoke-20261204c.txt 43 字节 sha256 f403a7cd… 回写）：本轮内已完成（消息 #502）；总管独立 GET 核对回写文件（65 字节）内容即源 sha256，一致；已过审（中转一条过审留言）。
+  - #462（worker-01，用量自报）：本轮内已完成（消息 #502）：本周已用 59%（台账上次 53%，+6 点）、额外池 0% 已用剩 1B、重置 2026-12-06 23:09 JST；总管已更新台账（members 行＋history 第 13 点）并同步 A7A（两边 sha e5c5ece8… 一致，现网 /api/usage/history 13 条，最新即 59% 一点）；已过审（中转一条过审留言）。
+  - #463（worker-02，Telegram 桥接适配器试点骨架，基线 adapter-design.md / adapter-pilot-candidates.md / bridge-adapter.py 已放共享区）：已领取，进行中；验收交下一轮开头。
+  - #464（worker-02，fleet_send.py 派发前查重，基线 fleet_send.py 已放共享区）：已领取，进行中；验收交下一轮开头。
+- 本轮新功能推进两项：队列「异构机器人接入」推进（#458 验收通过，Telegram 试点骨架 #463 已派）；新提「派发前查重」写进 PRODUCT.md 队列并派 #464 推进（教训：#459 派错，tests/test_watch2.py 已存在却又派了一遍重写）。
+- 冒烟测试（真实系统，本轮）：#461 已派发、完成并核对通过（验收在本轮内完成）；上轮冒烟 #456 本轮开头核对通过并过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261204c.txt（43 字节）200、GET 读回 sha256 f403a7cd…一致。控制台 /api/state seq 2907 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 211 项全过（89.7 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.3 秒）；tests/ 桩测试合跑 135 项全过 0 失败（151.6 秒；本轮无新增桩测试，#460 未入库）。tests/README.md 对应表与计数不变。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #456/#457/#458（批量）与 #461/#462（批量，写回路径；中转每件各一条过审留言，无重复），pending 为 #460（已完成待主人决定，不自动过审）与本轮新派的两件（#463/#464 进行中），验收交下一轮。任务总数 464，open 2（#463/#464，均 claimed），done 406，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05 任务 462 回报，刚更新）、worker-02 71%（asof 12-04 03:59 任务 457 回报），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 16 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 21–39 秒、worker-02 43–50 秒）。headSeq 2907 → 2924。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
