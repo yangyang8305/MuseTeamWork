@@ -1614,3 +1614,24 @@
 - 用量：worker-01 59%（asof 12-04 06:05 任务 462 回报，刚更新）、worker-02 71%（asof 12-04 03:59 任务 457 回报），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 16 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 21–39 秒、worker-02 43–50 秒）。headSeq 2907 → 2924。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
+
+## 建造（2026-12-04 07:49–08:1x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v54.md「交付汇报」一项已在 05:49 轮记为不单独汇报（本轮无面向主人的新功能交付，#463/#464 待验收），无缺口可补。本轮新增 deliveries/v55.md 清单，前五项已填证据，「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付，#463 是试点骨架、#464 被驳回、#467/#468 待验收）。
+- 本机 VM 本轮初又重启过（uptime 1:07，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，SSH 恢复）。
+- 轮次开头验收（上一轮 05:49 派出的 #463/#464，全部按实际产出核对）：
+  - #463（worker-02，Telegram 桥接适配器试点骨架）：交付四值 .b64 文本与解码后 sha256 均与任务结果回报逐字一致（scripts/telegram-bridge.py 33958 字节 803c5d79…、tests/test_telegram_bridge.py 14179 字节 80a941dc…）；总管独立复跑 20/20 全过（offset 推进、单实例 flock+409、消息转任务、结果回投递、--self-test 子进程）；代码与测试不含真实 token，只用标准库。已过审并入库（scripts/telegram-bridge.py、tests/test_telegram_bridge.py）。
+  - #464（worker-02，fleet_send.py 派发前查重）：交付四值与回报一致（fleet_send.py 15105 字节 2203f913…、tests/test_fleet_send_dupcheck.py 8377 字节 95555210…），13 项测试在其重写版上独立复跑全过；但交付是另起炉灶的重写版（与 #363 的 worker-01 重写版同款问题），总管已驳回（控制台写回路径，任务记录有 console 号「评审：驳回」留言）：① CLI 改为 argparse（--to/--title），与现行位置参数 CLI 不兼容；② 丢了用量守门（exit 3）与在岗预检（exit 4），交付文件里 week_pct/usage_guard/liveness_guard/is_silent 出现 0 次；③ 停派守门由“控制台读不到只告警不拦截”改为 fail closed，与 #363 已定口径相反；④ 查重拒绝用 exit 5，与停派守门 exit 5 冲突。其 13 项测试只在重写版上成立，不入库。返工 #465 已派 worker-02（见下）。教训已记进 PRODUCT.md：派活任务正文须写明“在基线文件上改、不得重写 CLI、不得去掉已有守门”，只写“基线已放共享区”不够。
+  - 两件评审：经控制台 POST /api/review 各回 200、deduped=false；中转核对 #463 一条 console 号「评审：过审」留言、#464 一条 console 号「评审：驳回」留言（带原因），无重复。
+- 本轮新派任务（四件，均经守门：用量 59%/71% 未超 80%、在岗数十秒至数分钟前、未停派；#465 派发时 worker-02 静默 170 秒）：
+  - #465（worker-02，#464 返工：在现行脚本上改）：基线 fleet_send.py.b64 已重放共享区（仓库现行版 8659 字节，sha256 2ab70cba…，此前共享区是 #464 的重写版副本）；正文写明保留全部守门与退出码、查重拒绝改用 exit 6、测试加三项守门回归。验收交下一轮开头。
+  - #466（worker-01，冒烟：fleet-ws 读 smoke-20261204d.txt 44 字节 sha256 79ab7120… 回写）：已派发，worker-01 已领取；验收交下一轮开头。
+  - #467（worker-01，待审区「待主人决定」标记·服务端，基线 server-v51.mjs.b64 187897 字节 cff197bf…）：已派发；验收交下一轮开头。
+  - #468（worker-02，待审区「待主人决定」标记·界面，基线 console-v47.html.b64 162520 字节 39d4e449…）：已派发；验收交下一轮开头。
+- 本轮新功能推进两项：队列「异构机器人接入」推进（#463 验收入库，Telegram 试点骨架落地；真实外部机器人试点仍待做，须注册/建 key 时先请主人定）；新提「待审区『待主人决定』标记」写进 PRODUCT.md 队列并派 #467/#468 推进（#460 教训）。
+- 冒烟测试（真实系统，本轮）：总管 PUT smoke-20261204d.txt（44 字节）进 fleet-ws 200、GET 读回 sha256 79ab7120…一致；成员侧冒烟 #466 已派发并被领取（验收交下一轮）；上轮冒烟 #461 在 05:49 轮已过审。控制台 /api/state seq 2943 与中转 headSeq 一致，数据是活的；首页重读 162520 字节（首次 150508 系重启窗口截断读数）。
+- 测试套件：Python 全套 231 项全过（104.6 秒，211→231 为新增 test_telegram_bridge.py 20 项）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（24.5 秒）；tests/ 桩测试合跑 135 项全过 0 失败（146.3 秒）。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #463（过审）与 #464（驳回，写回路径；各一条留言，无重复），pending 为 #460（待主人决定，不自动过审）与本轮新派的四件（#465/#467/#468 queued、#466 claimed），验收交下一轮。任务总数 468，open 4（#465/#466/#467/#468），done 408，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05，约 2 小时）、worker-02 71%（asof 12-04 03:59，约 4 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 18 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale，不触发催报。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（总管本轮 bus_heartbeat 后 lastSeen 22:57:45Z；worker-01 22:57:12Z、worker-02 22:53:59Z，online=false 只是 120 秒阈值所致）。headSeq 2924 → 2943。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
