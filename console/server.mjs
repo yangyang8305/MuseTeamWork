@@ -342,14 +342,29 @@ function hasReviewVerdict(task, verdictLine) {
     return first.startsWith(verdictLine);
   });
 }
-async function fetchTaskForReview(id) {
-  try {
-    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
-    const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
-    return tasks.find((x) => Number(x.id) === Number(id)) || null;
-  } catch {
-    return null; // 读回失败不阻塞评审：调用方按旧流程继续（写回/502）
+// 任务 #445：预检读回失败不再静默——写回前预检（applyReview 调 fetchTaskForReview
+// 时传 { precheck: true }）读回失败（返回 null 或抛错）时重试一次（短暂等待
+// 500 毫秒后）；仍失败时记一条 console.error 可见日志（任务号＋pre-check
+// failed，dedup 未验证）再继续写回，不静默吞掉。写回抛错后的读回确认调用
+// 不传 precheck，保持旧行为（失败即返回 null，不重试、不记日志）。
+async function fetchTaskForReview(id, opts) {
+  const precheck = !!(opts && opts.precheck);
+  const attempts = precheck ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+    let found = null;
+    try {
+      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+      const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
+      found = tasks.find((x) => Number(x.id) === Number(id)) || null;
+    } catch {
+      found = null; // 读回抛错：预检路径重试一次；确认路径直接返回 null
+    }
+    if (found) return found;
+    if (!precheck) return null;
   }
+  console.error(`review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
+  return null;
 }
 // 任务模板：GET/POST/DELETE /api/templates 与 POST /api/templates/:id/dispatch（任务 #240）。
 // 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
@@ -2010,7 +2025,9 @@ async function applyReview(id, decision, by, note) {
   };
   // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
   // hasReviewVerdict / fetchTaskForReview）：有则跳过写回只写本地。
-  const pre = await fetchTaskForReview(numId);
+  // 任务 #445：预检读回失败重试一次、仍失败记可见日志再继续写回
+  // （见 fetchTaskForReview 的 precheck 分支）。
+  const pre = await fetchTaskForReview(numId, { precheck: true });
   if (pre && hasReviewVerdict(pre, verdictLine)) return finishReview(true);
   try {
     await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id: numId, body: comment });
