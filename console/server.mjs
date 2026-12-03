@@ -316,6 +316,36 @@ function readReviews() {
 function writeReviews(r) {
   fs.writeFileSync(REVIEWS_FILE, JSON.stringify(r, null, 2));
 }
+
+// 任务 #433：评审写回去重（2026-12-03 #423 事故）。
+// 根因：busCall 用 AbortSignal.timeout(10000)，中转 bus_comment_task 先把
+// 留言写进任务记录、响应随后才回（慢响应/代理丢包）时，控制台 10 秒到时
+// 断开、判写回失败回 502；界面重试又成功写回，同一任务留下两条相同
+// 「评审：过审」留言。旧代码写回失败后没有任何读回确认，直接按 502
+// 处理，所以重试必然重复。修法（只改服务端，写回本身仍走 busCall）：
+// 写回前先实时查中转任务留言，已有相同 verdict 首行就跳过写回只写本地；
+// 写回抛错时先读回确认，留言已落地也只写本地回 200，确认没有才回 502。
+// 读回走 bus_list_tasks（中转实时记录），不用本地 ghostbus-data.json
+// 快照——超时恰发生在写回已提交、本地快照未必已更新的窗口里。
+// 相同 verdict 按留言首行判定（"评审：过审"/"评审：驳回"开头），兼容
+// #233 式一行旧格式；驳回与过审是不同 verdict，各记各的。
+function hasReviewVerdict(task, verdictLine) {
+  const comments = (task && task.comments) || [];
+  return comments.some((c) => {
+    const body = typeof c.body === "string" ? c.body : "";
+    const first = body.split("\n")[0].trim();
+    return first.startsWith(verdictLine);
+  });
+}
+async function fetchTaskForReview(id) {
+  try {
+    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+    const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
+    return tasks.find((x) => Number(x.id) === Number(id)) || null;
+  } catch {
+    return null; // 读回失败不阻塞评审：调用方按旧流程继续（写回/502）
+  }
+}
 // 任务模板：GET/POST/DELETE /api/templates 与 POST /api/templates/:id/dispatch（任务 #240）。
 // 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
 // name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
@@ -1927,28 +1957,39 @@ const server = http.createServer((req, res) => {
       if (!t || t.status !== "done") {
         res.writeHead(400); return res.end('{"error":"task not done"}');
       }
-      // 先把 verdict 写回中转任务记录，再写本地 reviews.json；写回失败则
-      // 整个请求返回 502 且不写本地，避免两处不一致。
+      // 先把 verdict 写回中转任务记录，再写本地 reviews.json。
       const at = new Date().toISOString();
       const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
       let comment = `${verdictLine}\n${by} ${at}`;
       if (decision === "rejected") comment += `\n原因：${note}`;
+      // 写本地 reviews.json 并回 200（去重命中时 deduped 为 true，只写本地）。
+      const finishReview = (deduped) => {
+        const reviews = readReviews();
+        const prev = reviews[String(id)];
+        const rec = { status: decision, by, at, note,
+          history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
+        reviews[String(id)] = rec;
+        writeReviews(reviews);
+        appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
+          `task:${id}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id, ...rec, deduped: !!deduped }));
+      };
+      // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
+      // hasReviewVerdict / fetchTaskForReview）：有则跳过写回只写本地。
+      const pre = await fetchTaskForReview(id);
+      if (pre && hasReviewVerdict(pre, verdictLine)) { finishReview(true); return; }
       try {
         await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
       } catch (e) {
+        // 写回失败先读回确认再判 502：busCall 10 秒超时常发生在留言已
+        // 落地、响应丢失之后，直接回 502 会让界面重试并写出第二条相同留言。
+        const fresh = await fetchTaskForReview(id);
+        if (fresh && hasReviewVerdict(fresh, verdictLine)) { finishReview(true); return; }
         console.error("review write-back failed:", e.message);
         res.writeHead(502); return res.end(JSON.stringify({ error: "review write-back failed" }));
       }
-      const reviews = readReviews();
-      const prev = reviews[String(id)];
-      const rec = { status: decision, by, at, note,
-        history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
-      reviews[String(id)] = rec;
-      writeReviews(reviews);
-      appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
-        `task:${id}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ id, ...rec }));
+      finishReview(false);
     });
     return;
   }

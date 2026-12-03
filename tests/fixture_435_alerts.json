@@ -1,0 +1,7 @@
+{
+  "comment": "任务 #435 复现夹具：与 stub_server.py 的 /api/alerts 桩数据一致。突增告警无 points 字段，detail 本身就是「本周用量上涨 12 个百分点」，spikePoints 从 detail 解析出 12，派生行与 detail 行逐字重复。",
+  "alerts": [
+    {"level": "critical", "kind": "任务超时", "title": "任务 #415 超时", "detail": "worker-01 的任务 #415 执行超过 30 分钟", "agent": "worker-01"},
+    {"level": "warning", "kind": "用量突增", "title": "worker-02 用量突增", "detail": "本周用量上涨 12 个百分点", "agent": "worker-02"}
+  ]
+}

@@ -2018,9 +2018,15 @@ function usageSpikeHtml(alerts){
     const member = x.agent || x.member || x.name || '—';
     const pts = spikePoints(x);
     const ptsText = pts == null ? '' : `本周用量上涨 ${pts} 个百分点`;
+    /* #435：detail 与派生行重复时只留一行——detail 与 ptsText 完全相同时
+       保留派生行、略去 detail 行；detail 除该句外还有补充信息时保留 detail
+       行、略去派生行；该句在卡片内始终只出现一次，其余情况两行照旧。 */
+    const detail = x.detail || '';
+    const detailIsPts = ptsText && detail.trim() === ptsText;
+    const detailHasPts = ptsText && !detailIsPts && detail.indexOf(ptsText) !== -1;
     return `<div class="notice notice--warning"><span class="notice-level">注意</span><strong>用量突增：${esc(member)}</strong>` +
-      (ptsText ? `<br><span>${esc(ptsText)}</span>` : '') +
-      (x.detail ? `<br><span class="text-dim">${esc(x.detail)}</span>` : '') + `</div>`;
+      (ptsText && !detailHasPts ? `<br><span>${esc(ptsText)}</span>` : '') +
+      (detail && !detailIsPts ? `<br><span class="text-dim">${esc(detail)}</span>` : '') + `</div>`;
   }).join('');
 }
 async function loadUsageSpike(){
