@@ -381,6 +381,83 @@ async function fetchTaskForReview(id, opts) {
   console.error(`review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
   return null;
 }
+// 任务 #455：自动改派写操作超时读回确认（2026-12-03 #452 事故）。
+// 根因：busCall 用 AbortSignal.timeout(10000)，中转 bus_comment_task /
+// bus_cancel_task / bus_create_task 先把写操作落地、响应随后才回（慢响应/
+// 代理丢包）时，控制台 10 秒到时断开、判写回失败直接 continue；留言重复、
+// 取消已落地却没建新任务，原任务被取消且无替代，auto_reassign.json 里
+// 也没有任何 #452 的历史记录，任务就这么丢了。同根因已在评审写回路径
+// 修过（#433/#445：写回前预检、写回抛错后读回确认），自动改派路径没修。
+// 修法（只改 runAutoReassign 内留言→取消→建任务三步，10 秒超时值不动，
+// 不动评审写回路径）：每步 busCall 超时或抛错后先读回中转确认该步是否
+// 已落地再定成败，不一抛错就 continue；读回走 bus_list_tasks（中转实时
+// 记录），不用本地 ghostbus-data.json 快照；留言前先查任务上是否已有
+// 相同改派留言，有则跳过留言直接往下走；取消已落地时仍要建新任务；建
+// 任务超时后读回找是否已有同标题同正文的新任务，有则复用其 id，不重复建；
+// 三步都真正失败时不取消原任务（取消步之前失败时原任务本来就没动；建
+// 任务步失败时原任务已被取消，history 里写明 step=create 供事后追查），
+// history 记一条 failed，不重复留言；成功后原有审计、快照、通知流程不变。
+// 读回本身失败时按真失败处理（无法确认已落地，不可按成功继续）。
+async function fetchTaskForReassign(id, opts) {
+  const precheck = !!(opts && opts.precheck);
+  const attempts = precheck ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+    let found = null;
+    try {
+      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+      const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
+      found = tasks.find((x) => Number(x.id) === Number(id)) || null;
+    } catch {
+      found = null; // 读回抛错：预检路径重试一次；确认路径直接返回 null
+    }
+    if (found) return found;
+    if (!precheck) return null;
+  }
+  console.error(`auto-reassign pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
+  return null;
+}
+async function fetchBusTaskList() {
+  try {
+    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+    return Array.isArray(res && res.tasks) ? res.tasks : null;
+  } catch {
+    return null;
+  }
+}
+// 任务上是否已有相同改派留言：按留言首行判定（与 hasReviewVerdict 同口径）。
+// 改派留言首行是「改派：<原因>，自动改派给 <目标>」，原因与目标在同一任务
+// 同一条件多轮触发时稳定不变；第二行是系统时间戳，每轮不同，不参与判定。
+function hasReassignComment(task, comment) {
+  const first = String(comment || "").split("\n")[0].trim();
+  if (!first) return false;
+  const comments = (task && task.comments) || [];
+  return comments.some((c) => {
+    const body = typeof c.body === "string" ? c.body : "";
+    return body.split("\n")[0].trim() === first;
+  });
+}
+// 建任务读回：找同标题同正文、不是原任务、未取消/未完成的新任务；多个命中
+// 时取 id 最大的（最近一次建的）。原任务本身同标题同正文，必须用 id 排除。
+function findReassignCreatedTask(tasks, origId, title, body) {
+  const matches = (tasks || []).filter((x) =>
+    x && Number(x.id) !== Number(origId)
+    && x.title === title && (x.body || "") === (body || "")
+    && x.status !== "cancelled" && x.status !== "done");
+  if (!matches.length) return null;
+  matches.sort((a, b) => Number(b.id) - Number(a.id));
+  return matches[0];
+}
+// 自动改派真失败记 history：每步真失败记一条 outcome=failed（带 step 与
+// error），调用方同时把 changed 置 true 才会持久化。失败不取消原任务
+// （取消步之前失败时原任务本来就没动；建任务步失败时原任务已被取消，
+// 记 step=create 供事后追查）。
+function pushAutoReassignFailed(state, entry) {
+  state.history.push({ at: entry.at, taskId: entry.taskId, from: entry.from || null,
+    to: entry.to || null, newTaskId: null, reason: entry.reason,
+    condition: entry.condition, outcome: "failed", step: entry.step,
+    error: entry.error || "", count: 1 });
+}
 // 任务模板：GET/POST/DELETE /api/templates 与 POST /api/templates/:id/dispatch（任务 #240）。
 // 模板只存控制台目录 templates.json（数组：id、name、title、body、createdAt）；
 // name 唯一；派发经现有 busCall 调 bus_create_task 建任务，title/body 取模板原文，
@@ -1957,33 +2034,95 @@ async function runAutoReassign() {
       }
       const target = targets[0];
       const comment = `改派：${reason}，自动改派给 ${target}\n系统 ${at}\n原指派 ${t.assignee}，改派给 ${target}`;
-      try {
-        await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id: t.id, body: comment });
-      } catch (e) {
-        console.error("auto-reassign comment failed:", e.message);
-        results.push({ taskId: t.id, outcome: "failed", condition, step: "comment", reason: e.message });
-        continue;
+      // 任务 #455：留言前先读回确认——任务上已有相同改派留言（首行相同）
+      // 时跳过留言直接往下走（#452 事故：每轮超时误判失败，四轮留下四条
+      // 相同留言）。预检读回失败时记一条可见日志再继续留言（沿用 #445 口径，
+      // 预检只防重复、不阻塞改派；留言抛错后的读回确认仍会兜底）。
+      let commentLanded = false;
+      const preComment = await fetchTaskForReassign(t.id, { precheck: true });
+      if (preComment && hasReassignComment(preComment, comment)) commentLanded = true;
+      if (!commentLanded) {
+        try {
+          await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id: t.id, body: comment });
+          commentLanded = true;
+        } catch (e) {
+          // 留言抛错先读回确认再定成败：busCall 10 秒超时常发生在留言已
+          // 落地、响应丢失之后，直接按失败 continue 会让下一轮再留一条。
+          const fresh = await fetchTaskForReassign(t.id);
+          if (fresh && hasReassignComment(fresh, comment)) commentLanded = true;
+          else {
+            console.error("auto-reassign comment failed:", e.message);
+            pushAutoReassignFailed(state, { at, taskId: t.id, from, to: target,
+              reason, condition, step: "comment", error: e.message });
+            changed = true;
+            results.push({ taskId: t.id, outcome: "failed", condition, step: "comment", reason: e.message });
+            continue;
+          }
+        }
       }
-      try {
-        await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id: t.id });
-      } catch (e) {
-        console.error("auto-reassign cancel failed:", e.message);
-        results.push({ taskId: t.id, outcome: "failed", condition, step: "cancel", reason: e.message });
-        continue;
+      // 任务 #455：取消前先读回确认——任务在中转上已是 cancelled 时跳过
+      // 取消调用直接建新任务（上一轮取消已落地、建任务失败后重跑时，重复
+      // 取消可能报错；读回确认已取消就直接往下走）。取消抛错后同样读回
+      // 确认：取消已落地时仍要建新任务（#452 事故：第四轮取消超时、取消
+      // 实际已落地，代码按失败 continue，没建新任务，原任务被取消且无替代）。
+      // 读回确认取消没落地、或读回本身失败时按真失败处理：不建新任务，
+      // 原任务保持原状。
+      let cancelled = false;
+      const preCancel = await fetchTaskForReassign(t.id);
+      if (preCancel && preCancel.status === "cancelled") cancelled = true;
+      if (!cancelled) {
+        try {
+          await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id: t.id });
+          cancelled = true;
+        } catch (e) {
+          const fresh = await fetchTaskForReassign(t.id);
+          if (fresh && fresh.status === "cancelled") cancelled = true;
+          else {
+            console.error("auto-reassign cancel failed:", e.message);
+            pushAutoReassignFailed(state, { at, taskId: t.id, from, to: target,
+              reason, condition, step: "cancel", error: e.message });
+            changed = true;
+            results.push({ taskId: t.id, outcome: "failed", condition, step: "cancel", reason: e.message });
+            continue;
+          }
+        }
       }
+      // 任务 #455：建任务抛错先读回确认——中转上已有同标题同正文的新任务
+      // 时复用其 id，不重复建（建任务超时、任务实际已落地是同一根因）。
+      // 读回找不到、或读回本身失败时按真失败处理：原任务已被取消，history
+      // 记 failed（step=create）供事后追查，不再建任务。
       let created;
+      let newTaskId = null;
       try {
         created = await busCall("bus_create_task",
           { agent: CONSOLE_AGENT, assignee: target, title: t.title, body: t.body || "" });
+        newTaskId = created && (created.id ?? (created.task && created.task.id));
       } catch (e) {
-        console.error("auto-reassign create failed:", e.message);
-        results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: e.message });
-        continue;
+        const tasks = await fetchBusTaskList();
+        const existing = tasks && findReassignCreatedTask(tasks, t.id, t.title, t.body || "");
+        if (existing) newTaskId = existing.id;
+        else {
+          console.error("auto-reassign create failed:", e.message);
+          pushAutoReassignFailed(state, { at, taskId: t.id, from, to: target,
+            reason, condition, step: "create", error: e.message });
+          changed = true;
+          results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: e.message });
+          continue;
+        }
       }
-      const newTaskId = created && (created.id ?? (created.task && created.task.id));
       if (!newTaskId) {
-        results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: "no task id returned" });
-        continue;
+        // 建任务调用成功但没返回 id：同样读回找是否已落地，找到了复用，
+        // 找不到才按失败处理（原任务已被取消，history 记 failed 供追查）。
+        const tasks = await fetchBusTaskList();
+        const existing = tasks && findReassignCreatedTask(tasks, t.id, t.title, t.body || "");
+        if (existing) newTaskId = existing.id;
+        else {
+          pushAutoReassignFailed(state, { at, taskId: t.id, from, to: target,
+            reason, condition, step: "create", error: "no task id returned" });
+          changed = true;
+          results.push({ taskId: t.id, outcome: "failed", condition, step: "create", reason: "no task id returned" });
+          continue;
+        }
       }
       state.reassigned[String(t.id)] = { at, from: from || null, to: target,
         newTaskId, reason, condition };
