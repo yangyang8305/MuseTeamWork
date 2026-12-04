@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
-  fleet_send.py task <assignee> <title> <body...>"""
+  fleet_send.py task [--force] [--deliverables <path[,path...]>] <assignee> <title> <body...>
+  --deliverables 可重复，值是拟交付的仓库相对路径；派发前查重，
+  已存在则拒绝建任务（exit 6），--force 可越过。"""
 import json
 import os
 import sys
@@ -114,6 +116,30 @@ def prepare_title_body(title, body):
     return truncated, body_out, True
 
 
+def check_deliverables(deliverables, work_root, shared_names):
+    """纯函数：逐项查拟交付路径是否已存在（任务 #465，取 #464 的实现思路）。
+
+    work_root：本地工作树根目录；shared_names：中转共享区文件路径集合。
+    返回 [(path, location)]，location 为 "工作树" 或 "共享区"；
+    共享区以 .b64 名存放也算同名已存在。只列出已存在的项，
+    全部不存在返回 []。
+    """
+    existing = []
+    for path in deliverables:
+        if os.path.exists(os.path.join(work_root, path)):
+            existing.append((path, "工作树"))
+        elif path in shared_names or (path + ".b64") in shared_names:
+            existing.append((path, "共享区"))
+    return existing
+
+
+def list_shared_files():
+    """读中转共享区文件列表，返回路径名集合（任务 #465）。
+    失败时抛异常，由调用方按 fail closed 处理（不建任务）。"""
+    data = mcp("workspace_list_files", {"token": TOK})
+    return {f["path"] for f in data.get("files", [])}
+
+
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
 OPENER = urllib.request.build_opener(
@@ -141,9 +167,29 @@ def main(argv):
     elif cmd == "task":
         args = argv[2:]
         force = False
-        if args and args[0] == "--force":
-            force = True
-            args = args[1:]
+        deliverables = []
+        while args and args[0].startswith("--"):
+            flag = args[0]
+            if flag == "--force":
+                force = True
+                args = args[1:]
+            elif flag == "--deliverables":
+                if len(args) < 2:
+                    raise SystemExit(
+                        "usage: --deliverables 需要至少一个路径")
+                deliverables.extend(p for p in args[1].split(",") if p)
+                args = args[2:]
+            elif flag.startswith("--deliverables="):
+                deliverables.extend(
+                    p for p in flag.split("=", 1)[1].split(",") if p)
+                args = args[1:]
+            else:
+                raise SystemExit(f"未知选项：{flag}，用法：fleet_send.py task "
+                                 "[--force] [--deliverables <路径,...>] "
+                                 "<成员> <标题> <正文>")
+        if len(args) < 3:
+            raise SystemExit("usage: fleet_send.py task [--force] "
+                             "[--deliverables <路径,...>] <成员> <标题> <正文>")
         assignee, title, body = args[0], args[1], " ".join(args[2:])
         blocked, info = usage_guard(assignee)
         if blocked and not force:
@@ -160,6 +206,30 @@ def main(argv):
                               "liveness_guard": live_info,
                               "pause_guard": pause_info}, ensure_ascii=False))
             raise SystemExit(5)
+        if deliverables and not force:
+            try:
+                shared = list_shared_files()
+            except Exception as ex:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "error": f"无法确认共享区文件列表（{ex}），"
+                                           "拒绝建任务"},
+                                 ensure_ascii=False))
+                raise SystemExit(1)
+            existing = check_deliverables(deliverables, os.getcwd(), shared)
+            if existing:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "reason": "deliverables already exist, "
+                                            "dispatch blocked",
+                                  "existing": [{"path": p, "where": w}
+                                               for p, w in existing]},
+                                 ensure_ascii=False))
+                for p, w in existing:
+                    print(f"已存在：{p}（{w}）", file=sys.stderr)
+                raise SystemExit(6)
         orig_title_len = len(title)
         title, body, title_truncated = prepare_title_body(title, body)
         title_info = {"title_truncated": title_truncated}
@@ -169,11 +239,12 @@ def main(argv):
                 f"已截断到 {TITLE_MAX_LEN} 字；完整标题已追加进正文开头")
         print(json.dumps({"guard": info, "liveness": live_info,
                           "pause_guard": pause_info, "forced": force,
+                          "deliverables_checked": deliverables,
                           **title_info} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
                                                  "title": title, "body": body,
                                                  "assignee": assignee}), ensure_ascii=False))
     else:
-        raise SystemExit("usage: fleet_send.py msg|task [--force] ...")
+        raise SystemExit("usage: fleet_send.py msg|task [--force] [--deliverables <路径,...>] ...")
 
 
 if __name__ == "__main__":

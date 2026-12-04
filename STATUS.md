@@ -1635,3 +1635,34 @@
 - 用量：worker-01 59%（asof 12-04 06:05，约 2 小时）、worker-02 71%（asof 12-04 03:59，约 4 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 18 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale，不触发催报。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（总管本轮 bus_heartbeat 后 lastSeen 22:57:45Z；worker-01 22:57:12Z、worker-02 22:53:59Z，online=false 只是 120 秒阈值所致）。headSeq 2924 → 2943。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
+
+## 舰队自查（2026-12-04 09:16–09:23 JST，fleet-audit 轮）
+
+- 任务总数 468：queued 0、claimed 0、done 412、cancelled 56。无超时未领、无卡住、无任务压在没动静成员身上。
+- 成员在岗：bus_agents lastSeenAt 显示 worker-01 00:18:46Z、worker-02 00:19:42Z（查时分别为约 3 分钟、2 分钟前），console 00:18:35Z。事件流最后动静 worker-01 23:08:08Z、worker-02 23:15:13Z（约 72/65 分钟前），是上一轮 #465–#468 全部完成后轮次间隙空闲，不判停，未派试探任务，未发叫醒邮件。
+- 收件箱发给总管的最新消息 #505/#506 均已读，无 urgent 未读。无异常，无需向主人发消息。
+- headSeq 2959。
+
+## 建造（2026-12-04 09:49–11:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v55.md 各项均有证据，无缺口可补。本轮新增 deliveries/v56.md 清单，「交付汇报」一项记为不单独汇报（v52 是总管侧工具改进——待主人决定标记、派发前查重、同名上传冲突防护，无需主人操作；#460 仍待主人决定）。
+- 本机 VM 本轮初又重启过（uptime 约 1 小时，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。
+- 轮次开头验收（上一轮 07:49 派出的 #465/#466/#467/#468，全部按实际产出核对）：
+  - #465（worker-02，fleet_send.py 派发前查重返工）：交付 fleet_send.py（12385 字节，sha256 d0115b79…）与 tests/test_fleet_send_dupcheck.py（13483 字节，sha256 770d9d9b…），四值均与消息 #506/任务结果回报逐字一致；与仓库现行版 diff 90 行只加查重相关处，位置参数 CLI 不变，用量 exit 3→在岗 exit 4→停派 exit 5→查重 exit 6 顺序核对无误；新测试总管独立复跑 18/18；本地 fleet_send.py 已换新版。已过审。
+  - #466（worker-01，冒烟）：总管独立 GET 核对 fleet-ws smoke-20261204d.txt（44 字节，sha256 79ab7120…）与回写结果文件（65 字节）内容逐字一致。已过审。
+  - #467（worker-01，待主人决定标记·服务端）：交付 server-owner-decision.mjs（191439 字节，sha256 84397b5a…），四值与回报逐字一致；与 v51 基线 diff 69 行只动待主人决定相关处，node --check 通过；接口形状与 #468 界面一致（POST /api/review/owner-decision {ids, by, note}，GET /api/review 返回 ownerDecision 列）。服务端测试（11969 字节，sha256 d6211ea5…）取回时发现已被 #468 同名界面测试文件覆盖（18056 字节），共享区已取不回——见下 #469。已过审（服务端本体按 diff + node --check + 现网接口实测三重核对；测试文件经 #469 补传后独立复跑 11/11，见下）。
+  - #468（worker-02，待主人决定标记·界面）：交付 console-owner-decision.html（166646 字节，sha256 55f5bb5f…）与界面桩测试（18056 字节，sha256 862b03f0…），四值均与回报逐字一致；与 v47 基线 diff 只动待审区相关处；界面桩测试总管独立复跑 8/8。注：初跑两项超时系总管误把 HTML 文件放进 tests/ 子目录、桩服务 ENOENT 读不到文件，文件放到任务目录根后 8 秒全过，非产品缺陷；教训已记进 tests/README.md。已过审。
+  - 七件评审：#465/#466/#468 与 #467/#469/#470/#471 经控制台 POST /api/review 各回 200；中转核对每件各只有一条 console 号「评审：过审」留言，无重复。注：#466 与 #470 回 deduped=true，查 server-v52.mjs 的 applyReview：写回 busCall 超时后读回确认到留言已落地，按 #445 设计返回 deduped=true——留言本身只有一条，不是重复写回。
+- 控制台 v52 部署上线（A7A 8380）：部署前现网 server.mjs/console.html 与 v51/v47 基线逐字一致无漂移（cff197bf…/39d4e449…），备份 .bak-v52，a7a-put.sh 传完两边 sha 核对，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（166646 字节，sha 55f5bb5f…，即 #468 交付）、/api/state seq 2959 与中转 headSeq 一致、/api/review 返回 pending/ownerDecision/decided 三列、高度检查 --proxy PASS（全部页面 900px）。v52 基线已放中转共享区 server-v52.mjs.b64（191439 字节，sha256 84397b5a…）与 console-v52.html.b64（166646 字节，sha256 55f5bb5f…）。
+- #460 标为待主人决定（真实任务，原因写清）：POST /api/review/owner-decision 回 200，待审 5→4、待主人决定 0→1；中转任务 #460 历史仍只有 created→claimed→completed，无 verdict 留言。#460 的执行放行问题仍待主人决定。
+- 本轮新派任务（三件，均经守门：用量 59%/71% 未超 80%、在岗数十秒前、未停派；#469/#470/#471 本轮内均已完成并核对通过）：
+  - #469（worker-01，补传 #467 服务端测试，换名）：已完成；补传文件 tests/test_console_review_owner_decision_server.mjs.b64 取回核对——11969 字节，sha256 d6211ea5… 与 #467 任务结果所给一致；总管独立复跑 11/11（PASS: 11/11 tests passed）。测试已入库为 tests/test_console_review_owner_decision_server.mjs（与界面测试分名存放），服务端原文件 server-owner-decision.mjs 同放仓库根供其定位。已过审。
+  - #470（worker-02，共享区同名上传冲突防护）：已完成；交付 fleet_file.py（12630 字节，sha256 0e98bb70…）与 tests/test_fleet_file_put_conflict.py（9712 字节，sha256 3b9cc2d6…），四值均与回报逐字一致；与仓库版 diff 108 行只加 put 防护与 --force 解析，get 取回容错未动；新测试总管独立复跑 10/10；本地 fleet_file.py 已换新版，现网实测三条路全通——异内容拒绝（exit 1、打印已有 sha 588e5767…）、同内容重传放行（exit 0）、--force 覆盖（exit 0、读回内容一致）。已过审。
+  - #471（worker-01，冒烟：fleet-ws 读 smoke-20261204e.txt 44 字节 sha256 800c4cd5… 回写）：已完成；总管独立 GET 核对回写结果文件（64 字节）内容即源 sha256，一致。已过审。
+- 本轮新功能推进三项：队列「派发前查重」随 #465 过审闭合；「待审区待主人决定标记」随 v52 闭合；新提「共享区同名上传冲突防护」写进 PRODUCT.md 队列并派 #470 推进、随 #470 过审闭合。另：用量周报邮件任务因 weekly_usage_report.py 已在仓库存在（#283 已实现，只剩周一真发验收）被新查重守门拒绝 exit 6——查重功能现网生效，#459 教训闭环。
+- 冒烟测试（真实系统，本轮）：#471 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #466 本轮开头核对通过并过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261204e.txt（44 字节）200、GET 读回 sha256 800c4cd5…一致。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 259 项（231→259，新增 test_fleet_send_dupcheck.py 18 项与 test_fleet_file_put_conflict.py 10 项）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.2 秒）；tests/ 桩测试合跑 144 项全过 0 失败（150.0 秒；135→144 为新增 test_console_review_owner_decision_server.mjs 1 个顶层测试内含 11 项与 test_console_review_owner_decision_ui.mjs 8 项）。附带修：初跑 Python 259 项 1 error——#470 把 do_put 返回值由参考块 dict 改为退出码 0/1，旧测试 test_fleet_file_raw.py 第 10 项仍按 dict 取 ref 报错，总管按 do_get 同款退出码口径改写该项（返回值断言 rc==0、参考块从打印 JSON 取），改后全套 259/259 全过。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #465/#466/#467/#468/#469/#470/#471 七件（写回路径；中转每件各一条过审留言，无重复），pending 已空（0 件），仅待主人决定列有 #460 一件。任务总数 471，open 0，done 415，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05，约 5.2 小时）、worker-02 71%（asof 12-04 03:59，约 7.3 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 21 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（worker-01 lastSeen 02:14:43Z、worker-02 02:14:59Z、console 02:15:06Z，均在 1 分钟内）。headSeq 2959 → 2992。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。

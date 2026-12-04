@@ -191,7 +191,11 @@ class GetRawTests(unittest.TestCase):
         src.write_bytes(DECODED)
         buf = io.StringIO()
         with redirect_stdout(buf):
-            ref = fleet_file.do_put(str(src))
+            # #470 起 do_put 按 do_get 同款返回退出码（成功 0），参考块
+            # 从打印的 JSON 取，不再从返回值取 dict。
+            rc = fleet_file.do_put(str(src))
+        self.assertEqual(rc, 0)
+        ref = json.loads(buf.getvalue())
         self.assertEqual(ref["file"], "hello.py.b64")
         self.assertEqual(ref["size"], len(DECODED))
         self.assertEqual(ref["sha256"], DECODED_SHA)

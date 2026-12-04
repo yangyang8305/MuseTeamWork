@@ -26,6 +26,16 @@ Raw .b64 name holding raw text (task #453: e.g. tests/*.mjs.b64 storing
   its sha256; lookup mode verifies against the list sha, explicit mode
   against the raw-text sha. Valid base64, double-encoded (#420) and
   non-.b64 raw (#413) paths are unchanged.
+
+Same-name upload conflict guard (task #470: put checks
+workspace_list_files first):
+  If a file with the same shared name already exists and its stored-text
+  sha256 differs from the text about to be uploaded, the write is refused,
+  exits non-zero, and prints the existing file's sha256. Identical content
+  is allowed (idempotent re-upload). --force overrides the guard. A failed
+  list read fails closed (nothing is written). Comparison uses the same
+  measure as the list field: the sha256 of the stored text (for .b64
+  files, the base64 text itself), not the decoded file bytes.
 """
 import base64
 import binascii
@@ -59,17 +69,50 @@ def mcp(name, args, timeout=120):
     return json.loads(d["result"]["content"][0]["text"])
 
 
-def do_put(path):
+def check_put_conflict(shared, text):
+    """同名上传冲突防护（任务 #470）。
+
+    返回 None 表示可以写；返回错误信息字符串表示拒绝写入。
+    比较口径与 workspace_list_files 的 sha256 字段一致：所存文本
+    （.b64 文件即 base64 文本本身）的 sha256。
+    """
+    try:
+        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+    except Exception as e:
+        return (f"workspace_list_files failed ({e}); refusing to write "
+                f"{shared} (fail closed)")
+    files = listed.get("files", []) if isinstance(listed, dict) else []
+    entry = next((f for f in files if f.get("path") == shared), None)
+    if entry is None:
+        return None
+    existing_sha = entry.get("sha256")
+    if not existing_sha:
+        return (f"{shared} already exists but its list entry has no sha256 "
+                f"(old relay?); refusing to overwrite (fail closed)")
+    new_sha = hashlib.sha256(text.encode()).hexdigest()
+    if new_sha == existing_sha:
+        return None  # 内容相同，幂等重传，放行
+    return (f"CONFLICT: {shared} already exists with different content; "
+            f"existing sha256 {existing_sha} (use --force to overwrite)")
+
+
+def do_put(path, force=False):
     data = open(path, "rb").read()
     name = os.path.basename(path)
     shared = name + ".b64"
     sha = hashlib.sha256(data).hexdigest()
+    text = base64.b64encode(data).decode()
+    if not force:
+        refused = check_put_conflict(shared, text)
+        if refused:
+            print(f"REFUSED: {refused}", file=sys.stderr)
+            return 1
     mcp("workspace_put_file", {"agent": "chovy", "token": TOK, "path": shared,
-                               "text": base64.b64encode(data).decode()})
+                               "text": text})
     ref = {"file": shared, "size": len(data), "sha256": sha,
            "mediaType": mimetypes.guess_type(name)[0] or "application/octet-stream"}
     print(json.dumps(ref, ensure_ascii=False))
-    return ref
+    return 0
 
 
 def do_get(shared, sha_expect, out):
@@ -185,25 +228,34 @@ def do_get(shared, sha_expect, out):
     return 0
 
 
-if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("usage: fleet_file.py put <file> | get <shared> [sha256] <out>", file=sys.stderr)
-        sys.exit(2)
-    if sys.argv[1] == "put":
-        if len(sys.argv) != 3:
-            print("usage: fleet_file.py put <file>", file=sys.stderr)
-            sys.exit(2)
-        do_put(sys.argv[2])
-    elif sys.argv[1] == "get":
-        if len(sys.argv) == 5:
-            sys.exit(do_get(sys.argv[2], sys.argv[3], sys.argv[4]))
-        elif len(sys.argv) == 4:
+def main(argv):
+    if not argv:
+        print("usage: fleet_file.py put [--force] <file> | "
+              "get <shared> [sha256] <out>", file=sys.stderr)
+        return 2
+    if argv[0] == "put":
+        args = [a for a in argv[1:] if a != "--force"]
+        force = "--force" in argv[1:]
+        if len(args) != 1:
+            print("usage: fleet_file.py put [--force] <file>",
+                  file=sys.stderr)
+            return 2
+        return do_put(args[0], force=force)
+    elif argv[0] == "get":
+        if len(argv) == 4:
+            return do_get(argv[1], argv[2], argv[3])
+        elif len(argv) == 3:
             # get <shared> <out>: sha256 from workspace_list_files (#394)
-            sys.exit(do_get(sys.argv[2], None, sys.argv[3]))
+            return do_get(argv[1], None, argv[2])
         else:
             print("usage: fleet_file.py get <shared> [sha256] <out>",
                   file=sys.stderr)
-            sys.exit(2)
+            return 2
     else:
-        print("usage: fleet_file.py put <file> | get <shared> [sha256] <out>", file=sys.stderr)
-        sys.exit(2)
+        print("usage: fleet_file.py put [--force] <file> | "
+              "get <shared> [sha256] <out>", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
