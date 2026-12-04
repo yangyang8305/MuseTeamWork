@@ -1666,3 +1666,25 @@
 - 用量：worker-01 59%（asof 12-04 06:05，约 5.2 小时）、worker-02 71%（asof 12-04 03:59，约 7.3 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 21 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（worker-01 lastSeen 02:14:43Z、worker-02 02:14:59Z、console 02:15:06Z，均在 1 分钟内）。headSeq 2959 → 2992。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定（总管未独立跑其 8 项测试，是否放行执行成员交付的测试脚本、或改由总管自写等价测试，请主人定），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
+
+## 建造（2026-12-04 11:49–12:03 JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v56.md 各项均有证据，无缺口可补。本轮新增 deliveries/v57.md 清单，「交付汇报」一项记为不单独汇报（本轮无面向主人的新功能交付，v53 待部署、#473/#475 待验收）。
+- 本机 VM 本轮初又重启过（uptime 约 10 分钟，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp；askpass.sh 须 chmod 700 才能执行，600 会报 Permission denied，SSH 恢复）。
+- 轮次开头验收（上一轮 09:49 派出的 #465–#471 均已在上轮内验收并过审；待审 pending 0，仅 #460 在待主人决定列，本轮无新动作；#460 的执行放行问题仍待主人决定）。
+- 本轮新派任务（四件，均经守门：用量 59%/71% 未超 80%、在岗数十秒至数分钟前、未停派）：
+  - #472（worker-01，成员详情页心跳时间线·服务端，基线 server-v52.mjs.b64）：本轮内已完成并核对通过（见下），已过审。
+  - #473（worker-02，成员详情页心跳时间线·界面，基线 console-v52.html.b64）：已领取，进行中；验收交下一轮开头。
+  - #474（worker-02，冒烟：fleet-ws 读 smoke-20261204f.txt 回写 sha256）：本轮内已完成并核对通过（见下），已过审。
+  - #475（worker-01，模板 preselect 控制台实操验收，补 2026-12-02 留下的待核项）：已领取，进行中；验收交下一轮开头。
+- #472 验收（按实际产出核对）：交付三文件字节数与 sha256 均与任务结果回报逐字一致（服务端 193449 字节 25c96f6d…、测试 13597 字节 7dd3af2b…、夹具 tests/fixtures/heartbeat-log.json 36456 字节 d94e927d…）；与 v52 基线 diff 仅 41 行时间线相关处（新增 memberHeartbeatTimeline/memberHeartbeatGaps、/api/member 返回 heartbeatTimeline 与 gaps、导出），node --check 通过；tests/test_console_heartbeat_timeline.mjs 总管独立复跑 12/12；冒烟数字总管独立重算：夹具 worker-01 窗口内 360 点、gap 1 段 56 分钟（21:57:22→22:53:22），与回报一致（总管初算把 gap 尾取成恢复点得 60 分钟，系总管算错，成员代码按末个缺失点计，56 分钟正确）。三件已入库（server-heartbeat-timeline.mjs、tests/test_console_heartbeat_timeline.mjs、tests/fixtures/heartbeat-log.json）。
+- #474 验收（按实际产出核对）：总管独立 GET fleet-ws smoke-20261204f-result.txt（65 字节），内容即源 sha256 e470cf5e…，与源文件一致；源文件未改动。
+- 两件评审：经控制台 POST /api/review/bulk 回 200，两件均 ok、deduped=false；中转核对每件各只有一条 console 号「评审：过审」留言，无重复。
+- 本轮新功能推进一项：新提「成员详情页心跳时间线」写进 PRODUCT.md 队列并派 #472/#473 推进——服务端已完成并过审入库，界面进行中；部署 v53 交下一轮（等 #473）。另补一个待核旧项：模板 preselect 控制台实操验收 #475 已派（2026-12-02 留下的待核项）。
+- 冒烟测试（真实系统，本轮）：#474 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #471 在 09:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261204f.txt（43 字节）200、GET 读回 sha256 e470cf5e…一致。控制台 /api/state seq 2992 与中转 headSeq 一致，数据是活的。
+- 观察项：#473/#474 派发时 fleet_send.py 的停派守门两次读控制台 /api/state 超时后跳过告警（pause guard skipped，任务照常建出）；控制台本身其后直读 /api/state 200 正常，疑似 3130 代理偶发慢响应；守门 fail open 且回显里有告警，不拦派活。复发时再查超时阈值。
+- 测试套件：Python 全套 259 项全过（91.8 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（18.7 秒）；tests/ 桩测试合跑 144 项全过 0 失败（148.4 秒；#472 新测试 tests/test_console_heartbeat_timeline.mjs 独立复跑 12/12，已入库，下轮合跑计入后为 145 项）。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照（时间戳与现网清除数据），属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #472/#474（写回路径；中转每件各一条过审留言，无重复），pending 为本轮新派的两件（#473/#475 进行中），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 475，open 2（#473/#475，均 claimed），done 417，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05，约 6 小时）、worker-02 71%（asof 12-04 03:59，约 8 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 22 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 73–230 秒、worker-02 76–84 秒；总管本轮 bus_heartbeat 后 lastSeen 02:51:33Z）。headSeq 2992 → 3006。
+- 无需主人决定的事：#473/#475 的验收交下一轮；除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
