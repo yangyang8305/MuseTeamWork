@@ -1688,3 +1688,26 @@
 - 用量：worker-01 59%（asof 12-04 06:05，约 6 小时）、worker-02 71%（asof 12-04 03:59，约 8 小时），均未超 24 小时；总管自己那行 67%（asof 12-03 14:11，约 22 小时）。worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 1 条 warning（worker-02 用量接近 80%）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 73–230 秒、worker-02 76–84 秒；总管本轮 bus_heartbeat 后 lastSeen 02:51:33Z）。headSeq 2992 → 3006。
 - 无需主人决定的事：#473/#475 的验收交下一轮；除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；worker-02 用量 71% 未到 80% 线，不升级。
+
+## 建造（2026-12-04 13:49–14:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v57.md 各项均有证据，无缺口可补。本轮新增 deliveries/v58.md 清单，「交付汇报」一项记为成员详情页心跳时间线已完成、符合发完成汇总的条件（v53 已部署验证，证据链齐全）；#460 仍待主人决定。
+- 本机 VM 本轮初未重启（/tmp 的 tunnel.py/askpass.sh 仍在，SSH 正常）。
+- 轮次开头验收（上一轮 11:49 派出的 #473/#475，全部按实际产出核对）：
+  - #473（worker-02，心跳时间线·界面）：交付两文件字节数与 sha256 均与任务结果回报逐字一致（界面 170039 字节 377e0903…、测试 5952 字节 43fadcd3…）；与 v52 基线 diff 仅 40 行、0 删除，内联 JS node --check 通过；桩测试总管独立复跑 8/8。已过审。
+  - #475（worker-01，模板 preselect 控制台实操验收）：模板 3（绑定职位“技术”）经 /api/templates 核对在列；worker-01 职位“技术”经 /api/member 与 /api/profiles 核对，显示名未动，worker-02 职位未动；#476 中转核对 assignee worker-01、正文“算 17 加 25，只回答案数字。”、结果 42；派发对话框默认选中经现网前端原函数 tplDefaultMember 加实时档案（/api/profiles + /api/state）独立验算为 worker-01。已过审。注：第 3 步成员浏览器到不了控制台，改走现网前端原函数加实时数据验算；缺值不提交路径未在本轮重验（v16/v18 时已验 API 与界面同路径）。
+  - 两件评审：经控制台 POST /api/review/bulk 回 200，两件均 ok、deduped=false；中转核对每件各只有一条 console 号「评审：过审」留言，无重复。
+- 控制台 v53 部署上线（A7A 8380）：部署文件即 #472 服务端（193449 字节，sha256 25c96f6d…，与 v52 diff 仅 41 行时间线相关处，node --check 通过）与 #473 界面交付原样（两份均已基于 v52，无需三向合并）；部署前现网 server.mjs/console.html md5 与 v52 基线一致无漂移（b9396da3…/17e3acf4…），备份 .bak-v53，a7a-put.sh 传完两边 sha 核对，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（170039 字节，同 sha 377e0903…）、/api/state seq 与中转一致、/api/member 返回 heartbeatTimeline（worker-01 545 点，与 heartbeat-log.json 24 小时采样 544 点加边界 1 点一致——API 采样时刻 04:54:22Z 的 24 小时切点比总管 A7A 计数时刻 04:54:38Z 早 16 秒，正好多 1 点）与 gaps（含起止与分钟数）、高度检查 --proxy PASS（全部页面 900px）。v53 基线已放中转共享区 server-v53.mjs.b64 / console-v53.html.b64（sha 与部署文件一致）。PRODUCT.md 心跳时间线一项已划。
+- 告警 0 条原因查明（非 v53 回归）：部署后 /api/alerts 连续两次 0 条，上一轮的 1 条 warning（worker-02 用量接近 80%）不见了。查 A7A alerts-cleared.json：总管于 02:54:55Z 手动清掉了 warning:usage-near:worker-02（71% 那条），visibleAlerts 按指纹隐藏，故 71% 同值不再出现。缺陷已记进 PRODUCT.md 缺陷清单（#425 同类：用量接近告警指纹不带数值，手动清除一次后同成员再涨也不复现），修法已派 #479（指纹带上当前 week_pct）。
+- 本轮新派任务（四件，均经守门：用量 59%/71% 未超 80%、在岗数分钟前、未停派）：
+  - #477（worker-01，成员详情页停滞诊断快照·服务端，基线 server-v53.mjs.b64）：已领取，进行中；验收交下一轮开头。
+  - #478（worker-02，成员详情页停滞诊断快照·界面，基线 console-v53.html.b64）：已领取，进行中；验收交下一轮开头。
+  - #479（worker-02，用量接近告警指纹带值修复·服务端，基线 server-v53.mjs.b64）：已领取，进行中；验收交下一轮开头。注：#477 与 #479 同改 server-v53.mjs，部署时总管合并。
+  - #480（worker-01，冒烟：fleet-ws 读 smoke-20261204g.txt 回写 sha256）：已完成并核对通过（见下），已过审。
+- 本轮新功能推进两项：新提「成员详情页停滞诊断快照」写进 PRODUCT.md 队列并派 #477/#478 推进；新提「用量接近告警指纹带值」写进队列并派 #479 推进（缺陷转队列）。
+- 冒烟测试（真实系统，本轮）：#480 已派发、完成并核对通过（总管独立 GET fleet-ws smoke-20261204g-result.txt，64 字节，内容即源 sha256 836bf7fb…，与源文件一致；源文件未改动）；上轮冒烟 #474 在 11:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261204g.txt（42 字节）200、GET 读回 sha256 836bf7fb…一致。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。另：基线上传时 fleet_file.py put 曾把已编好的 .b64 文件又存成 server-v53.mjs.b64.b64（put 会自动加 .b64 后缀，传原文即可），已按正确名重传；重名文件删不掉（中转无删除工具），留在共享区作记录。
+- 测试套件：Python 全套 259 项全过（92.1 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.2 秒）；tests/ 桩测试合跑 153 项全过 0 失败（148.2 秒；144→153 为新增 tests/test_console_heartbeat_timeline.mjs 1 个顶层测试 #472 与 tests/test_console_heartbeat_timeline_ui.mjs 8 项 #473；#473 测试已入库，交付原文件 console-heartbeat-timeline.html 在仓库根供其定位）。tests/README.md 对应表与计数已更新。另：合跑重写了 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照，属运行产物、已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #473/#475（bulk）与 #480（单件），写回路径；中转每件各一条过审留言，无重复；pending 为本轮新派的三件（#477/#478/#479 进行中），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 480，open 3（#477/#478/#479，均 claimed），done 421，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05，约 8 小时）、worker-02 71%（asof 12-04 03:59，约 10 小时），均未超 24 小时；总管自己那行本轮已自查更新：subscription-status status 查得 74%（asof 12-04 14:12，昨日 67%，+7 点），额外池已用 6% 剩 3.7B，重置 2026-12-06 14:06 JST；台账 members 行与 history（第 14 个点）已更新并同步 A7A（两边 sha 7fe74e3a… 一致），usage-ledger.md 已记。总管 74% 距 80% 线 6 点、距 95% 自动停派线 21 点；worker-01 距 80% 线 21 点、距 95% 自动停派线 36 点；worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；usage_freshness.py 实测无人 stale。/api/alerts 0 条（见上，手动清除所致）；alert_push --check：pending 0、0 critical（无 critical 可推）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 217 秒、worker-02 数分钟内；总管本轮 bus_heartbeat 后 lastSeen 已推进）。headSeq 3018 → 3033。
+- 无需主人决定的事：#477/#478/#479 的验收交下一轮；除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；总管用量 74% 未到 80% 线，不升级。
