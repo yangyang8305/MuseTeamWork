@@ -98,6 +98,12 @@
 //   的约定：只记审计 diagnosis.snapshot-failed 与日志，改派照常完成）。
 //   GET /api/diagnosis 返回快照列表（文件名、时间、成员、原任务号），
 //   与 /api/ws 同源：读本地 WS_ROOT 的 diagnosis/ 目录并解析各快照内容。
+// 任务 #477：成员详情页停滞诊断快照（见 memberDiagnosisSnapshots 与
+//   GET /api/member 的 snapshots 字段）：读 fleet-ws diagnosis/ 下该成员
+//   最近 5 份快照，每份 {at, taskId, trigger, silentSeconds, lastSeen,
+//   file}（file 为 fleet-ws 相对路径，如 diagnosis/diagnosis-…-438.json），
+//   按时间倒序；无快照时为空数组；fleet-ws 不可达时同样返回空数组并记一条
+//   console.error，不抛 500。快照原文下载走现有 /api/ws/file，不新增下载接口。
 // 任务 #443：改派后通知原成员（见 buildReassignNotice 与 notifyReassign）：
 //   自动改派与手动改派在取消原任务、建出新任务后，经中转 bus_send 给原
 //   assignee 发一条通知消息（不是任务），正文含任务号、改派原因、新成员
@@ -533,7 +539,8 @@ function renderTemplateBody(body, vars) {
 // 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
 // 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
 // taskId 从标题里的 #数字取；例外见 alertFingerprint（任务 #425：用量突增
-// 指纹另带起止值 level:kind:agent:from-to）。
+// 指纹另带起止值 level:kind:agent:from-to；任务 #479：用量接近告警指纹
+// 另带当前 week_pct level:kind:agent:pct；任务 #482：用量到线告警指纹亦然）。
 function alertTaskId(a) {
   const m = String(a.title || "").match(/#(\d+)/);
   return m ? Number(m[1]) : null;
@@ -547,6 +554,18 @@ function alertFingerprint(a) {
   // 重新出现，同一跳指纹不变、不重复推、不重复记历史。其他 kind 不变。
   if (a.kind === "用量突增" && Number.isFinite(a.spikeFrom) && Number.isFinite(a.spikeTo))
     fp += `:${a.spikeFrom}-${a.spikeTo}`;
+  // 任务 #479：用量接近告警指纹带当前 week_pct（如 warning:usage-near:worker-02:71）。
+  // 旧指纹不带数值，总管手动清掉 71% 那条后成员用量再涨（如 75%）指纹相同，
+  // 也被 visibleAlerts 隐藏、永不复现；带上数值后用量变化是新指纹，可
+  // 重新出现，同一数值指纹不变、不重复推、不重复记历史。其他 kind 不变。
+  if (a.kind === "usage-near" && Number.isFinite(a.weekPct))
+    fp += `:${a.weekPct}`;
+  // 任务 #482：用量到线告警指纹带当前 week_pct（如 critical:usage-line:worker-02:80）。
+  // 旧指纹不带数值，总管手动清掉 80% 那条后成员用量再涨（如 85%）指纹相同，
+  // 也被 visibleAlerts 隐藏、永不复现；带上数值后用量变化是新指纹，可
+  // 重新出现，同一数值指纹不变、不重复推、不重复记历史。其他 kind 不变。
+  if (a.kind === "usage-line" && Number.isFinite(a.weekPct))
+    fp += `:${a.weekPct}`;
   return fp;
 }
 function readAlertsHistory() {
@@ -588,7 +607,11 @@ function writeClears(list) {
 // 条件消失后清除记录失效，若之后再次触发则作为新告警重新出现
 // （见 visibleAlerts 的过期清理）。任务 #425：用量突增指纹带起止值，
 // 新一跳（31%→51%）与已清除的上一跳（10%→31%）指纹不同，即使触发
-// 条件持续存在，新一跳也不被旧清除记录抑制。
+// 条件持续存在，新一跳也不被旧清除记录抑制。任务 #479：用量接近告警
+// 指纹带当前 week_pct，清掉 71% 后涨到 75% 是新指纹，不被旧清除记录抑制；
+// 同一数值指纹不变，仍被清除记录抑制、不复现。任务 #482：用量到线告警
+// 指纹带当前 week_pct，清掉 80% 后涨到 85% 是新指纹，不被旧清除记录抑制；
+// 同一数值指纹不变，仍被清除记录抑制、不复现。
 function clearAlert(fingerprint, by) {
   const fp = typeof fingerprint === "string" ? fingerprint.trim() : "";
   if (!fp) return { ok: false, status: 400, error: "need fingerprint" };
@@ -831,10 +854,15 @@ function buildReview() {
       outputs: taskOutputs(t, allFiles) };
   };
   const pending = done.filter((t) => reviewOf(reviews, t.id) === "pending").map(item);
-  const decided = done.filter((t) => reviewOf(reviews, t.id) !== "pending").map(item).slice(0, 20);
-  return { pending, decided,
+  // 任务 #467：待主人决定列与待审列分开——status 为 owner-decision 的任务
+  // 只进 ownerDecision，不进 pending 也不进 decided（decided 只留已过审/已驳回）。
+  const ownerDecision = done.filter((t) => reviewOf(reviews, t.id) === "owner-decision").map(item);
+  const decided = done.filter((t) => reviewOf(reviews, t.id) === "approved"
+    || reviewOf(reviews, t.id) === "rejected").map(item).slice(0, 20);
+  return { pending, ownerDecision, decided,
     counts: { pending: pending.length, approved: done.filter((t) => reviewOf(reviews, t.id) === "approved").length,
-      rejected: done.filter((t) => reviewOf(reviews, t.id) === "rejected").length } };
+      rejected: done.filter((t) => reviewOf(reviews, t.id) === "rejected").length,
+      ownerDecision: ownerDecision.length } };
 }
 
 const PRESENT_MS = 10 * 60 * 1000; // 10 分钟内有心跳/活动算在岗
@@ -1083,6 +1111,35 @@ function memberUptime(name, windowMs, now) {
   }
   return present / samples.length;
 }
+// 成员心跳时间线（任务 #472）：GET /api/member 新增 heartbeatTimeline 与 gaps。
+// 时间线取 heartbeat-log.json 里该成员最近 24 小时采样（与 uptime24h 同一窗口），
+// 按采样时刻升序，每点 {at, present}；present 与 memberUptime 同一口径：
+// 采样时刻 lastSeenAt 距采样时刻 ≤10 分钟（PRESENT_MS），lastSeenAt 缺失/无效记 false。
+// gaps = 连续 present=false 的段，每段 {start, end, minutes}：start/end 为段首末
+// 采样时刻，minutes 为两者之差（分钟，保留一位小数；单点段为 0）。
+// 文件不存在、无该成员采样、或采样时刻无效时返回空数组，不报错；损坏的行读日志时已跳过。
+function memberHeartbeatTimeline(name, now) {
+  const samples = readHeartbeatLog()
+    .filter((s) => s.name === name)
+    .map((s) => ({ at: s.at ?? null, atMs: Date.parse(s.at || ""),
+      lastMs: s.lastSeenAt ? Date.parse(s.lastSeenAt) : NaN }))
+    .filter((s) => Number.isFinite(s.atMs) && s.atMs >= now - UPTIME_DAY_MS)
+    .sort((a, b) => a.atMs - b.atMs);
+  const heartbeatTimeline = samples.map((s) => ({ at: s.at,
+    present: Number.isFinite(s.lastMs) && s.atMs - s.lastMs <= PRESENT_MS }));
+  const gaps = [];
+  let cur = null;
+  for (const p of heartbeatTimeline) {
+    if (!p.present) {
+      if (!cur) cur = { start: p.at, end: p.at };
+      else cur.end = p.at;
+    } else if (cur) { gaps.push(cur); cur = null; }
+  }
+  if (cur) gaps.push(cur);
+  return { heartbeatTimeline,
+    gaps: gaps.map((g) => ({ start: g.start, end: g.end,
+      minutes: Math.round((Date.parse(g.end) - Date.parse(g.start)) / 6000) / 10 })) };
+}
 // 成员档案（任务 #288）：档案只存控制台目录 profiles.json（数组，每条
 // {name, displayName, position, duty, updatedAt}；name 为系统名，唯一）。
 // 职位预设见 PROFILE_POSITIONS，可自定义（任意非空字符串都接受）。
@@ -1326,15 +1383,21 @@ function computeAlerts() {
   }
   for (const m of usage.members || []) {
     if (typeof m.week_pct !== "number") continue;
+    // 任务 #482：到线告警带 weekPct 进指纹（见 alertFingerprint），用量
+    // 变化后是新指纹、可重新出现；同一数值指纹不变。
     if (m.week_pct >= alertAt) {
       const pauseAt = typeof usage.pause_at_pct === "number" ? usage.pause_at_pct : 95;
       alerts.push({ level: "critical", kind: "usage-line", agent: m.name,
+        weekPct: m.week_pct,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}% 已到警戒线 ${alertAt}%`,
         detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}；` +
           (m.week_pct >= pauseAt ? `已自动停派（自动停派线 ${pauseAt}%）` : `到 ${pauseAt}% 自动停派`), at: m.asof || null });
     }
+    // 任务 #479：接近告警带 weekPct 进指纹（见 alertFingerprint），用量
+    // 变化后是新指纹、可重新出现；同一数值指纹不变。
     else if (m.week_pct >= alertAt - 10)
       alerts.push({ level: "warning", kind: "usage-near", agent: m.name,
+        weekPct: m.week_pct,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}%，接近警戒线 ${alertAt}%`,
         detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}`, at: m.asof || null });
   }
@@ -1388,7 +1451,7 @@ function computeAlerts() {
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
   // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]；
-  // 用量突增另带起止值，见 alertFingerprint），
+  // 用量突增另带起止值、用量接近告警与用量到线告警另带当前 week_pct，见 alertFingerprint），
   // 界面手动清除时直接用它调接口，不用再从标题里解析任务号。
   for (const a of alerts) a.fingerprint = alertFingerprint(a);
   return { alerts, alertAt, now };
@@ -1470,6 +1533,8 @@ function searchTasks(d, agent, q) {
 // 任务 #328：返回里再加 vncUrl（见 BROWSER_VNC_URLS）：有浏览器的成员为
 // noVNC 画面地址，无浏览器的成员为 null；vncUrl 与状态文件无关。
 // uptime24h/uptime7d 读控制台目录 heartbeat-log.json（#284 采样），窗口内无采样时为 null。
+// heartbeatTimeline/gaps（#472）：同一文件里该成员最近 24 小时采样的时间线与离线段，见 memberHeartbeatTimeline；无采样时为空数组。
+// snapshots（#477）：fleet-ws diagnosis/ 下该成员最近 5 份诊断快照，见 memberDiagnosisSnapshots；无快照或 fleet-ws 不可达时为空数组。
 // displayName/position 来自控制台目录 profiles.json（#288 档案），未设档案时显示系统名、职位为 null。
 function readBrowserStatus() {
   try { return JSON.parse(fs.readFileSync(BROWSER_STATUS_FILE, "utf8")); }
@@ -1504,7 +1569,7 @@ function memberUsage(name) {
     reset: m ? (m.reset ?? null) : null,
     asof: m ? (m.asof ?? null) : null, history };
 }
-function memberDetail(name) {
+async function memberDetail(name) {
   const d = readData();
   const a = (d.agents || []).find((x) => x.name === name);
   if (!a) return null;
@@ -1530,12 +1595,17 @@ function memberDetail(name) {
     .map((m) => ({ id: m.id, from: m.from, createdAt: m.createdAt,
       body: (m.body || m.text || "").slice(0, 200) }));
   const pv = profileView(name);
+  const hb = memberHeartbeatTimeline(name, now); // #472：心跳时间线与离线段
+  const snapshots = await memberDiagnosisSnapshots(name); // #477：诊断快照（fleet-ws diagnosis/，最近 5 份）
   return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
       avatarUrl: avatarUrlFor(name),
       dispatchPaused: isDispatchPaused(name), // #363：详情页开关读同一停派状态
       lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS }, // #376：详情页与总览页同一 10 分钟在岗口径（PRESENT_MS，与 /api/state 同一常量）；online 字段保留不动
     uptime24h: memberUptime(name, UPTIME_DAY_MS, now),
     uptime7d: memberUptime(name, 7 * UPTIME_DAY_MS, now),
+    heartbeatTimeline: hb.heartbeatTimeline,
+    gaps: hb.gaps,
+    snapshots,
     tasks: { active, done }, messages,
     usage: memberUsage(name), browser: memberBrowser(name) };
 }
@@ -1867,6 +1937,57 @@ function listDiagnosisSnapshots() {
       at = Number.isNaN(Date.parse(iso)) ? (f.mtime || null) : iso;
     }
     out.push({ file: f.name, at, agent, taskId: Number(m[2]), trigger, newTaskId });
+  }
+  out.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
+  return out;
+}
+// 成员诊断快照（任务 #477）：GET /api/member 新增 snapshots 字段。
+// 读 fleet-ws diagnosis/ 下该成员最近 5 份快照，每份
+// {at, taskId, trigger, silentSeconds, lastSeen, file}，按时间倒序；
+// file 为 fleet-ws 相对路径，如 diagnosis/diagnosis-20261203T034029116Z-438.json。
+// 快照原文下载走现有 /api/ws/file（不新增下载接口）。
+// 列表先按文件名时间戳倒序取，逐份读原文核对 agent，跳过他成员与损坏文件，
+// 集满 5 份即停；fleet-ws 不可达、列表非 200、列表解析失败时返回空数组并
+// 记一条 console.error，不抛错、不影响 /api/member 其余字段。
+async function memberDiagnosisSnapshots(name) {
+  let list;
+  try {
+    const up = await fleetWsGet(`/list?dir=${encodeURIComponent(DIAGNOSIS_DIR)}`);
+    if (up.status !== 200) throw new Error(`fleet-ws list ${up.status}`);
+    list = JSON.parse(up.buf.toString("utf8"));
+    if (!Array.isArray(list)) throw new Error("fleet-ws list not array");
+  } catch (e) {
+    console.error("diagnosis snapshots failed:", e.message);
+    return [];
+  }
+  const files = list
+    .filter((f) => f && f.type === "file" && DIAGNOSIS_FILE_RE.test(f.name || ""))
+    .map((f) => f.name)
+    .sort((a, b) => b.localeCompare(a));
+  const out = [];
+  for (const fileName of files) {
+    if (out.length >= 5) break;
+    let snap = null;
+    try {
+      const up = await fleetWsGet(`/files/${DIAGNOSIS_DIR}/${encodeURIComponent(fileName)}`);
+      if (up.status !== 200) continue;
+      snap = JSON.parse(up.buf.toString("utf8"));
+      if (!snap || typeof snap !== "object") continue;
+    } catch { continue; }
+    if (snap.agent !== name) continue;
+    const m = DIAGNOSIS_FILE_RE.exec(fileName);
+    const ts = m ? m[1] : "";
+    const fallbackAt = ts.length >= 15
+      ? `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T${ts.slice(9, 11)}:${ts.slice(11, 13)}:${ts.slice(13, 15)}Z`
+      : null;
+    out.push({
+      at: typeof snap.at === "string" && snap.at ? snap.at : fallbackAt,
+      taskId: Number.isFinite(snap.taskId) ? snap.taskId : (m ? Number(m[2]) : null),
+      trigger: typeof snap.trigger === "string" ? snap.trigger : null,
+      silentSeconds: Number.isFinite(snap.silentSeconds) ? snap.silentSeconds : null,
+      lastSeen: typeof snap.lastSeen === "string" ? snap.lastSeen : null,
+      file: `${DIAGNOSIS_DIR}/${fileName}`,
+    });
   }
   out.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
   return out;
@@ -2269,6 +2390,35 @@ async function applyReview(id, decision, by, note) {
   return finishReview(false);
 }
 
+// 任务 #467：待主人决定标记——只写本地 reviews.json（status 记
+// owner-decision，含原因 note、标记人 by 与时间 at），不调 busCall、不向
+// 中转写 verdict 留言；每项记一条 review.owner-decision 审计。返回形状
+// 与 applyReview 对齐（{ id, ok, error, rec }），供 POST
+// /api/review/owner-decision 逐项调用。非 done 任务逐项失败，不中断整批。
+// 再次标记会覆盖原因与时间，旧记录进 history；之后再过审/驳回（走
+// applyReview）会把 status 改掉，即清除该标记。
+function applyOwnerDecision(id, by, note) {
+  const numId = Number(id);
+  const outId = Number.isFinite(numId) ? numId : id;
+  if (!numId) {
+    return { id: outId, ok: false, error: "need id", rec: null };
+  }
+  const d = readData();
+  const t = (d.tasks || []).find((x) => x.id === numId);
+  if (!t || t.status !== "done") {
+    return { id: outId, ok: false, error: "task not done", rec: null };
+  }
+  const at = new Date().toISOString();
+  const reviews = readReviews();
+  const prev = reviews[String(numId)];
+  const rec = { status: "owner-decision", by, at, note,
+    history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
+  reviews[String(numId)] = rec;
+  writeReviews(reviews);
+  appendAudit("review.owner-decision", `task:${numId}`, `待主人决定：${note}`, by);
+  return { id: outId, ok: true, error: null, rec };
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -2332,6 +2482,35 @@ const server = http.createServer((req, res) => {
         `批量评审${decision === "approved" ? "过审" : "驳回"}：共 ${results.length} 项，成功 ${okCount}，去重 ${dedupCount}，失败 ${results.length - okCount}（任务 ${ids.join("、")}）`, by);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ results, decision, by }));
+    });
+    return;
+  }
+  // 任务 #467：待主人决定标记。入参 { ids, by, note }，逐项走
+  // applyOwnerDecision（只写本地 reviews.json，不向中转写 verdict，每项记
+  // review.owner-decision 审计）；逐项结果不中断整批，单项失败只记进
+  // results。ids 为空、超过 50 个或 note 为空回 400。
+  if (url.pathname === "/api/review/owner-decision" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let input = {};
+      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+      const ids = input.ids;
+      const note = String(input.note || "").slice(0, 500);
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > REVIEW_BULK_MAX_IDS || !note.trim()) {
+        res.writeHead(400); return res.end(JSON.stringify({ error: "need ids (1-50) and note" }));
+      }
+      const by = String(input.by || "总管").slice(0, 20);
+      const results = [];
+      for (const rawId of ids) {
+        const r = applyOwnerDecision(rawId, by, note);
+        results.push({ id: r.id, ok: r.ok, error: r.error });
+      }
+      const okCount = results.filter((r) => r.ok).length;
+      appendAudit("review.owner-decision", "review:owner-decision",
+        `待主人决定：共 ${results.length} 项，成功 ${okCount}，失败 ${results.length - okCount}，原因：${note}（任务 ${ids.join("、")}）`, by);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results, by, note }));
     });
     return;
   }
@@ -2595,11 +2774,18 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(tl));
   }
   // 成员详情（任务 #248）：name 不存在回 404。
+  // memberDetail 为异步（#477：snapshots 需读 fleet-ws），失败只影响
+  // snapshots 字段（见 memberDiagnosisSnapshots），其余字段不受影响。
   if (url.pathname === "/api/member") {
-    const md = memberDetail(url.searchParams.get("name") || "");
-    if (!md) { res.writeHead(404); return res.end('{"error":"no member"}'); }
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(md));
+    memberDetail(url.searchParams.get("name") || "").then((md) => {
+      if (!md) { res.writeHead(404); return res.end('{"error":"no member"}'); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify(md));
+    }).catch((e) => {
+      console.error("member detail failed:", e.message);
+      res.writeHead(500); return res.end('{"error":"member detail failed"}');
+    });
+    return;
   }
   // 成员暂停派活开关（任务 #363）：POST /api/member/dispatch-pause，入参
   // {name, paused, by}。paused 必须为布尔值；name 须为已注册成员，否则回 400；
@@ -3305,7 +3491,8 @@ const server = http.createServer((req, res) => {
 export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, updateAlertsHistory,
   alertFingerprint, alertTaskId, listAlertsHistory, clearAlert, visibleAlerts,
   soulDispatchBody, soulView, wsSearch,
-  sampleUptime, appendHeartbeatSamples, memberUptime };
+  sampleUptime, appendHeartbeatSamples, memberUptime, memberHeartbeatTimeline,
+  memberDiagnosisSnapshots };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

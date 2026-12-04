@@ -207,6 +207,8 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .review-card__head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .review-card__result{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .review-card__result:not(.is-open){display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+/* #468 待主人决定：待主人决定卡片左侧加提醒色边线 */
+.review-card--od{border-left:3px solid var(--warn)}
 .thumb-row{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px}
 .thumb-row img{max-width:180px;max-height:140px;border-radius:var(--radius-ctl);border:1px solid var(--border)}
 .template-card{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px 14px;margin-bottom:12px}
@@ -252,6 +254,24 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .detail-block{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px 14px}
 .detail-block--wide{grid-column:1/-1}
 .detail-block .sub-title{margin-top:0}
+/* #473 心跳时间线：24 小时采样点（绿=在岗，红=缺口段） */
+.hb-legend{font-size:12px;color:var(--text-2)}
+.hb-track{position:relative;height:18px;background:var(--surface-2);border-radius:999px;margin:8px 0 4px;overflow:hidden}
+.hb-dot{position:absolute;top:50%;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:var(--ok);z-index:2}
+.hb-dot--off{background:var(--bad)}
+.hb-dot--key{position:static;display:inline-block;margin:0 2px;vertical-align:-1px}
+.hb-gap{position:absolute;top:0;bottom:0;background:rgba(172,75,62,.35);z-index:1}
+.hb-axis{display:flex;justify-content:space-between;font-size:12px;color:var(--text-3)}
+.hb-gaps{margin-top:8px;display:grid;gap:4px}
+.hb-gap-line{font-size:13px}
+.hb-gap-line__time{font-variant-numeric:tabular-nums}
+/* #478 停滞诊断快照：详情页快照行（紧凑单行 + 下载链接） */
+.diag-snap-list{display:grid;gap:8px}
+.diag-snap-row{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 10px}
+.diag-snap-row__head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.diag-snap-row__time{font-weight:600;font-variant-numeric:tabular-nums}
+.diag-snap-row__meta{color:var(--text-2);font-size:13px}
+.diag-snap-row__dl{margin-left:auto;white-space:nowrap}
 .form-lines label{display:block;margin-bottom:8px;font-size:13px;color:var(--text-2)}
 .form-lines input,.form-lines select{margin-left:6px}
 canvas.chart{width:100%;display:block}
@@ -453,6 +473,15 @@ canvas.chart{width:100%;display:block}
               <button class="btn btn--small" id="rv-bulk-note-cancel">取消</button>
             </div>
             <div id="review-pending">—</div>
+            <div id="rv-od-note-box" style="display:none;margin-top:8px">
+              <input id="rv-od-note" placeholder="待主人决定原因（必填）" style="min-width:280px">
+              <button class="btn btn--small" id="rv-od-note-ok">确认标记</button>
+              <button class="btn btn--small" id="rv-od-note-cancel">取消</button>
+            </div>
+            <section id="rv-od-section" style="margin-top:16px">
+              <h3 class="panel-title">待主人决定（<span id="rv-od-count">0</span>）</h3>
+              <div id="review-owner-decision">—</div>
+            </section>
             <details style="margin-top:12px"><summary id="decided-sum">已评审（最近 20）</summary><div id="review-decided" style="margin-top:10px">—</div></details>
           </section>
         </div>
@@ -878,6 +907,45 @@ async function toggleDispatchPause(name, paused){
     loadMemberDetail(name, true);
   } catch (e) { if (msg) msg.textContent = '提交失败：' + e.message; }
 }
+/* #473 心跳时间线：取 /api/member 的 heartbeatTimeline（最近 24 小时采样，
+   每点 {at, present}）与 gaps（每段 {start, end, minutes}）；服务端未上线
+   或无采样时显示空态，不影响旧字段。 */
+function heartbeatTimelineHtml(d){
+  const tl = Array.isArray(d.heartbeatTimeline) ? d.heartbeatTimeline : [];
+  const gaps = Array.isArray(d.gaps) ? d.gaps : [];
+  const hm = iso => { if (!iso) return '—'; const t = new Date(iso); if (isNaN(t)) return '—'; return t.toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hour12: false }); };
+  const head = '<div class="detail-block detail-block--wide"><h3 class="sub-title">心跳时间线</h3>';
+  if (!tl.length) return head + '<span class="text-dim">暂无心跳采样：最近 24 小时内无采样记录。</span></div>';
+  const now = Date.now();
+  const start = now - 24 * 3600 * 1000;
+  const span = 24 * 3600 * 1000;
+  const pos = at => { const t = Date.parse(at); if (isNaN(t)) return null; return Math.max(0, Math.min(100, (t - start) / span * 100)); };
+  const dots = tl.map(p => { const x = pos(p.at); if (x == null) return ''; return `<i class="hb-dot${p.present ? '' : ' hb-dot--off'}" style="left:${x.toFixed(2)}%" title="${esc(hm(p.at))} ${p.present ? '在岗' : '缺口'}"></i>`; }).join('');
+  const segs = gaps.map(g => { const a = pos(g.start), b = pos(g.end); if (a == null || b == null || b <= a) return ''; return `<i class="hb-gap" style="left:${a.toFixed(2)}%;width:${Math.max(0.4, b - a).toFixed(2)}%" title="${esc(hm(g.start))}–${esc(hm(g.end))} 缺口 ${g.minutes} 分钟"></i>`; }).join('');
+  const gapLines = gaps.length
+    ? gaps.slice(0, 5).map(g => `<div class="hb-gap-line"><span class="hb-gap-line__time">${esc(hm(g.start))}–${esc(hm(g.end))}</span> 缺口 ${Number.isFinite(Number(g.minutes)) ? Number(g.minutes) : '—'} 分钟</div>`).join('') +
+      (gaps.length > 5 ? `<div class="text-dim">另有 ${gaps.length - 5} 段缺口未列出</div>` : '')
+    : '<div class="text-dim">24 小时内无缺口</div>';
+  return head +
+    `<div class="hb-legend"><span class="hb-dot hb-dot--key"></span> 在岗 <span class="hb-dot hb-dot--off hb-dot--key"></span> 缺口 · 最近 24 小时（${esc(hm(new Date(start).toISOString()))}–${esc(hm(new Date(now).toISOString()))}）</div>` +
+    `<div class="hb-track">${segs}${dots}</div>` +
+    `<div class="hb-axis"><span>${esc(hm(new Date(start).toISOString()))}</span><span>现在</span></div>` +
+    `<div class="hb-gaps">${gapLines}</div></div>`;
+}
+/* #478 停滞诊断快照：取 /api/member 的 snapshots（每份 {at, taskId, trigger,
+   silentSeconds, lastSeen, file}），最多列 10 份；服务端未上线或无快照时
+   显示空态，不影响旧字段。下载链接直接用 file 字段值作 path。 */
+function diagnosisSnapshotsHtml(d){
+  const snaps = Array.isArray(d.snapshots) ? d.snapshots : [];
+  const head = '<div class="detail-block detail-block--wide"><h3 class="sub-title">停滞诊断快照</h3>';
+  if (!snaps.length) return head + '<span class="text-dim">暂无诊断快照</span></div>';
+  const shown = snaps.slice(0, 10);
+  const rows = shown.map(s => {
+    const dl = s.file ? `<a class="diag-snap-row__dl" href="/api/ws/file?path=${encodeURIComponent(s.file)}" target="_blank" rel="noopener">下载</a>` : '';
+    return `<div class="diag-snap-row"><div class="diag-snap-row__head"><span class="diag-snap-row__time">${esc(jst(s.at))}</span><span class="diag-snap-row__meta">任务 #${s.taskId != null ? esc(String(s.taskId)) : '—'} · ${esc(s.trigger || '—')} · 静默 ${s.silentSeconds != null ? esc(String(s.silentSeconds)) + ' 秒' : '—'} · 最后心跳 ${esc(jst(s.lastSeen))}</span>${dl}</div></div>`;
+  }).join('');
+  return head + `<div class="diag-snap-list">${rows}</div>` + (snaps.length > 10 ? `<div class="text-dim" style="margin-top:6px">另有 ${snaps.length - 10} 份快照未列出</div>` : '') + '</div>';
+}
 function renderMemberDetail(d, prof, soul){
   const m = d.member || {};
   const tasks = d.tasks || {};
@@ -913,6 +981,8 @@ function renderMemberDetail(d, prof, soul){
     `<div class="detail-block"><h3 class="sub-title">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block detail-block--wide"><h3 class="sub-title">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="line-item"><span class="text-dim">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
+    heartbeatTimelineHtml(d) +
+    diagnosisSnapshotsHtml(d) +
     `</div>`;
   drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
   $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
@@ -1899,6 +1969,43 @@ async function decide(id, decision){
     loadReview(true); refresh();
   } catch (e) { alert('评审提交失败：' + e.message); }
 }
+/* ---------- 待审区待主人决定标记 #468 ---------- */
+// 服务端由 #467 定义：POST /api/review/owner-decision {ids, by, note}（note 必填），
+// GET /api/review 返回 pending 与 owner-decision 两列。字段名兼容 ownerDecision / 'owner-decision'。
+let odTargetId = null; // 原因框当前要标记的任务 id
+function ownerDecisionList(){
+  if (!reviewData) return [];
+  return reviewData.ownerDecision || reviewData['owner-decision'] || [];
+}
+function markOwnerDecisionOpen(id){
+  odTargetId = id;
+  $('rv-od-note').value = '';
+  $('rv-od-note-box').style.display = '';
+  $('rv-od-note').focus();
+}
+async function markOwnerDecisionConfirm(){
+  const note = ($('rv-od-note').value || '').trim();
+  if (!note) { alert('请填写待主人决定原因'); return; } // 原因必填，空不提交
+  if (odTargetId == null) return;
+  try {
+    const r = await fetch('/api/review/owner-decision', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [odTargetId], by: $('reviewer').value, note }) });
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+    odTargetId = null;
+    $('rv-od-note-box').style.display = 'none';
+    $('rv-od-note').value = '';
+    await loadReview(true); refresh(); // 标记后两列刷新
+  } catch (e) { alert('标记失败：' + e.message); }
+}
+function ownerDecisionItem(t){
+  // 待主人决定列表行：任务、原因、标记时间、决定按钮（过审/驳回，复用 decide，决定后两列刷新）
+  const note = t.ownerDecisionNote || t.note || '';
+  const at = t.ownerDecidedAt || t.at || '';
+  return `<div class="review-card review-card--od">
+    <div class="review-card__head"><strong>#${t.id} ${esc(t.title)}</strong><span class="badge badge--warn">待主人决定</span><span class="text-dim">${esc(t.claimedBy || t.assignee || '')} · 标记 ${jst(at)}</span><button class="link-button" data-tasklink="${t.id}">轨迹</button></div>
+    ${note ? `<div style="margin-top:6px">原因：${esc(note)}</div>` : ''}
+    ${t.result ? `<div class="review-card__result" id="rres-${t.id}">${esc(t.result)}</div>` : ''}
+    <div style="margin-top:8px"><button class="btn btn--small btn--ok" data-decide="approved" data-id="${t.id}">过审</button> <button class="btn btn--small btn--danger" data-decide="rejected" data-id="${t.id}">驳回</button></div></div>`;
+}
 /* ---------- 待审区批量操作 #437 ---------- */
 let bulkSelected = new Set(); // 已勾选的待审任务 id（跨页保留，成功后清除）
 function bulkVisibleIds(){
@@ -1960,7 +2067,7 @@ function reviewItem(t){
   }).join('') + `</div>` : '<div class="text-dim" style="margin-top:4px">无关联产出文件</div>';
   const statusPill = t.status === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.status === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
   const btns = t.status === 'pending'
-    ? `<div style="margin-top:8px"><button class="btn btn--small btn--ok" data-decide="approved" data-id="${t.id}">过审</button> <button class="btn btn--small btn--danger" data-decide="rejected" data-id="${t.id}">驳回</button></div>`
+    ? `<div style="margin-top:8px"><button class="btn btn--small btn--ok" data-decide="approved" data-id="${t.id}">过审</button> <button class="btn btn--small btn--danger" data-decide="rejected" data-id="${t.id}">驳回</button> <button class="btn btn--small" data-owner-decide="${t.id}">待主人决定</button></div>`
     : `<div class="text-dim" style="margin-top:6px">${esc(t.by || '')} 于 ${jst(t.at)}${t.note ? '：' + esc(t.note) : ''}</div>`;
   const long = t.result && t.result.length > 160;
   return `<div class="review-card">
@@ -1976,10 +2083,13 @@ function filteredPending(){
 function renderReview(){
   if (!reviewData) return;
   const v = reviewData;
-  $('review-counts').textContent = `待审 ${v.counts.pending} · 已过审 ${v.counts.approved} · 已驳回 ${v.counts.rejected}`;
+  const od = ownerDecisionList();
+  $('review-counts').textContent = `待审 ${v.counts.pending} · 待主人决定 ${od.length} · 已过审 ${v.counts.approved} · 已驳回 ${v.counts.rejected}`;
   const bdg = $('review-bdg');
-  bdg.textContent = v.counts.pending;
+  bdg.textContent = v.counts.pending; // 待审计数只计 pending，不含待主人决定
   bdg.classList.toggle('is-zero', v.counts.pending === 0);
+  $('rv-od-count').textContent = od.length;
+  $('review-owner-decision').innerHTML = od.length ? od.map(ownerDecisionItem).join('') : '<span class="text-dim">暂无待主人决定任务</span>';
   $('decided-sum').textContent = `已评审（最近 ${v.decided.length}）`;
   const list = filteredPending();
   const pages = Math.max(1, Math.ceil(list.length / RV_SIZE));
@@ -1992,6 +2102,7 @@ function renderReview(){
   $('rv-next').disabled = reviewPage >= pages - 1;
   $('review-decided').innerHTML = v.decided.length ? v.decided.map(reviewItem).join('') : '<span class="text-dim">暂无已评审记录</span>';
   document.querySelectorAll('[data-decide]').forEach(b => b.onclick = ev => { ev.stopPropagation(); decide(Number(b.dataset.id), b.dataset.decide); });
+  document.querySelectorAll('[data-owner-decide]').forEach(b => b.onclick = ev => { ev.stopPropagation(); markOwnerDecisionOpen(Number(b.dataset.ownerDecide)); });
   document.querySelectorAll('[data-tasklink]').forEach(a => a.onclick = ev => { ev.stopPropagation(); showTask(a.dataset.tasklink); });
   document.querySelectorAll('.rv-bulk-check').forEach(c => c.onchange = () => bulkToggle(Number(c.dataset.bulkId), c.checked));
   bulkSyncBar();
@@ -2002,7 +2113,8 @@ async function loadReview(keepPage){
   try {
     const r = await fetch('/api/review');
     const v = await r.json();
-    const sig = v.counts.pending + '/' + v.counts.approved + '/' + v.counts.rejected + '/' + (v.pending[0] ? v.pending[0].id : 0);
+    const odList = v.ownerDecision || v['owner-decision'] || [];
+    const sig = v.counts.pending + '/' + v.counts.approved + '/' + v.counts.rejected + '/' + (v.pending[0] ? v.pending[0].id : 0) + '/od' + odList.length + '/' + (odList[0] ? odList[0].id : 0);
     if (!keepPage && reviewData && reviewData._sig === sig) return;
     v._sig = sig;
     reviewData = v;
@@ -2018,6 +2130,9 @@ $('rv-bulk-approve').onclick = () => bulkSubmit('approved', '');
 $('rv-bulk-reject').onclick = () => bulkRejectOpen();
 $('rv-bulk-note-ok').onclick = () => bulkRejectConfirm();
 $('rv-bulk-note-cancel').onclick = () => { $('rv-bulk-note-box').style.display = 'none'; $('rv-bulk-note').value = ''; };
+$('rv-od-note-ok').onclick = () => markOwnerDecisionConfirm();
+$('rv-od-note-cancel').onclick = () => { $('rv-od-note-box').style.display = 'none'; $('rv-od-note').value = ''; odTargetId = null; };
+$('rv-od-note').addEventListener('keydown', e => { if (e.key === 'Enter') markOwnerDecisionConfirm(); });
 
 /* ---------- 告警 ---------- */
 let currentAlerts = [];
