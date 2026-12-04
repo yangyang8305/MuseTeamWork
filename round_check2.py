@@ -22,8 +22,8 @@
 退出码：0 = 七项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
 凭证只在运行时从文件读（与 fleet_state.py / watch2.py 同款）：
-  中转 key：$BUS_KEY_FILE 或脚本旁 bus-key.txt
-  成员 token：$BUS_TOKEN_FILE 或脚本旁 worker-token.txt
+  中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt
+  成员 token：$BUS_TOKEN_FILE 或脚本旁 chovy-agent-token.txt
   fleet-ws 令牌：$FLEET_WS_TOKEN_FILE 或脚本旁 fleet-ws-token.txt
 代理推导与四份参考脚本一致：从 HTTPS_PROXY 取 host、走 3130 端口。
 A7A 服务状态走 SSH（与 a7a.sh 同款，不写密码，用默认密钥）：
@@ -642,12 +642,18 @@ def fmt_detail(detail):
 
 
 def main(argv):
-    if len(argv) >= 2 and argv[1] == "--connect":
-        if len(argv) != 4:
+    if argv and argv[0] == "--connect":
+        if len(argv) != 3:
             print("usage: round_check2.py --connect HOST PORT",
                   file=sys.stderr)
             return 2
-        return proxy_connect(argv[2], int(argv[3]))
+        try:
+            port = int(argv[2])
+        except ValueError:
+            print("usage: round_check2.py --connect HOST PORT",
+                  file=sys.stderr)
+            return 2
+        return proxy_connect(argv[1], port)
 
     ap = argparse.ArgumentParser(description="一键轮次自查（七项只读核对）")
     ap.add_argument("--json", action="store_true", help="只输出 JSON 报告")
@@ -660,8 +666,9 @@ def main(argv):
     args = ap.parse_args(argv)
 
     try:
-        key = read_secret("BUS_KEY", "BUS_KEY_FILE", "bus-key.txt")
-        token = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt")
+        key = read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt")
+        token = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                            "chovy-agent-token.txt")
         ws_token = read_secret("FLEET_WS_TOKEN", "FLEET_WS_TOKEN_FILE",
                                "fleet-ws-token.txt")
     except CannotRun as e:

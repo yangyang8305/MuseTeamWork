@@ -45,3 +45,8 @@ work-45/
 # run_fake_bus_443.mjs 运行时生成（含控制台令牌与中转数据副本，勿提交）
 live/
 acceptance-443-result.json
+work-477-479/
+work-484-485/
+work-488/
+work-489/
+work-v54/

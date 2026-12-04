@@ -326,5 +326,117 @@ class TestProxy(unittest.TestCase):
                 os.environ["HTTPS_PROXY"] = old
 
 
+class TestConnectDispatch(unittest.TestCase):
+    """main() 的 --connect 分发：argv 是 sys.argv[1:]，--connect 须在首位。"""
+
+    def setUp(self):
+        self._orig = rc.proxy_connect
+        self.calls = []
+
+        def fake(host, port):
+            self.calls.append((host, port))
+            return 0
+
+        rc.proxy_connect = fake
+
+    def tearDown(self):
+        rc.proxy_connect = self._orig
+
+    def test_connect_dispatches_to_proxy_connect(self):
+        self.assertEqual(rc.main(["--connect", "10.0.0.1", "22"]), 0)
+        self.assertEqual(self.calls, [("10.0.0.1", 22)])
+
+    def test_connect_missing_args_returns_2(self):
+        self.assertEqual(rc.main(["--connect"]), 2)
+        self.assertEqual(self.calls, [])
+
+    def test_connect_one_arg_returns_2(self):
+        self.assertEqual(rc.main(["--connect", "10.0.0.1"]), 2)
+        self.assertEqual(self.calls, [])
+
+    def test_connect_extra_arg_returns_2(self):
+        self.assertEqual(rc.main(["--connect", "10.0.0.1", "22", "x"]), 2)
+        self.assertEqual(self.calls, [])
+
+    def test_connect_bad_port_returns_2(self):
+        self.assertEqual(rc.main(["--connect", "10.0.0.1", "abc"]), 2)
+        self.assertEqual(self.calls, [])
+
+
+class TestCredentialDefaults(unittest.TestCase):
+    """缺陷 2：默认凭证文件名改成 relay-key.txt / chovy-agent-token.txt，
+    环境变量 BUS_KEY_FILE / BUS_TOKEN_FILE 仍优先。"""
+
+    def setUp(self):
+        self._saved_env = {}
+        for name in ("BUS_KEY", "BUS_TOKEN", "BUS_KEY_FILE",
+                     "BUS_TOKEN_FILE"):
+            self._saved_env[name] = os.environ.pop(name, None)
+        self._orig_here = rc.HERE
+        self._tmp = tempfile.TemporaryDirectory()
+        rc.HERE = self._tmp.name
+
+    def tearDown(self):
+        rc.HERE = self._orig_here
+        self._tmp.cleanup()
+        for name, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def _write(self, name, text):
+        with open(os.path.join(self._tmp.name, name), "w") as f:
+            f.write(text)
+
+    def test_new_default_filenames_are_read(self):
+        self._write("relay-key.txt", "RELAY-KEY\n")
+        self._write("chovy-agent-token.txt", "AGENT-TOKEN\n")
+        self.assertEqual(
+            rc.read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt"),
+            "RELAY-KEY")
+        self.assertEqual(
+            rc.read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                           "chovy-agent-token.txt"),
+            "AGENT-TOKEN")
+
+    def test_old_filenames_no_longer_default(self):
+        self._write("bus-key.txt", "OLD-KEY\n")
+        self._write("worker-token.txt", "OLD-TOKEN\n")
+        with self.assertRaises(rc.CannotRun):
+            rc.read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt")
+        with self.assertRaises(rc.CannotRun):
+            rc.read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                           "chovy-agent-token.txt")
+
+    def test_env_file_override_still_wins(self):
+        custom = os.path.join(self._tmp.name, "custom-key.txt")
+        with open(custom, "w") as f:
+            f.write("CUSTOM-KEY\n")
+        os.environ["BUS_KEY_FILE"] = custom
+        self.assertEqual(
+            rc.read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt"),
+            "CUSTOM-KEY")
+        os.environ["BUS_TOKEN"] = "ENV-TOKEN"
+        self.assertEqual(
+            rc.read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                           "chovy-agent-token.txt"),
+            "ENV-TOKEN")
+
+    def test_docstring_names_new_defaults(self):
+        self.assertIn("relay-key.txt", rc.__doc__)
+        self.assertIn("chovy-agent-token.txt", rc.__doc__)
+        self.assertNotIn("bus-key.txt", rc.__doc__)
+        self.assertNotIn("worker-token.txt", rc.__doc__)
+
+    def test_main_uses_new_default_filenames(self):
+        import inspect
+        src = inspect.getsource(rc.main)
+        self.assertIn('"relay-key.txt"', src)
+        self.assertIn('"chovy-agent-token.txt"', src)
+        self.assertNotIn('"bus-key.txt"', src)
+        self.assertNotIn('"worker-token.txt"', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
