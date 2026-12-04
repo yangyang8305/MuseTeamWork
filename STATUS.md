@@ -1837,3 +1837,24 @@
 - 用量：worker-01 59%（asof 12-04 06:05，约 20 小时）、worker-02 71%（asof 12-04 03:59，约 22 小时），均未超 24 小时；usage_freshness.py 实测无人 stale；总管自己那行 74%（asof 12-04 14:12，约 12 小时）。worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；总管距 80% 线 6 点。/api/alerts 2 条 warning（用量接近）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。注：worker-02 台账到 03:49 轮约 23.8 小时、05:49 轮约 25.8 小时将超 24 小时，下轮若 stale 即派轻任务催报。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active（VM 重启后恢复），端口 8377/8378/8380 监听中；三号心跳在走。headSeq 3161 → 3195；控制台 seq 3195 与中转一致。轮末 round_check2 采用版 8 项：①–⑦ PASS、⑧ FAIL（#488，见上，按设计行为，2026-12-05 11:42Z 满 24 小时后自动转绿）。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；v53–v57 完成汇总草稿仍待主 agent 定夺发送。
+
+## 建造（2026-12-05 03:49–04:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v64.md 各项均有证据，无缺口；「交付汇报」一项仍为待办——v53–v57 完成汇总草稿待主 agent 定夺发送（本轮新增 put-guard 部署，汇总范围扩大为 v53–v57＋中转 put 守卫，见本轮末尾）。本轮新增 deliveries/v65.md 清单。
+- 本机 VM 本轮初又重启过（uptime 1:06，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp 并 chmod 700，SSH 恢复）。
+- 轮次开头验收（上一轮 01:49 派出的 #498，全部按实际产出核对）：
+  - #498（worker-01，中转 workspace_put_file 同名上传冲突防护）：四文件字节数与 sha256 均与任务结果回报逐字一致（core-put-guard.mjs 71617 字节 2b6daad4…、tools-put-guard.mjs 29635 字节 587ac929…、tests/test_ghostbus_put_guard.mjs 5427 字节 f858c504…、put-guard-note.md 6653 字节 ffe08db7…）；与基线 diff 仅 core 的 _putFile 新增 11 行守卫、tools 一处描述；node --check 两文件通过；测试总管独立复跑 7/7，同套跑基线 core 3 项失败（第 1、4、7 项，杀伤力证实）。已过审（控制台单件 200，deduped=false，中转一条过审留言）。
+- 中转 put 守卫部署上线（按 put-guard-note.md 步骤，总管执行）：部署前现网 core.mjs/tools.mjs 与 #498 基线无漂移（bb844ffb…/a46c3779…，即 2026-12-05 现网版），备份 .bak-putguard；a7a-put.sh 传完两边 sha 核对（2b6daad4…/587ac929…）；A7A 上 node --check 通过；ghostbus 重启后 active、/probe 200。现网实测：put-guard-live-test.txt 先写 v1（22 字节）成功；同名异内容 v2 被拒（Error: CONFLICT，报错含已有 sha256 3d18de5f…，与 v1 的 sha 一致）；同内容 v1 重传放行；GET 读回仍为 v1、versions 2。PRODUCT.md 该队列项已划。测试文件已入库 tests/test_ghostbus_put_guard.mjs（7 项，读仓库根 core-live-20261205.mjs 基线与 core-put-guard.mjs 守卫版），core-live-20261205.mjs / core-put-guard.mjs / tools-put-guard.mjs 已放仓库根。
+- 本轮新派任务（四件，均经守门：用量 59%/71% 未超 80%、在岗数十秒前、未停派；查重通过）：
+  - #500（worker-01，用量自报）：本轮内已完成并核对——自报 68%（台账上次 59%，+9 点），额外池 0% 已用剩 1B，重置 2026-12-06 23:09 JST。已过审（bulk 200）。
+  - #501（worker-02，用量自报）：本轮内已完成并核对——自报 81%（台账上次 71%，+10 点），额外池 0% 已用剩 1B，重置 2026-12-07 00:45 JST。已过审（bulk 200，deduped=true，见下）。81% 已到 80% 警戒线，见用量一节。
+  - #502（worker-01，冒烟：fleet-ws 读 smoke-20261205b.txt 回写 sha256）：本轮内已完成并核对通过——总管独立 GET smoke-20261205b-result.txt（64 字节）内容即源 sha256 45463337…，源文件 38 字节未改动。已过审（bulk 200，deduped=true，见下）。
+  - #503（worker-02，tests/ 桩测试合跑计数口径固定）：已领取，进行中；验收交下一轮开头。注：#503 派发时台账仍为旧值 71%（守门未拦）；#501 完成回报 81% 后台账已更新，此后向 worker-02 派新任务会被用量守门拒绝（exit 3），直至 12-07 重置。
+- 批量评审 deduped 注记：本轮 bulk 评审 #500/#501/#502 回 200，三件结果分别为 ok/deduped=false、ok/deduped=true、ok/deduped=true；事后核对中转上三件各只有一条 console 号「评审：过审」留言，reviews.json 里三件均为 approved，pending 0——终态正确，无重复留言、无记录缺失。deduped=true 的成因未钉死（bulk 调用耗时约 84 秒，写回慢窗口内疑似内部重试后预检命中已落地留言，与 #478/#486 的写回慢同类），记作观察，不另立缺陷。
+- 本轮新功能推进两项：队列「共享区同名上传冲突防护（中转 workspace_put_file 层）」随 #498 部署闭合；新提「tests/ 桩测试合跑计数口径固定」已派 #503 推进。另推进全功能测试套件：tests/test_ghostbus_put_guard.mjs（7 项）已入库。
+- 冒烟测试（真实系统，本轮）：#502 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #499 在 01:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261205b.txt（38 字节）200、GET 读回 sha256 45463337…一致。控制台 /api/state seq 3215 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 304 项全过（92.3 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败；tests/ 桩测试合跑单次全量 213 项全过 0 失败（200.4 秒，#498 测试入库前）；入库后重跑 220 项全过 0 失败（205.6 秒，213＋新增 tests/test_ghostbus_put_guard.mjs 7 项）。tests/README.md 对应表与计数已更新。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 待审队列：本轮经控制台评审 #498（单件）与 #500/#501/#502（bulk），写回路径；中转每件各一条过审留言，无重复；pending 现为本轮新派的一件（#503 进行中），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 503，open 1（#503 claimed），done 444，cancelled 58。
+- 用量：worker-01 自报 68%（#500，asof 12-05 04:00，台账上次 59%，+9 点）、worker-02 自报 81%（#501，asof 12-05 04:00，台账上次 71%，+10 点），均已写进 console/usage.json（members 行＋history 第 15/16 个点）并同步 usage-ledger.md 与 A7A（两边 sha 13829b4b… 一致，现网 /api/usage/history 16 条）；usage_freshness.py 实测无人 stale（两号 age 0.24 小时）；总管自己那行 74%（asof 12-04 14:12，约 14 小时）。worker-02 已到 80% 线：/api/alerts 1 条 critical（用量到线，指纹 critical:usage-line:worker-02:81）＋1 条 warning（总管 74% 接近）；alert_push --check：pending 1 critical，已按规矩推邮件到总管邮箱（mail worker 交接），随后 --mark-sent 记已发送，复查 pending 0。worker-02 距 95% 自动停派线 14 点；总管距 80% 线 6 点。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active（ghostbus 本轮因 put 守卫部署重启一次，重启后 active），端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 17–29 秒、worker-02 49–57 秒）。headSeq 3195 → 3215；控制台 seq 3215 与中转一致。轮末 round_check2 采用版 8 项：①–⑦ PASS、⑧ FAIL（#488，见上，按设计行为，2026-12-05 11:42Z 满 24 小时后自动转绿）。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；v53–v57＋put 守卫完成汇总草稿仍待主 agent 定夺发送。
