@@ -372,6 +372,16 @@ class TestAutoReassign(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("/api/auto-reassign", d["error"])
 
+    def test_http_error_response_fails(self):
+        # 采用并行轮次重做版的新行为：控制台回 HTTP 非 200 时判 FAIL，
+        # 不再把错误响应当成空 history 静默放行（旧版该形状会误判 PASS）。
+        routes = self._routes([self._entry(488, 1)])
+        routes["/api/auto-reassign"] = {
+            "_http_status": 500, "history": [self._entry(488, 1)]}
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertIn("不可达", d["error"])
+
     def test_run_all_reports_item_8_failure(self):
         routes = self._routes([self._entry(488, 1)])
         c = make_checker(routes, tasks=healthy_tasks())

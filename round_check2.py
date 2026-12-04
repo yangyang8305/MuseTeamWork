@@ -51,7 +51,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -423,7 +423,7 @@ def pending_critical(alerts_data, silences_data, sent):
 
 
 # ---------------------------------------------------------------------------
-# 七项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
+# 八项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
 # ---------------------------------------------------------------------------
 class Checker:
     def __init__(self, transport, bus_url, console_url, fleet_ws_url,
@@ -653,15 +653,26 @@ class Checker:
             "alerts_warning": alerts_data.get("warning"),
         }
 
-
-    # ⑧ 控制台自动改派 history：最近 24 小时内改派失败且无替代任务
+    # ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
+    #    且 newTaskId 为空的改派记录（丢任务），有则 FAIL 并打印任务号与时间
     def check_auto_reassign(self, now=None):
         now = now or datetime.now(timezone.utc)
         try:
             data = self.auto_reassign()
         except CannotRun as e:
             return False, {"error": f"控制台 /api/auto-reassign 不可达: {e}"}
-        history = data.get("history", []) if isinstance(data, dict) else []
+        if isinstance(data, dict):
+            status = data.get("_http_status")
+            if status is not None and status != 200:
+                return False, {"error": f"控制台 /api/auto-reassign 不可达: "
+                                        f"HTTP {status}"}
+            history = data.get("history", [])
+        elif isinstance(data, list):
+            history = data
+        else:
+            return False, {"error": "控制台 /api/auto-reassign 返回格式异常"}
+        if not isinstance(history, list):
+            return False, {"error": "控制台 /api/auto-reassign history 非列表"}
         failed = []
         for entry in history:
             if not isinstance(entry, dict):
