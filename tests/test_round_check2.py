@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""tests/test_round_check2.py - round_check2.py 的离线测试。
+
+桩中转/桩服务：FakeTransport 按 URL 返回预设 JSON，不触网、不读真实
+凭证。跑法：python3 tests/test_round_check2.py（仓库根目录）。
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import round_check2 as rc
+
+TZ = ZoneInfo("Asia/Tokyo")
+
+
+def asof(hours_ago, now=None):
+    now = now or datetime.now(TZ)
+    return (now - timedelta(hours=hours_ago)).strftime("%Y-%m-%d %H:%M 自查")
+
+
+class FakeTransport:
+    """按 URL/方法返回预设数据；未预设的按 fail 模式抛错。"""
+
+    def __init__(self, routes=None, mcp_tasks=None, tcp=None):
+        self.routes = routes or {}
+        self.mcp_tasks = mcp_tasks if mcp_tasks is not None else []
+        self.tcp = tcp or {}
+        self.calls = []
+
+    def get_json(self, url, headers=None):
+        self.calls.append(("GET", url))
+        for needle, payload in self.routes.items():
+            if needle in url:
+                if isinstance(payload, Exception):
+                    raise payload
+                return json.loads(json.dumps(payload))
+        raise rc.CannotRun(f"桩未覆盖 URL: {url}")
+
+    def mcp(self, base_url, name, args, key, token):
+        self.calls.append(("MCP", name))
+        if name == "bus_list_tasks":
+            return {"tasks": json.loads(json.dumps(self.mcp_tasks))}
+        raise rc.CannotRun(f"桩未覆盖 MCP: {name}")
+
+    def tcp_connect(self, host, port):
+        self.calls.append(("TCP", host, port))
+        return self.tcp.get(port, (True, 3))
+
+
+def healthy_routes(now=None):
+    return {
+        "/api/events": {"headSeq": 3084, "events": [
+            {"seq": 3083, "type": "task.complete", "actor": "worker-02",
+             "at": "2026-12-04T08:57:05.595Z", "summary": "task #486 completed"},
+            {"seq": 3084, "type": "task.comment", "actor": "console",
+             "at": "2026-12-04T09:00:40.252Z",
+             "summary": "console commented on task #486"}]},
+        "/api/state": {"seq": 3084, "usage": {"members": [
+            {"name": "worker-01", "asof": asof(1, now)},
+            {"name": "worker-02", "asof": asof(2, now)}]}},
+        "/api/alerts/silence": {"silences": []},
+        "/api/alerts": {"now": "2026-12-04T09:01:38.007Z", "count": 2,
+                        "critical": 0, "warning": 2, "alerts": [
+                            {"level": "warning", "kind": "usage-near",
+                             "agent": "worker-02",
+                             "title": "成员 worker-02 本周用量 71%"}]},
+        "/api/review": {"pending": [], "decided": [],
+                        "counts": {"pending": 0, "approved": 422,
+                                   "rejected": 5}},
+        "__round_check_probe__": {"_http_status": 404,
+                                  "error": "not found"},
+    }
+
+
+def healthy_tasks():
+    return [
+        {"id": 485, "status": "claimed"},
+        {"id": 486, "status": "done"},
+        {"id": 484, "status": "claimed"},
+        {"id": 1, "status": "done"},
+        {"id": 2, "status": "cancelled"},
+    ]
+
+
+def make_checker(routes=None, tasks=None, tcp=None, usage_file=None):
+    t = FakeTransport(routes=routes, mcp_tasks=tasks, tcp=tcp)
+    return rc.Checker(t, "http://bus:8377", "http://console:8380",
+                      "http://ws:8378", "KEY", "TOK", "WS-TOK",
+                      usage_file=usage_file)
+
+
+class TestBus(unittest.TestCase):
+    def test_bus_ok(self):
+        ok, d = make_checker(healthy_routes()).check_bus()
+        self.assertTrue(ok)
+        self.assertEqual(d["headSeq"], 3084)
+        self.assertEqual(d["events"], 2)
+        self.assertEqual(d["latest_seq"], 3084)
+
+    def test_bus_missing_headseq_fails(self):
+        routes = healthy_routes()
+        routes["/api/events"] = {"events": []}
+        ok, d = make_checker(routes).check_bus()
+        self.assertFalse(ok)
+
+    def test_bus_unreachable_fails(self):
+        t = FakeTransport(routes={})
+        c = rc.Checker(t, "http://bus:8377", "http://console:8380",
+                       "http://ws:8378", "KEY", "TOK", "WS-TOK")
+        ok, d = c.check_bus()
+        self.assertFalse(ok)
+        self.assertIn("error", d)
+
+
+class TestTasks(unittest.TestCase):
+    def test_task_counts(self):
+        ok, d = make_checker(healthy_routes(),
+                             tasks=healthy_tasks()).check_tasks()
+        self.assertTrue(ok)
+        self.assertEqual(d["open"], 2)
+        self.assertEqual(d["done"], 2)
+        self.assertEqual(d["cancelled"], 1)
+        self.assertEqual(d["total"], 5)
+
+
+class TestServices(unittest.TestCase):
+    def test_all_up(self):
+        c = make_checker(healthy_routes(), tasks=healthy_tasks(),
+                         tcp={8377: (True, 5), 8378: (True, 4),
+                              8380: (True, 6)})
+        ok, d = c.check_services()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["ghostbus_port"], "8377:open")
+        self.assertEqual(d["fleet-ws_http"], 404)
+        self.assertEqual(d["fleet-console_http"], 200)
+        self.assertEqual(d["ssh"], "skipped")
+
+    def test_port_closed_fails(self):
+        c = make_checker(healthy_routes(), tasks=healthy_tasks(),
+                         tcp={8377: (True, 5), 8378: (False, 9),
+                              8380: (True, 6)})
+        ok, d = c.check_services()
+        self.assertFalse(ok)
+        self.assertEqual(d["fleet-ws_port"], "8378:closed")
+
+    def test_http_status_mismatch_fails(self):
+        routes = healthy_routes()
+        routes["__round_check_probe__"] = {"_http_status": 200}
+        c = make_checker(routes, tasks=healthy_tasks())
+        ok, d = c.check_services()
+        self.assertFalse(ok)
+        self.assertEqual(d["fleet-ws_http"], 200)
+
+
+class TestUsage(unittest.TestCase):
+    def test_fresh_passes(self):
+        ok, d = make_checker(healthy_routes()).check_usage()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["members"], 2)
+        self.assertEqual(d["stale"], [])
+
+    def test_stale_asof_fails(self):
+        # 验收造红：假台账里一个成员 asof 超 24 小时。
+        data = {"members": [
+            {"name": "worker-01", "asof": asof(1)},
+            {"name": "worker-02", "asof": asof(25)}]}
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            path = f.name
+        try:
+            ok, d = make_checker(healthy_routes(),
+                                 usage_file=path).check_usage()
+        finally:
+            os.unlink(path)
+        self.assertFalse(ok)
+        self.assertEqual(d["stale"], ["worker-02"])
+
+    def test_unparseable_asof_is_stale(self):
+        data = {"members": [{"name": "worker-01", "asof": "未知"}]}
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            path = f.name
+        try:
+            ok, d = make_checker(healthy_routes(),
+                                 usage_file=path).check_usage()
+        finally:
+            os.unlink(path)
+        self.assertFalse(ok)
+        self.assertEqual(d["stale"], ["worker-01"])
+
+    def test_parse_asof_formats(self):
+        now = datetime(2026, 12, 4, 17, 12, tzinfo=TZ)
+        self.assertIsNotNone(rc.parse_asof("2026-12-04 14:12 自查"))
+        self.assertIsNotNone(rc.parse_asof("2026-12-02T11:51:38.499Z"))
+        self.assertIsNone(rc.parse_asof("未知"))
+        rep = rc.freshness_report(
+            {"members": [{"name": "a", "asof": "2026-12-04 16:12 自查"}]},
+            now=now)
+        self.assertEqual(rep["stale_members"], [])
+        rep = rc.freshness_report(
+            {"members": [{"name": "a", "asof": "2026-12-03 16:11 自查"}]},
+            now=now)
+        self.assertEqual(rep["stale_members"], ["a"])
+
+
+class TestAlerts(unittest.TestCase):
+    def test_no_pending_critical_passes(self):
+        ok, d = make_checker(healthy_routes()).check_alerts()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["pending_critical"], 0)
+        self.assertEqual(d["alerts_total"], 2)
+
+    def test_pending_critical_fails(self):
+        routes = healthy_routes()
+        routes["/api/alerts"] = {"now": "2026-12-04T09:01:38.007Z",
+                                 "count": 1, "critical": 1, "warning": 0,
+                                 "alerts": [
+                                     {"level": "critical",
+                                      "kind": "member-silent",
+                                      "agent": "worker-01",
+                                      "title": "成员 worker-01 超 40 分钟无动静"}]}
+        ok, d = make_checker(routes).check_alerts()
+        self.assertFalse(ok)
+        self.assertEqual(d["pending_critical"], 1)
+        self.assertEqual(d["pending"],
+                         ["critical:member-silent:worker-01"])
+
+    def test_silenced_critical_not_pending(self):
+        routes = healthy_routes()
+        routes["/api/alerts"] = {"now": "2026-12-04T09:01:38.007Z",
+                                 "count": 1, "critical": 1, "warning": 0,
+                                 "alerts": [
+                                     {"level": "critical",
+                                      "kind": "member-silent",
+                                      "agent": "worker-01",
+                                      "title": "成员 worker-01 超 40 分钟无动静"}]}
+        routes["/api/alerts/silence"] = {"silences": [
+            {"kind": "member-silent", "agent": "worker-01",
+             "until": "2999-01-01T00:00:00Z"}]}
+        ok, d = make_checker(routes).check_alerts()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["pending_critical"], 0)
+        self.assertEqual(d["silenced_critical"], 1)
+
+    def test_fingerprint_matches_alert_push(self):
+        self.assertEqual(
+            rc.alert_fingerprint({"level": "critical", "kind": "task-stuck",
+                                  "agent": "worker-02",
+                                  "title": "任务 #485 卡住"}),
+            "critical:task-stuck:worker-02:485")
+        self.assertEqual(
+            rc.alert_fingerprint({"level": "warning", "kind": "usage-near",
+                                  "agent": "worker-02", "title": "用量 71%"}),
+            "warning:usage-near:worker-02")
+
+
+class TestSeqMatch(unittest.TestCase):
+    def test_match_passes(self):
+        ok, d = make_checker(healthy_routes()).check_seq_match()
+        self.assertTrue(ok)
+        self.assertEqual(d["diff"], 0)
+
+    def test_mismatch_fails(self):
+        routes = healthy_routes()
+        routes["/api/state"] = dict(routes["/api/state"], seq=3080)
+        ok, d = make_checker(routes).check_seq_match()
+        self.assertFalse(ok)
+        self.assertEqual(d["diff"], 4)
+
+
+class TestReview(unittest.TestCase):
+    def test_review_counts(self):
+        ok, d = make_checker(healthy_routes()).check_review()
+        self.assertTrue(ok)
+        self.assertEqual(d["review_pending"], 0)
+        self.assertEqual(d["alerts_total"], 2)
+        self.assertEqual(d["alerts_critical"], 0)
+        self.assertEqual(d["alerts_warning"], 2)
+
+
+class TestRunAll(unittest.TestCase):
+    def test_all_pass_exit_zero(self):
+        c = make_checker(healthy_routes(), tasks=healthy_tasks())
+        results = rc.run_all(c)
+        self.assertEqual(len(results), 7)
+        self.assertTrue(all(r["ok"] for r in results))
+
+    def test_one_fail_makes_exit_one(self):
+        routes = healthy_routes()
+        routes["/api/state"] = dict(routes["/api/state"], seq=1)
+        c = make_checker(routes, tasks=healthy_tasks())
+        results = rc.run_all(c)
+        failed = [r for r in results if not r["ok"]]
+        self.assertEqual([r["num"] for r in failed], ["⑥"])
+        self.assertEqual(len(results), 7)
+
+
+class TestProxy(unittest.TestCase):
+    def test_tunnel_proxy_port_3130(self):
+        old = os.environ.get("HTTPS_PROXY")
+        os.environ["HTTPS_PROXY"] = (
+            "http://user:pass@hatch-egress-proxy:3128")
+        try:
+            self.assertEqual(rc.tunnel_proxy(),
+                             "http://user:pass@hatch-egress-proxy:3130")
+        finally:
+            if old is None:
+                del os.environ["HTTPS_PROXY"]
+            else:
+                os.environ["HTTPS_PROXY"] = old
+
+    def test_no_proxy_returns_none(self):
+        old = os.environ.pop("HTTPS_PROXY", None)
+        try:
+            self.assertIsNone(rc.tunnel_proxy())
+        finally:
+            if old is not None:
+                os.environ["HTTPS_PROXY"] = old
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

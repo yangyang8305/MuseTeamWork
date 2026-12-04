@@ -1753,3 +1753,25 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 18 秒、worker-02 392–436 秒）。headSeq 3072 → 3084。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；总管用量 74% 未到 80% 线，不升级。
 - 完成汇总稿（v53/v54/v55，待主 agent 定夺发送）：控制台三件已完成并部署验证——v53 成员详情页心跳时间线（最近 24 小时采样点、在岗绿点、缺口红段与分钟数）；v54 成员详情页停滞诊断快照（最近 5 份，时间/任务号/触发原因/静默秒数/最后心跳）与用量接近告警指纹带值（清掉 71% 后同值不复现、涨到新值重新出现，现网已证实）；v55 用量到线告警指纹带值（critical 版）。控制台 http://100.126.115.63:8380 可打开，/api/state seq 与中转一致；全套测试 Python 259 项、node verify 408 项、tests 桩合跑 195 项全过。
+
+## 建造（2026-12-04 19:49–20:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v60.md 各项均有证据，无缺口；「交付汇报」一项仍为待办——v53/v54/v55 完成汇总稿待主 agent 定夺发送（本轮新增 v56，汇总范围扩大为 v53–v56，见本轮末尾）。本轮新增 deliveries/v61.md 清单。
+- 本机 VM 本轮初又重启过（uptime 约 1:09，/tmp 的 tunnel.py/askpass.sh 丢失，已从持久副本 cp 回 /tmp 并 chmod 700，SSH 恢复）。
+- 轮次开头验收（上一轮 17:49 派出的 #484/#485，全部按实际产出核对）：
+  - #484（worker-01，批量评审写回超时后读回确认再重试·服务端）：交付两文件字节数与 sha256 均与任务结果回报逐字一致（服务端 202200 字节 bed175cc…、测试 19856 字节 87be4af9…）；与 v55 基线 diff 仅 55 行写回确认相关处（写回抛错后读回确认重试一次、读回 30 秒超时、两次读回失败标“写回未确认”并单列计数），node --check 通过；新测试总管独立复跑 10/10，同套跑 v55 基线 6 项失败（1/2/3/7/8 五项新断言＋第 10 项 diff 对照，杀伤力证实）。已过审。
+  - #485（worker-02，一键轮次自查脚本 round_check2.py）：交付两文件字节数与 sha256 均与任务结果回报逐字一致（脚本 27037 字节 32f15ce6…、测试 12847 字节 f7760c1e…）；测试总管独立复跑 22/22；仓库内现网跑通 7/7 PASS（headSeq 3092、任务 open 0/done 430、用量 3 成员全 fresh、待推 critical 0、控制台 seq 一致、待审 2）；总管自造红核对：假台账 asof 超 24 小时时④ FAIL、exit 1。已过审并入库（round_check2.py、tests/test_round_check2.py）。
+  - 两件评审：经控制台 POST /api/review/bulk 回 200（约 23 秒），两件均 ok、deduped=false；中转核对每件各只有一条 console 号「评审：过审」留言，无重复。
+- 控制台 v56 部署上线（A7A 8380，仅服务端）：部署文件即 #484 交付（202200 字节，sha256 bed175cc…，与 v55 diff 仅 55 行）；部署前现网 server.mjs/console.html md5 与 v55 基线一致无漂移（159d368d…/02b7de77…对应 live md5 f4afde37…/32fa0bdd…），备份 .bak-v56，a7a-put.sh 传完两边 sha 核对，fleet-console 经 sudo -n 重启后 active。现网验收：首页 200（171975 字节，界面未动）、/api/state seq 3092 与中转 headSeq 一致、/api/alerts 2 条 warning（worker-02 71%、chovy 74% 用量接近，指纹带值）、高度检查 --proxy PASS（全部页面 900px）。v56 基线已放中转共享区 server-v56.mjs.b64（sha 与部署文件一致）；仓库 console/server.mjs 已更新为 v56。PRODUCT.md 批量评审写回重试一项已划，缺陷清单该项已闭合。
+- round_check2 的 SSH 路径缺陷（本轮新发现，见 PRODUCT.md 缺陷清单与新队列项）：总管把本机 SSH 公钥装进 A7A radxa 账号 authorized_keys，密钥 SSH 已通（BatchMode 下 systemctl is-active 三服务 active）；但设 FLEET_A7A_SSH_USER=radxa 跑 round_check2 时③ 报 ssh=failed——main(sys.argv[1:]) 收到去掉程序名后的参数，--connect 分发写成 argv[1]=="--connect" 永远进不去，ssh_error 是 argparse 的 usage 文。成员因本机无 a7a.sh、SSH 被拒从未跑通过 SSH 路径，测试里也没有 main() 分发用例（只桩测了 proxy_connect 本体）。另：凭证默认文件名 bus-key.txt / worker-token.txt 与仓库实际 relay-key.txt / chovy-agent-token.txt 不一致。两处已派 #488（worker-02）修，验收交下一轮。注：#485 的验收标准三项（仓库内跑通 7/7、造红 FAIL＋exit 1、测试 ≥8 项）总管均已独立核实通过，SSH 子路径缺陷另立项修，不驳回 #485。
+- 本轮新派任务（两件，均经守门：用量 59%/71% 未超 80%、在岗数分钟前、未停派）：
+  - #487（worker-01，冒烟：fleet-ws 读 smoke-20261204j.txt 回写 sha256）：本轮内已完成并核对通过（总管独立 GET 回写文件内容即源 sha256 4da63f18…，一致；源文件 56 字节未改动），已过审（单件 200，deduped=false，中转一条 verdict 留言）。
+  - #488（worker-02，round_check2 修复：--connect 分发与凭证默认值）：已领取，进行中；验收交下一轮开头。
+- 本轮新功能推进两项：队列「批量评审写回超时后读回确认再重试」随 #484/v56 闭合；队列「一键轮次自查脚本」随 #485 闭合；新提「round_check2 的 --connect 分发与凭证默认值对齐」写进 PRODUCT.md 队列并派 #488 推进。
+- 冒烟测试（真实系统，本轮）：#487 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #486 在 17:49 轮已过审。fleet-ws 双向传文件核 sha256：总管 PUT smoke-20261204j.txt（56 字节）200、GET 读回 sha256 4da63f18…一致。控制台 /api/state seq 3092 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 281 项全过（259→281，新增 tests/test_round_check2.py 22 项）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.2 秒）；tests/ 桩测试合跑 205 项全过 0 失败（170.0 秒；195→205 为新增 tests/test_bulk_review_retry.mjs 10 项）。tests/README.md 对应表与计数已更新。另：合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。注：桩合跑 205 的口径是 node --test 顶层计数，test_bulk_review_retry.mjs 的 10 项各算 1 个顶层测试（与以往 1 个顶层测试内含多项断言的文件不同）。
+- 待审队列：本轮经控制台评审 #484/#485（bulk）与 #487（单件），写回路径；中转每件各一条过审留言，无重复；pending 现为本轮新派的一件（#488 进行中），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 488，open 1（#488 claimed），done 431，cancelled 56。
+- 用量：worker-01 59%（asof 12-04 06:05，约 14 小时）、worker-02 71%（asof 12-04 03:59，约 16 小时），均未超 24 小时；usage_freshness.py 实测无人 stale；总管自己那行 74%（asof 12-04 14:12，约 6 小时）。worker-02 距 80% 线 9 点、距 95% 自动停派线 24 点；总管距 80% 线 6 点。/api/alerts 2 条 warning（用量接近，见上）；alert_push --check：pending 0、0 critical（warning 不推邮件）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console、ghostbus-backup.timer、browser-sync.timer 均为 active，端口 8377/8378/8380 监听中；旧 fleet-browser-status.timer 已停用。三号心跳在走（派发时 worker-01 静默 140 秒、worker-02 244 秒）。headSeq 3092 → 3102。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；总管用量 74% 未到 80% 线，不升级。
+- 完成汇总稿（v53–v56，待主 agent 定夺发送）：控制台四件已完成并部署验证——v53 成员详情页心跳时间线（最近 24 小时采样点、在岗绿点、缺口红段与分钟数）；v54 成员详情页停滞诊断快照（最近 5 份，时间/任务号/触发原因/静默秒数/最后心跳）与用量接近告警指纹带值（清掉 71% 后同值不复现、涨到新值重新出现，现网已证实）；v55 用量到线告警指纹带值（critical 版）；v56 批量评审写回超时后读回确认再重试（写回超时且留言已落地时重试读回、deduped 不重复留言，两次读回失败标“写回未确认”并单列计数，读回超时放宽到 30 秒）。控制台 http://100.126.115.63:8380 可打开，/api/state seq 与中转一致；全套测试 Python 281 项、node verify 408 项、tests 桩合跑 205 项全过。

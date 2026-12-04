@@ -124,6 +124,14 @@
 //   正常改派），到上限后只告警、不再改派；计数由 reassigned 链反推，
 //   不新增持久字段，重启后仍有效。改派成功后与正常改派同一流程：留言→
 //   取消→建任务→审计 task.auto-reassigned→诊断快照→通知原成员停手。
+// 任务 #484：批量评审写回超时后读回确认再重试（见 fetchTaskForReview 的
+//   confirm 分支与 applyReview 的写回失败分支）：写回抛错后读回确认 verdict
+//   时读回失败则重试一次（与 #445 预检重试同法，间隔 500 毫秒）；重试后找
+//   到 verdict 则 deduped=true、只写本地一次、不重复留言；两次读回都失败
+//   则该项为“写回未确认”（不是失败），批量结果带出该状态并记一条可见日
+//   志。读回走 bus_list_tasks，超时由 10 秒放宽到 30 秒——实测中转
+//   bus_list_tasks（485 项、约 1.2MB）三次耗时 3.25/8.71/10.44 秒，一次
+//   超过 10 秒，10 秒对读回偏紧；写回本身仍走 10 秒 busCall 不变。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -218,7 +226,7 @@ function readSecret(file) {
   try { return fs.readFileSync(file, "utf8").trim() || null; }
   catch { return null; }
 }
-async function busCall(tool, args) {
+async function busCall(tool, args, timeoutMs) {
   const key = readSecret(BUS_KEY_FILE);
   const token = readSecret(BUS_TOKEN_FILE);
   if (!key || !token) throw new Error("missing console bus credentials");
@@ -227,7 +235,7 @@ async function busCall(tool, args) {
     headers: { "Content-Type": "application/json", "x-bus-key": key, "x-agent-token": token },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
       params: { name: tool, arguments: { ...args, token } } }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeoutMs || 10000),
   });
   if (!res.ok) throw new Error(`bus ${tool} HTTP ${res.status}`);
   const d = await res.json();
@@ -368,23 +376,30 @@ function hasReviewVerdict(task, verdictLine) {
 // 500 毫秒后）；仍失败时记一条 console.error 可见日志（任务号＋pre-check
 // failed，dedup 未验证）再继续写回，不静默吞掉。写回抛错后的读回确认调用
 // 不传 precheck，保持旧行为（失败即返回 null，不重试、不记日志）。
+// 任务 #484：写回后读回确认也重试一次（applyReview 调 fetchTaskForReview
+// 时传 { confirm: true }），与 #445 预检重试同法：两次读回之间等 500 毫秒；
+// 两次都失败返回 null，调用方按“写回未确认”处理。读回的 bus_list_tasks
+// 用 30 秒超时（见文件头 #484）：实测该调用常近 10 秒、一次 10.44 秒，
+// 10 秒对读回偏紧；写回本身仍走默认 10 秒 busCall。
 async function fetchTaskForReview(id, opts) {
   const precheck = !!(opts && opts.precheck);
-  const attempts = precheck ? 2 : 1;
+  const confirm = !!(opts && opts.confirm);
+  const attempts = (precheck || confirm) ? 2 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
     let found = null;
     try {
-      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT }, 30000);
       const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
       found = tasks.find((x) => Number(x.id) === Number(id)) || null;
     } catch {
-      found = null; // 读回抛错：预检路径重试一次；确认路径直接返回 null
+      found = null; // 读回抛错：预检/确认路径重试一次；旧确认路径直接返回 null
     }
     if (found) return found;
-    if (!precheck) return null;
+    if (!precheck && !confirm) return null;
   }
-  console.error(`review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
+  if (precheck) console.error(`review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
+  else console.error(`review write-back unconfirmed: task:${Number(id)} 写回未确认，读回确认两次均失败`);
   return null;
 }
 // 任务 #455：自动改派写操作超时读回确认（2026-12-03 #452 事故）。
@@ -2338,6 +2353,8 @@ function memberWeekPct(name) {
 // POST /api/review/bulk 共用同一路写回、去重（#433）与审计；单项接口的
 // 请求校验、状态码与成功回包形状保持不变。返回 { id, ok, deduped, error, rec }，
 // rec 只在成功时有值（单项接口回包用）；error 取值与单项接口旧回包一致。
+// 任务 #484：写回未确认时另带 unconfirmed:true 与 status:"写回未确认"
+// （error 为 "review write-back unconfirmed"，不是写回失败）。
 // 批量上限 50 项（REVIEW_BULK_MAX_IDS），逐项结果不中断整批。
 const REVIEW_BULK_MAX_IDS = 50;
 async function applyReview(id, decision, by, note) {
@@ -2382,8 +2399,15 @@ async function applyReview(id, decision, by, note) {
   } catch (e) {
     // 写回失败先读回确认再判 502：busCall 10 秒超时常发生在留言已
     // 落地、响应丢失之后，直接回 502 会让界面重试并写出第二条相同留言。
-    const fresh = await fetchTaskForReview(numId);
+    // 任务 #484：读回确认失败重试一次（见 fetchTaskForReview 的 confirm
+    // 分支）；重试后找到 verdict 则 deduped=true 只写本地；两次读回都
+    // 失败则该项为“写回未确认”，不是失败：不写本地、不重复留言，批量
+    // 结果带出该状态（单条接口回 502 但 error 加以区分，见下）。
+    const fresh = await fetchTaskForReview(numId, { confirm: true });
     if (fresh && hasReviewVerdict(fresh, verdictLine)) return finishReview(true);
+    if (!fresh) {
+      return { id: outId, ok: false, deduped: false, unconfirmed: true, status: "写回未确认", error: "review write-back unconfirmed", rec: null };
+    }
     console.error("review write-back failed:", e.message);
     return { id: outId, ok: false, deduped: false, error: "review write-back failed", rec: null };
   }
@@ -2441,6 +2465,12 @@ const server = http.createServer((req, res) => {
       // 任务 #436：单条评审走共用流程 applyReview
       const r = await applyReview(id, decision, by, note);
       if (!r.ok) {
+        // 任务 #484：写回未确认不是失败，仍回 502 提示调用方核查，但正文
+        // 以 unconfirmed 与 status 加以区分，不与写回失败混同。
+        if (r.unconfirmed) {
+          res.writeHead(502);
+          return res.end(JSON.stringify({ error: r.error, unconfirmed: true, status: "写回未确认" }));
+        }
         const status = r.error === "review write-back failed" ? 502 : 400;
         res.writeHead(status); return res.end(JSON.stringify({ error: r.error }));
       }
@@ -2474,12 +2504,17 @@ const server = http.createServer((req, res) => {
       const results = [];
       for (const rawId of ids) {
         const r = await applyReview(rawId, decision, by, note);
-        results.push({ id: r.id, ok: r.ok, deduped: r.deduped, error: r.error });
+        // 任务 #484：写回未确认的项带出 unconfirmed 与 status，批量结果
+        // 里与成功/失败区分开；不写本地、不重复留言已在 applyReview 内保证。
+        results.push({ id: r.id, ok: r.ok, deduped: r.deduped, error: r.error,
+          ...(r.unconfirmed ? { unconfirmed: true, status: "写回未确认" } : {}) });
       }
       const okCount = results.filter((r) => r.ok).length;
       const dedupCount = results.filter((r) => r.deduped).length;
+      const unconfirmedCount = results.filter((r) => r.unconfirmed).length;
+      const failCount = results.length - okCount - unconfirmedCount;
       appendAudit("review.bulk", "review:bulk",
-        `批量评审${decision === "approved" ? "过审" : "驳回"}：共 ${results.length} 项，成功 ${okCount}，去重 ${dedupCount}，失败 ${results.length - okCount}（任务 ${ids.join("、")}）`, by);
+        `批量评审${decision === "approved" ? "过审" : "驳回"}：共 ${results.length} 项，成功 ${okCount}，去重 ${dedupCount}，未确认 ${unconfirmedCount}，失败 ${failCount}（任务 ${ids.join("、")}）`, by);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ results, decision, by }));
     });
