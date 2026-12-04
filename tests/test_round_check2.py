@@ -4,11 +4,15 @@
 桩中转/桩服务：FakeTransport 按 URL 返回预设 JSON，不触网、不读真实
 凭证。跑法：python3 tests/test_round_check2.py（仓库根目录）。
 """
+import io
 import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -73,6 +77,13 @@ def healthy_routes(now=None):
         "/api/review": {"pending": [], "decided": [],
                         "counts": {"pending": 0, "approved": 422,
                                    "rejected": 5}},
+        "/api/auto-reassign": {"enabled": True, "history": [
+            {"at": asof(1, now), "taskId": 490, "from": "worker-02",
+             "to": "worker-01", "newTaskId": 493,
+             "outcome": "reassigned"},
+            {"at": asof(25, now), "taskId": 488, "from": "worker-02",
+             "to": "worker-01", "newTaskId": None,
+             "outcome": "failed", "step": "cancel"}]},
         "__round_check_probe__": {"_http_status": 404,
                                   "error": "not found"},
     }
@@ -290,7 +301,7 @@ class TestRunAll(unittest.TestCase):
     def test_all_pass_exit_zero(self):
         c = make_checker(healthy_routes(), tasks=healthy_tasks())
         results = rc.run_all(c)
-        self.assertEqual(len(results), 7)
+        self.assertEqual(len(results), 8)
         self.assertTrue(all(r["ok"] for r in results))
 
     def test_one_fail_makes_exit_one(self):
@@ -300,7 +311,103 @@ class TestRunAll(unittest.TestCase):
         results = rc.run_all(c)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑥"])
-        self.assertEqual(len(results), 7)
+        self.assertEqual(len(results), 8)
+
+
+class TestAutoReassign(unittest.TestCase):
+    """#495 第 8 项：最近 24 小时内改派失败且无替代任务判 FAIL。"""
+
+    def _routes(self, history):
+        routes = healthy_routes()
+        routes["/api/auto-reassign"] = {"enabled": True, "history": history}
+        return routes
+
+    def _entry(self, task_id, hours_ago, outcome="failed",
+               new_task_id=None):
+        now = datetime.now(timezone.utc)
+        at = (now - timedelta(hours=hours_ago)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        return {"at": at, "taskId": task_id, "from": "worker-02",
+                "to": "worker-01", "newTaskId": new_task_id,
+                "outcome": outcome}
+
+    def test_recent_failed_no_replacement_fails(self):
+        routes = self._routes([self._entry(488, 1)])
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertEqual(d["failed_no_replacement"], 1)
+        self.assertIn("#488@", d["failed_tasks"])
+
+    def test_old_failed_no_replacement_passes(self):
+        routes = self._routes([self._entry(488, 25)])
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+
+    def test_successful_reassign_passes(self):
+        routes = self._routes(
+            [self._entry(490, 1, outcome="reassigned", new_task_id=493)])
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+
+    def test_failed_with_replacement_passes(self):
+        routes = self._routes(
+            [self._entry(488, 1, outcome="failed", new_task_id=493)])
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+
+    def test_empty_history_passes(self):
+        routes = self._routes([])
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+        self.assertEqual(d["history_total"], 0)
+
+    def test_console_unreachable_fails(self):
+        routes = healthy_routes()
+        del routes["/api/auto-reassign"]
+        ok, d = make_checker(routes).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertIn("/api/auto-reassign", d["error"])
+
+    def test_run_all_reports_item_8_failure(self):
+        routes = self._routes([self._entry(488, 1)])
+        c = make_checker(routes, tasks=healthy_tasks())
+        results = rc.run_all(c)
+        self.assertEqual(len(results), 8)
+        failed = [r for r in results if not r["ok"]]
+        self.assertEqual([r["num"] for r in failed], ["⑧"])
+
+
+class TestSshKeyFlag(unittest.TestCase):
+    """#495：-i 回归——总管 -i 补丁保留：有密钥文件时 ssh 命令含 -i
+    与密钥路径，无密钥文件时不含 -i。"""
+
+    def _ssh_cmd(self, key_exists):
+        fake_run = mock.Mock()
+        fake_run.return_value = mock.Mock(
+            returncode=0, stdout="active active active\n", stderr="")
+        with mock.patch.dict(os.environ,
+                             {"FLEET_A7A_SSH_USER": "radxa"}), \
+                mock.patch("os.path.exists",
+                           return_value=key_exists), \
+                mock.patch.object(rc.subprocess, "run", fake_run):
+            c = make_checker(healthy_routes())
+            detail = c._ssh_service_status()
+        self.assertEqual(detail["ssh"], "ok")
+        return fake_run.call_args[0][0]
+
+    def test_ssh_includes_i_with_key_path_when_key_exists(self):
+        cmd = self._ssh_cmd(key_exists=True)
+        self.assertIn("-i", cmd)
+        key_arg = cmd[cmd.index("-i") + 1]
+        self.assertTrue(key_arg.endswith(".ssh/id_ed25519"), key_arg)
+
+    def test_ssh_omits_i_when_key_missing(self):
+        cmd = self._ssh_cmd(key_exists=False)
+        self.assertNotIn("-i", cmd)
 
 
 class TestProxy(unittest.TestCase):
@@ -361,6 +468,156 @@ class TestConnectDispatch(unittest.TestCase):
     def test_connect_bad_port_returns_2(self):
         self.assertEqual(rc.main(["--connect", "10.0.0.1", "abc"]), 2)
         self.assertEqual(self.calls, [])
+
+
+class _FakePumpSocket:
+    """proxy_connect 泵测试的桩 socket。
+
+    握手阶段先回 CONNECT 200；泵阶段：gate_response_on_wr 为真时，
+    响应只在 shutdown(SHUT_WR) 后才回来（模拟服务端等请求发完才回包），
+    shutdown(SHUT_RDWR) 则直接断掉、响应不再回来。
+    """
+
+    def __init__(self, response=b"HTTP/1.1 403 Forbidden\r\n\r\n",
+                 gate_response_on_wr=True, recv_error=None):
+        self.sent = bytearray()
+        self.shutdowns = []
+        self.response = response
+        self.gate_response_on_wr = gate_response_on_wr
+        self.recv_error = recv_error
+        self._handshake_done = False
+        self._response_done = False
+        self._torn_down = False
+        self._wr_event = threading.Event()
+        self._lock = threading.Lock()
+
+    def sendall(self, data):
+        with self._lock:
+            self.sent += data
+
+    def recv(self, n):
+        if not self._handshake_done:
+            self._handshake_done = True
+            return b"HTTP/1.1 200 Connection Established\r\n\r\n"
+        if self.recv_error is not None:
+            raise self.recv_error
+        if self._torn_down:
+            return b""
+        if self.gate_response_on_wr and not self._wr_event.wait(timeout=10):
+            return b""
+        if self._response_done:
+            return b""
+        self._response_done = True
+        return self.response
+
+    def shutdown(self, how):
+        with self._lock:
+            self.shutdowns.append(how)
+        if how == socket.SHUT_WR:
+            self._wr_event.set()
+        elif how == socket.SHUT_RDWR:
+            self._torn_down = True
+
+
+class _FakeStdinBuffer:
+    """桩 stdin：read1 立刻返回小块数据再 EOF；read() 被调用即失败，
+    以此证明泵没有用“等满 65536 才返回”的阻塞式 read(n)。"""
+
+    def __init__(self, chunks, error_after=None):
+        self._chunks = list(chunks)
+        self._error_after = error_after
+        self._calls = 0
+
+    def read1(self, n):
+        self._calls += 1
+        if self._error_after is not None and self._calls > self._error_after:
+            raise RuntimeError("stdin 桩异常")
+        if self._chunks:
+            return self._chunks.pop(0)
+        return b""
+
+    def read(self, n=-1):
+        raise AssertionError("泵不应调用阻塞式 read(n)：须用 read1/原始读")
+
+
+class _FakeStdio:
+    def __init__(self, buffer):
+        self.buffer = buffer
+
+
+class TestProxyConnectPump(unittest.TestCase):
+    """#492：proxy_connect 的泵修复——小块数据立即转发、stdin EOF 半关、
+    泵异常只记日志不全断。桩 socket/stdin/stdout，不触网。"""
+
+    def setUp(self):
+        self._orig_tunnel_proxy = rc.tunnel_proxy
+        rc.tunnel_proxy = lambda: "http://proxy:3130"
+        self._orig_create_connection = socket.create_connection
+        self._orig_stdin = sys.stdin
+        self._orig_stdout = sys.stdout
+        self._orig_stderr = sys.stderr
+
+    def tearDown(self):
+        rc.tunnel_proxy = self._orig_tunnel_proxy
+        socket.create_connection = self._orig_create_connection
+        sys.stdin = self._orig_stdin
+        sys.stdout = self._orig_stdout
+        sys.stderr = self._orig_stderr
+
+    def _run(self, sock, stdin_buffer):
+        """在线程里跑 proxy_connect（防泵挂住拖垮套件），返回
+        (退出码, stdout 字节, stderr 文本)。"""
+        stdout_buffer = io.BytesIO()
+        socket.create_connection = lambda *a, **k: sock
+        sys.stdin = _FakeStdio(stdin_buffer)
+        sys.stdout = _FakeStdio(stdout_buffer)
+        err = io.StringIO()
+        sys.stderr = err
+        result = {}
+
+        def target():
+            result["rc"] = rc.proxy_connect("10.0.0.1", 80)
+
+        t = threading.Thread(target=target, daemon=True)
+        t.start()
+        t.join(timeout=15)
+        sys.stdin = self._orig_stdin
+        sys.stdout = self._orig_stdout
+        sys.stderr = self._orig_stderr
+        self.assertFalse(t.is_alive(), "proxy_connect 15 秒未返回：泵可能挂住")
+        return result["rc"], stdout_buffer.getvalue(), err.getvalue()
+
+    def test_small_chunk_forwarded_and_response_after_stdin_eof(self):
+        # 仅 26 字节的小块请求：旧代码 read(65536) 会等满才发；
+        # 响应只在 stdin 半关后才回来：旧代码 SHUT_RDWR 会把它断掉。
+        sock = _FakePumpSocket()
+        chunk = b"GET / HTTP/1.0\r\nHost: x\r\n\r\n"
+        code, out, err = self._run(sock, _FakeStdinBuffer([chunk]))
+        self.assertEqual(code, 0)
+        self.assertTrue(bytes(sock.sent).endswith(chunk),
+                        "小块 stdin 数据应立即转发到 socket")
+        self.assertEqual(out, b"HTTP/1.1 403 Forbidden\r\n\r\n")
+        self.assertIn(socket.SHUT_WR, sock.shutdowns)
+        self.assertNotIn(socket.SHUT_RDWR, sock.shutdowns)
+
+    def test_socket_pump_error_only_logs_no_full_shutdown(self):
+        sock = _FakePumpSocket(recv_error=RuntimeError("socket 桩异常"))
+        code, out, err = self._run(
+            sock, _FakeStdinBuffer([b"GET / HTTP/1.0\r\n\r\n"]))
+        self.assertEqual(code, 0)
+        self.assertIn("泵异常", err)
+        self.assertIn(socket.SHUT_WR, sock.shutdowns)
+        self.assertNotIn(socket.SHUT_RDWR, sock.shutdowns)
+
+    def test_stdin_pump_error_only_logs_no_full_shutdown(self):
+        sock = _FakePumpSocket(gate_response_on_wr=False)
+        code, out, err = self._run(
+            sock, _FakeStdinBuffer([b"GET / HTTP/1.0\r\n\r\n"],
+                                   error_after=1))
+        self.assertEqual(code, 0)
+        self.assertIn("泵异常", err)
+        self.assertNotIn(socket.SHUT_RDWR, sock.shutdowns)
+        self.assertEqual(out, b"HTTP/1.1 403 Forbidden\r\n\r\n")
 
 
 class TestCredentialDefaults(unittest.TestCase):

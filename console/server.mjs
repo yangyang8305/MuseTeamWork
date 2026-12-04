@@ -132,6 +132,15 @@
 //   志。读回走 bus_list_tasks，超时由 10 秒放宽到 30 秒——实测中转
 //   bus_list_tasks（485 项、约 1.2MB）三次耗时 3.25/8.71/10.44 秒，一次
 //   超过 10 秒，10 秒对读回偏紧；写回本身仍走 10 秒 busCall 不变。
+// 任务 #493：自动改派取消步读回确认加固（见 fetchTaskForReassign 的
+//   confirm 分支、confirmTaskCancelled 与 runAutoReassign 内取消步）：
+//   修 #488 现网事故——取消步 busCall 10 秒超时后，读回确认（单次、无延迟、
+//   10 秒）赶在取消落地前返回 claimed，误判失败、任务被取消且无替代。
+//   取消步超时后读回确认重试一次、间隔 2 秒、读回超时放宽到 30 秒（与 #484
+//   同法）；两次读回仍未确认取消落地时，再等 5 秒读一次，确认已取消则继续
+//   建新任务；三次读回均未确认时 history 记 failed（step=cancel），并写一
+//   份诊断快照进 fleet-ws diagnosis/（字段与成功快照相同，newTaskId 为 null）。
+//   只动取消步与读回确认，不动评审写回路径与留言、建任务步。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -419,24 +428,48 @@ async function fetchTaskForReview(id, opts) {
 // 任务步失败时原任务已被取消，history 里写明 step=create 供事后追查），
 // history 记一条 failed，不重复留言；成功后原有审计、快照、通知流程不变。
 // 读回本身失败时按真失败处理（无法确认已落地，不可按成功继续）。
+// 任务 #493：取消确认读回（{ confirm: true }）——取消步超时后的读回确认
+// 重试一次、间隔 2 秒、读回超时放宽到 30 秒（与 #484 同法）；与 #445
+// 预检重试的区别：确认要等取消落地，找到任务但仍是 claimed 时也重试，
+// 而不是找到即返回。{ longTimeout: true } 为单次读回、30 秒超时，供
+// 两次确认未果后、等 5 秒再读一次时用（见 confirmTaskCancelled）。
 async function fetchTaskForReassign(id, opts) {
   const precheck = !!(opts && opts.precheck);
-  const attempts = precheck ? 2 : 1;
+  const confirm = !!(opts && opts.confirm);
+  const longTimeout = confirm || !!(opts && opts.longTimeout);
+  const attempts = (precheck || confirm) ? 2 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+    if (attempt > 0) await new Promise((r) => setTimeout(r, confirm ? 2000 : 500));
     let found = null;
     try {
-      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });
+      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT },
+        longTimeout ? 30000 : undefined);
       const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
       found = tasks.find((x) => Number(x.id) === Number(id)) || null;
     } catch {
-      found = null; // 读回抛错：预检路径重试一次；确认路径直接返回 null
+      found = null; // 读回抛错：预检/确认路径重试一次；旧确认路径直接返回 null
     }
-    if (found) return found;
-    if (!precheck) return null;
+    if (found) {
+      // 确认路径：找到但仍未取消时继续重试（取消落地慢于首次读回是 #488
+      // 事故的直接原因）；最后一轮仍未取消时把找到的任务原样返回，调用方
+      // 按“未确认”处理。
+      if (confirm && found.status !== "cancelled" && attempt + 1 < attempts) continue;
+      return found;
+    }
+    if (!precheck && !confirm) return null;
   }
-  console.error(`auto-reassign pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
+  if (precheck) console.error(`auto-reassign pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);
   return null;
+}
+// 任务 #493：取消落地三读回确认（#488 现网事故）：取消步超时后先读回确认
+// 两次（间隔 2 秒、30 秒超时）；两次仍未确认取消落地时，再等 5 秒读一次；
+// 三次读回均未确认才按真失败处理。返回 true 表示已确认取消落地。
+async function confirmTaskCancelled(id) {
+  const first = await fetchTaskForReassign(id, { confirm: true });
+  if (first && first.status === "cancelled") return true;
+  await new Promise((r) => setTimeout(r, 5000));
+  const third = await fetchTaskForReassign(id, { longTimeout: true });
+  return !!(third && third.status === "cancelled");
 }
 async function fetchBusTaskList() {
   try {
@@ -2201,6 +2234,9 @@ async function runAutoReassign() {
       // 取消可能报错；读回确认已取消就直接往下走）。取消抛错后同样读回
       // 确认：取消已落地时仍要建新任务（#452 事故：第四轮取消超时、取消
       // 实际已落地，代码按失败 continue，没建新任务，原任务被取消且无替代）。
+      // 任务 #493：取消抛错后的读回确认改为三读回（见 confirmTaskCancelled）——
+      // 两次确认（间隔 2 秒、30 秒超时）仍未确认时再等 5 秒读一次；三次均未
+      // 确认才按真失败处理，并写一份诊断快照（newTaskId 为 null）供追查。
       // 读回确认取消没落地、或读回本身失败时按真失败处理：不建新任务，
       // 原任务保持原状。
       let cancelled = false;
@@ -2211,12 +2247,16 @@ async function runAutoReassign() {
           await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id: t.id });
           cancelled = true;
         } catch (e) {
-          const fresh = await fetchTaskForReassign(t.id);
-          if (fresh && fresh.status === "cancelled") cancelled = true;
+          if (await confirmTaskCancelled(t.id)) cancelled = true;
           else {
             console.error("auto-reassign cancel failed:", e.message);
             pushAutoReassignFailed(state, { at, taskId: t.id, from, to: target,
               reason, condition, step: "cancel", error: e.message });
+            // 任务 #493：取消真失败也写诊断快照（字段与成功快照相同，
+            // newTaskId 为 null），供事后追查；快照失败不阻断失败处理本身
+            // （writeDiagnosisSnapshot 内部消化错误，只记审计与日志）。
+            await writeDiagnosisSnapshot(d, { agent: from || t.assignee, taskId: t.id,
+              trigger: condition, nowMs: Date.now(), newTaskId: null, to: target, reason });
             changed = true;
             results.push({ taskId: t.id, outcome: "failed", condition, step: "cancel", reason: e.message });
             continue;

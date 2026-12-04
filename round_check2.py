@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""round_check2.py - 一键轮次自查：一次跑完七项只读核对。
+"""round_check2.py - 一键轮次自查：一次跑完八项只读核对。
 
 检查项（逐项打印 PASS/FAIL 与关键数字，任一项红则 exit 非零）：
   ① 中转 headSeq 与事件
@@ -9,6 +9,8 @@
   ⑤ alert_push.py --check 待推 critical 数
   ⑥ 控制台 /api/state seq 与中转 headSeq 一致
   ⑦ 控制台待审 pending 数与 /api/alerts 条数
+  ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
+     且 newTaskId 为空的改派记录（丢任务），有则 FAIL
 
 只读不写，不派任务、不发邮件、不改任何文件。
 
@@ -19,7 +21,7 @@
                     [--console-url http://100.126.115.63:8380]
                     [--fleet-ws-url http://100.126.115.63:8378]
 
-退出码：0 = 七项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
+退出码：0 = 八项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
 凭证只在运行时从文件读（与 fleet_state.py / watch2.py 同款）：
   中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt
@@ -220,23 +222,35 @@ def proxy_connect(host, port):
               + resp.split(b"\r\n", 1)[0].decode("latin1"), file=sys.stderr)
         return 2
 
-    def pump(src, dst):
+    def pump(src, dst, stdin_pump=False):
+        clean_eof = False
         try:
             while True:
-                data = src.recv(65536) if hasattr(src, "recv") else \
-                    src.read(65536)
+                if hasattr(src, "recv"):
+                    data = src.recv(65536)
+                elif hasattr(src, "read1"):
+                    # 单次原始读：有数据立刻返回，不等凑满 65536。
+                    # 旧代码用 BufferedReader.read(65536)，会等满才返回，
+                    # ssh 的约 1KB KEXINIT 因此发不出去。
+                    data = src.read1(65536)
+                else:
+                    data = src.read(65536)
                 if not data:
+                    clean_eof = True
                     break
                 if hasattr(dst, "sendall"):
                     dst.sendall(data)
                 else:
                     dst.write(data)
                     dst.flush()
-        except Exception:
-            pass
-        finally:
+        except Exception as e:
+            # 任一泵线程异常只记日志，不直接全断 socket。
+            print(f"round_check2: 泵异常: {e}", file=sys.stderr)
+        if stdin_pump and clean_eof:
+            # stdin EOF：只半关写方向，继续把 socket 读空再退出。
+            # 旧代码在此 shutdown(SHUT_RDWR)，响应没回来就没了。
             try:
-                sock.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_WR)
             except Exception:
                 pass
 
@@ -244,7 +258,7 @@ def proxy_connect(host, port):
     t1 = threading.Thread(target=pump, args=(sock, sys.stdout.buffer),
                           daemon=True)
     t2 = threading.Thread(target=pump, args=(sys.stdin.buffer, sock),
-                          daemon=True)
+                          kwargs={"stdin_pump": True}, daemon=True)
     t1.start()
     t2.start()
     t1.join()
@@ -271,6 +285,26 @@ def parse_asof(value):
                         int(minute), int(second or 0), tzinfo=TZ)
     except ValueError:
         return None
+
+
+def _parse_history_time(value):
+    """解析 /api/auto-reassign history 的 at：ISO 8601 UTC（带 Z/毫秒）
+    优先；其它格式回落到 parse_asof。返回 UTC 感知时间，解析失败为 None。
+    注意：不能直接把带 Z 的时间按 parse_asof 当 JST 解，那会偏 9 小时，
+    24 小时窗口的边界会判错。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        pass
+    parsed = parse_asof(value)
+    if parsed is not None:
+        return parsed.astimezone(timezone.utc)
+    return None
 
 
 def _asof_of(entry):
@@ -407,6 +441,7 @@ class Checker:
         self._alerts = None
         self._silences = None
         self._review = None
+        self._auto_reassign = None
 
     def bus_headers(self):
         return {"x-bus-key": self.key, "x-agent-token": self.token}
@@ -442,6 +477,12 @@ class Checker:
         if self._review is None:
             self._review = self.t.get_json(self.console_url + "/api/review")
         return self._review
+
+    def auto_reassign(self):
+        if self._auto_reassign is None:
+            self._auto_reassign = self.t.get_json(
+                self.console_url + "/api/auto-reassign")
+        return self._auto_reassign
 
     # ① 中转 headSeq 与事件
     def check_bus(self):
@@ -520,7 +561,13 @@ class Checker:
         if not user:
             return {"ssh": "skipped",
                     "ssh_note": "未设 FLEET_A7A_SSH_USER，服务状态以端口+HTTP 为准"}
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+        # 总管侧补丁（2026-12-04 23:49 轮）：ssh 按 passwd 家目录（root 为 /root）
+        # 找默认密钥，不认 $HOME；本机密钥在 /home/hatch/.ssh 下，不显式 -i
+        # 就找不到密钥而报 Permission denied。密钥存在时显式 -i，不存在时
+        # 保持原行为。
+        key = os.path.expanduser("~/.ssh/id_ed25519")
+        extra = ["-i", key] if os.path.exists(key) else []
+        cmd = ["ssh"] + extra + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                "-o", "StrictHostKeyChecking=accept-new",
                "-o", f"ProxyCommand={sys.executable} {os.path.abspath(__file__)}"
                      " --connect %h %p",
@@ -607,6 +654,33 @@ class Checker:
         }
 
 
+    # ⑧ 控制台自动改派 history：最近 24 小时内改派失败且无替代任务
+    def check_auto_reassign(self, now=None):
+        now = now or datetime.now(timezone.utc)
+        try:
+            data = self.auto_reassign()
+        except CannotRun as e:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: {e}"}
+        history = data.get("history", []) if isinstance(data, dict) else []
+        failed = []
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("outcome") != "failed":
+                continue
+            if entry.get("newTaskId"):
+                continue  # 已有替代任务，不算丢任务
+            at = _parse_history_time(entry.get("at"))
+            if at is not None and (now - at).total_seconds() > STALE_HOURS * 3600:
+                continue  # 24 小时外的失败记录不判红
+            failed.append(f"#{entry.get('taskId')}@{entry.get('at')}")
+        detail = {"failed_no_replacement": len(failed),
+                  "history_total": len(history)}
+        if failed:
+            detail["failed_tasks"] = ", ".join(failed)
+        return len(failed) == 0, detail
+
+
 CHECKS = [
     ("①", "中转 headSeq 与事件", "check_bus"),
     ("②", "中转任务计数", "check_tasks"),
@@ -615,6 +689,7 @@ CHECKS = [
     ("⑤", "待推 critical", "check_alerts"),
     ("⑥", "控制台 seq 一致", "check_seq_match"),
     ("⑦", "待审与告警条数", "check_review"),
+    ("⑧", "改派失败丢任务", "check_auto_reassign"),
 ]
 
 
@@ -655,7 +730,7 @@ def main(argv):
             return 2
         return proxy_connect(argv[1], port)
 
-    ap = argparse.ArgumentParser(description="一键轮次自查（七项只读核对）")
+    ap = argparse.ArgumentParser(description="一键轮次自查（八项只读核对）")
     ap.add_argument("--json", action="store_true", help="只输出 JSON 报告")
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--usage-file", default=None,
