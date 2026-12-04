@@ -10,7 +10,9 @@
   ⑥ 控制台 /api/state seq 与中转 headSeq 一致
   ⑦ 控制台待审 pending 数与 /api/alerts 条数
   ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
-     且 newTaskId 为空的改派记录（丢任务），有则 FAIL
+     且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若有 console
+     在该失败之后建出、同标题的替代任务，即视为已有替代，不判 FAIL；
+     只有确实无替代的才判 FAIL 并打印任务号与时间
 
 只读不写，不派任务、不发邮件、不改任何文件。
 
@@ -442,6 +444,7 @@ class Checker:
         self._silences = None
         self._review = None
         self._auto_reassign = None
+        self._bus_tasks = None
 
     def bus_headers(self):
         return {"x-bus-key": self.key, "x-agent-token": self.token}
@@ -483,6 +486,14 @@ class Checker:
             self._auto_reassign = self.t.get_json(
                 self.console_url + "/api/auto-reassign")
         return self._auto_reassign
+
+    def bus_tasks(self):
+        """中转任务表（bus_list_tasks 全量，缓存一次）。"""
+        if self._bus_tasks is None:
+            data = self.t.mcp(self.bus_url, "bus_list_tasks",
+                              {"token": self.token}, self.key, self.token)
+            self._bus_tasks = data.get("tasks", [])
+        return self._bus_tasks
 
     # ① 中转 headSeq 与事件
     def check_bus(self):
@@ -654,7 +665,9 @@ class Checker:
         }
 
     # ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
-    #    且 newTaskId 为空的改派记录（丢任务），有则 FAIL 并打印任务号与时间
+    #    且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若存在由
+    #    console 在该失败记录之后建出、同标题的任务，即视为已有替代，不
+    #    判 FAIL；只有确实无替代的才判 FAIL 并打印任务号与时间
     def check_auto_reassign(self, now=None):
         now = now or datetime.now(timezone.utc)
         try:
@@ -673,7 +686,7 @@ class Checker:
             return False, {"error": "控制台 /api/auto-reassign 返回格式异常"}
         if not isinstance(history, list):
             return False, {"error": "控制台 /api/auto-reassign history 非列表"}
-        failed = []
+        candidates = []
         for entry in history:
             if not isinstance(entry, dict):
                 continue
@@ -684,12 +697,62 @@ class Checker:
             at = _parse_history_time(entry.get("at"))
             if at is not None and (now - at).total_seconds() > STALE_HOURS * 3600:
                 continue  # 24 小时外的失败记录不判红
+            candidates.append((entry, at))
+        if not candidates:
+            return True, {"failed_no_replacement": 0,
+                          "history_total": len(history)}
+        try:
+            tasks = self.bus_tasks()
+        except CannotRun as e:
+            return False, {"error": f"中转任务表不可达: {e}"}
+        by_id = {}
+        for t in tasks:
+            if isinstance(t, dict) and t.get("id") is not None:
+                by_id[t.get("id")] = t
+        failed = []
+        replaced = 0
+        for entry, at in candidates:
+            if _has_console_replacement(by_id, entry.get("taskId"), at):
+                replaced += 1
+                continue
             failed.append(f"#{entry.get('taskId')}@{entry.get('at')}")
         detail = {"failed_no_replacement": len(failed),
-                  "history_total": len(history)}
+                  "history_total": len(history),
+                  "replaced": replaced}
         if failed:
             detail["failed_tasks"] = ", ".join(failed)
         return len(failed) == 0, detail
+
+
+def _has_console_replacement(by_id, task_id, failed_at):
+    """失败任务在中转任务表里是否有 console 建出的同标题替代任务。
+
+    以失败任务本身的标题为准：替代任务须由 console 建出、标题相同、
+    建出时间晚于失败记录时间。原任务不在表里（标题未知）或时间无法
+    解析时，保守地视为无替代。
+    """
+    original = by_id.get(task_id)
+    if not isinstance(original, dict):
+        return False
+    title = original.get("title")
+    if not title:
+        return False
+    for t in by_id.values():
+        if not isinstance(t, dict):
+            continue
+        if t.get("id") == task_id:
+            continue
+        if t.get("from") != "console":
+            continue
+        if t.get("title") != title:
+            continue
+        created = _parse_history_time(t.get("createdAt"))
+        if created is None:
+            continue
+        if failed_at is not None and created <= failed_at:
+            continue
+        return True
+    return False
 
 
 CHECKS = [

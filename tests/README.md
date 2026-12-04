@@ -139,3 +139,5 @@ Python 全套 202 项全过（`python3 -m unittest discover -s tests`，OK，本
 - 分批复核清单须经 comm 核对无重叠、并集等于全部文件；三次连续单次全量计数稳定、无失败，才算口径固定。
 
 2026-12-05 05:49 轮：Python 全套 304 项全过（93.1 秒，本轮无新增 Python 测试），node verify 408 项全过 0 失败（20.3 秒），tests/ 桩测试合跑单次全量 220 项、219 通过、1 失败（203.6 秒；test_console_heartbeat_timeline.mjs 第 11 项：夹具 tests/fixtures/heartbeat-log.json 老化，窗口内 worker-01 行数 89、守卫要求大于 100，#508 已派修，测试内重基线）。合跑快照照例还原，不入库。另：count-caliber-report.md（#504 交付，10164 字节，sha256 7f8a6092…）已入库；#505 由 worker-02 自己完成（50/359 版报告待上传核对后评审）。
+
+2026-12-05 07:49 轮：Python 全套 309 项全过（91.5 秒；304→309 为 #509 版 tests/test_round_check2.py 45→50 项：新增第 8 项交叉核对桩测试 5 项），node verify 408 项全过 0 失败（19.6 秒），tests/ 桩测试合跑单次全量 220 项全过 0 失败（200.3 秒；05:49 轮的 1 项失败已由 #510 修掉——tests/test_console_heartbeat_timeline.mjs 第 11 项夹具加载处整体平移重基线，独立复跑 12/12）。count-caliber-report.md 已换为 #505 的 50/359 版（15004 字节，sha256 8db93bea…）。合跑快照照例还原，不入库。

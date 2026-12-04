@@ -358,6 +358,62 @@ class TestAutoReassign(unittest.TestCase):
         self.assertTrue(ok, d)
         self.assertEqual(d["failed_no_replacement"], 0)
 
+    def _task(self, task_id, title, frm, hours_ago):
+        now = datetime.now(timezone.utc)
+        created = (now - timedelta(hours=hours_ago)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        return {"id": task_id, "title": title, "from": frm,
+                "status": "done", "createdAt": created}
+
+    def test_failed_with_console_replacement_passes(self):
+        # #503 失败 1 小时前；#504 由 console 在失败后建出、同标题 → PASS
+        routes = self._routes([self._entry(503, 1)])
+        tasks = [self._task(503, "tests合跑计数口径固定", "chovy", 3),
+                 self._task(504, "tests合跑计数口径固定", "console", 0.5)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+        self.assertEqual(d["replaced"], 1)
+
+    def test_failed_without_console_replacement_fails(self):
+        # #488 失败 1 小时前；#489 是人工补发（from 非 console 且标题不同）
+        # → 不是 console 替代，仍判 FAIL
+        routes = self._routes([self._entry(488, 1)])
+        tasks = [self._task(488, "round_check2 修复", "chovy", 3),
+                 self._task(489, "round_check2 修复接续", "chovy", 0.5)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertEqual(d["failed_no_replacement"], 1)
+        self.assertIn("#488@", d["failed_tasks"])
+
+    def test_failed_over_24h_passes(self):
+        # 24 小时外的失败记录不判红（即使表里有 console 同标题任务）
+        routes = self._routes([self._entry(488, 25)])
+        tasks = [self._task(488, "round_check2 修复", "chovy", 30),
+                 self._task(489, "round_check2 修复", "console", 24.5)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+
+    def test_successful_reassign_with_tasks_passes(self):
+        # 成功改派（outcome=reassigned）不判红
+        routes = self._routes(
+            [self._entry(490, 1, outcome="reassigned", new_task_id=493)])
+        tasks = [self._task(490, "旧任务", "worker-02", 3),
+                 self._task(493, "旧任务", "console", 0.5)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["failed_no_replacement"], 0)
+
+    def test_console_unreachable_with_tasks_fails(self):
+        # 控制台 /api/auto-reassign 不可达判 FAIL
+        routes = healthy_routes()
+        del routes["/api/auto-reassign"]
+        tasks = [self._task(488, "round_check2 修复", "chovy", 3)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertIn("/api/auto-reassign", d["error"])
+
     def test_empty_history_passes(self):
         routes = self._routes([])
         ok, d = make_checker(routes).check_auto_reassign()

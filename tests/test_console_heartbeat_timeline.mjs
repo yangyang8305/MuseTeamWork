@@ -257,9 +257,22 @@ test("损坏行跳过：垃圾行与缺 at 的行不计入", async () => {
 
 test("交付夹具点数一致：时间线点数与夹具内窗口内采样数一致", async () => {
   const fixtureText = fs.readFileSync(FIXTURE_SRC, "utf8");
-  fs.writeFileSync(logFile, fixtureText);
-  const rows = fixtureText.split("\n").filter((l) => l.trim())
+  // 夹具是固定快照：加载时把各时间戳整体重基线到以现在结束（相对间隔
+  // 不变，行数不变），避免快照随时间流逝滑出 24 小时窗口；断言与阈值不动。
+  const parsed = fixtureText.split("\n").filter((l) => l.trim())
     .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((s) => s && Number.isFinite(Date.parse(s.at || "")));
+  const latest = parsed.length ? Math.max(...parsed.map((s) => Date.parse(s.at))) : 0;
+  const shift = latest ? Date.now() - latest : 0;
+  const rebased = parsed.map((s) => {
+    const row = { ...s, at: iso(Date.parse(s.at) + shift) };
+    if (typeof s.lastSeenAt === "string") {
+      row.lastSeenAt = iso(Date.parse(s.lastSeenAt) + shift);
+    }
+    return row;
+  });
+  fs.writeFileSync(logFile, rebased.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const rows = rebased
     .filter((s) => s && s.name === "worker-01" && Date.parse(s.at || 0) >= Date.now() - 24 * 3600 * 1000);
   const r = await getMember("worker-01");
   assert.equal(r.json.heartbeatTimeline.length, rows.length);
