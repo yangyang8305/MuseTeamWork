@@ -2,6 +2,8 @@
 //
 // 用 /opt/meta-chromium/chrome headless + CDP 打开现网控制台，只读操作为主：
 //   1) 11 个 nav tab 逐个点开：不断言具体文案，只断言页面不白屏且对应 pane 可见；
+//      量取前等 pane 数据回填就绪（waitPaneReady，#532 加固：首屏异步数据
+//      未到时骨架文本仅 43 字会偶发失败；断言 textLen > 50 本身未动）；
 //   2) 抽屉开关（点任务卡片/消息打开，再点关闭与 Esc 关闭）；
 //   3) 筛选/分页控件存在且操作后不报错（看板成员筛选与搜索、待审区搜索、收件箱翻页）；
 //   4) 全程收集 console errors 与 pageerror（未捕获 JS 异常），逐页记录。
@@ -272,6 +274,20 @@ class CDP {
       await sleep(300);
     }
   }
+  // 等 pane 数据就绪：首屏 /api/state 回填是异步的，固定 sleep 会在数据
+  // 到达前量取（总览骨架仅 43 字 < 50），造成偶发失败。轮询到文本长度
+  // 超过断言阈值（>50）或 10 秒超时才量取；断言本身（textLen > 50）不动。
+  async waitPaneReady(tab, timeoutMs = 10000) {
+    const expr = `(function(){ const p = document.querySelector('.page[data-pane="${tab}"]'); return p ? (p.innerText || '').trim().length : -1; })()`;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      let len = -1;
+      try { len = await this.evalJs(expr, 5000); } catch { /* retry */ }
+      if (len > 50) return len;
+      if (Date.now() > deadline) return len;
+      await sleep(250);
+    }
+  }
   close() { try { this.ws.close(); } catch {} }
 }
 
@@ -317,14 +333,7 @@ async function main() {
         bodyText: (document.body ? document.body.innerText : '').slice(0, 300) }; })()`).catch(() => ({}));
       fail(`等待超时：控制台加载完成且导航出现；诊断=${JSON.stringify(diag)}`);
     }
-    await sleep(1500); // 首屏请求已发；再等总览 pane 真有内容才开始逐页
-    // （2026-12-03 05:49 轮：固定 1500ms 在首填慢时不够，总览 pane 仍是
-    // 空态 textLen=44 而误判 FAIL；改为按条件等，最长 30 秒，总览内容
-    // 与 v42/v43 源码无关，纯属首填耗时波动。）
-    await cdp.waitFor(
-      `(function(){ const p = document.querySelector('.page[data-pane="overview"]');
-        return !!p && (p.innerText || '').trim().length > 50; })()`,
-      "总览 pane 首填出内容", 30000);
+    await sleep(1500); // 等首屏 /api/state 等请求回填
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
     if (navCount !== 11) fail(`导航 tab 数量异常：期望 11，实际 ${navCount}`);
@@ -336,7 +345,7 @@ async function main() {
       const clicked = await cdp.evalJs(
         `(function(){ const el = document.querySelector('[data-tab="${tab}"]'); if (!el) return false; el.click(); return true; })()`);
       if (!clicked) { results.tabs.push({ tab, ok: false, reason: "无对应 nav 按钮" }); continue; }
-      await sleep(900);
+      await cdp.waitPaneReady(tab); // 等该页数据回填就绪再量取，代替固定 sleep(900)
       const pane = await cdp.evalJs(`(function(){
         const p = document.querySelector('.page[data-pane="${tab}"]');
         if (!p) return { found: false };
