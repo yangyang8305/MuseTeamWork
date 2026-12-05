@@ -141,6 +141,14 @@
 //   建新任务；三次读回均未确认时 history 记 failed（step=cancel），并写一
 //   份诊断快照进 fleet-ws diagnosis/（字段与成功快照相同，newTaskId 为 null）。
 //   只动取消步与读回确认，不动评审写回路径与留言、建任务步。
+// 任务 #534：控制台自动改派走用量守门（见 autoReassignUsageExcluded 与
+//   onDutyWorkers）：自动改派挑目标时排除本周用量 ≥ alert_at_pct
+//   （usage.json 的 alert_at_pct，缺省 80）的成员，与 fleet_send.py 派活
+//   守门同一口径（#529→#532 改派链里 worker-02 用量 81% 仍被两次选为
+//   改派目标）；只剩超线成员时 targets 为空，走原有“无在岗成员只告警
+//   不改派”分支；usage.json 读失败时按原有行为放行并记一条 console.error
+//   可见日志，不阻断改派。只动自动改派目标选择：不改模板派发与手动改派、
+//   不动 95% 自动停派逻辑、不动告警计算。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -1867,13 +1875,45 @@ function writeAutoReassign(state) {
 function autoReassignHistory(state) {
   return state.history.slice().reverse();
 }
+// 任务 #534：自动改派用量守门——读 usage.json，返回本周用量已到警戒线
+// （week_pct ≥ alert_at_pct，缺省 80）的成员名集合，自动改派挑目标时
+// 排除，与 fleet_send.py 派活守门同一口径。usage.json 读失败（缺失、
+// 解析失败或形状不对）时按原有行为放行：返回 null（不排除任何成员）
+// 并记一条 console.error 可见日志，不阻断改派。成员无用量记录或
+// week_pct 非数字时无法判定已到线，按未到线处理（与 memberWeekPct
+// 返回 null 的口径一致）。这里不用 readUsage：它吞掉读失败并返回空
+// 成员表，分不清“文件坏了”与“没人超线”，守门需要读失败时留日志。
+function autoReassignUsageExcluded() {
+  let usage;
+  try {
+    usage = JSON.parse(fs.readFileSync(USAGE_FILE, "utf8"));
+  } catch (e) {
+    console.error("auto-reassign usage gate: usage.json 读取失败，按原有行为放行（不排除任何成员）:", e.message);
+    return null;
+  }
+  if (!usage || typeof usage !== "object" || !Array.isArray(usage.members)) {
+    console.error("auto-reassign usage gate: usage.json 形状不对（members 不是数组），按原有行为放行（不排除任何成员）");
+    return null;
+  }
+  const alertAt = typeof usage.alert_at_pct === "number" && usage.alert_at_pct > 0
+    ? usage.alert_at_pct : 80;
+  const excluded = new Set();
+  for (const m of usage.members) {
+    if (m && typeof m.name === "string" && typeof m.week_pct === "number"
+      && m.week_pct >= alertAt)
+      excluded.add(m.name);
+  }
+  return excluded;
+}
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
 // 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
 // 它只发心跳、永远不会领取任务，不能当改派目标；测试桩成员同样排除
 // （任务 #348：stub-bot-341 只答算术题，误派后任务卡死）；停派成员同样排除
-// （任务 #363：已暂停派活的成员不接自动改派）；候选只剩它
+// （任务 #363：已暂停派活的成员不接自动改派）；本周用量到警戒线的成员
+// 同样排除（任务 #534：见 autoReassignUsageExcluded）；候选只剩它
 // 们时视为无在岗成员。
 function onDutyWorkers(d, now, exclude) {
+  const usageExcluded = autoReassignUsageExcluded();
   const active = {};
   for (const t of d.tasks || []) {
     if (t.status === "queued" || t.status === "claimed") {
@@ -1882,7 +1922,7 @@ function onDutyWorkers(d, now, exclude) {
     }
   }
   return (d.agents || [])
-    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !isStubMember(a) && !isDispatchPaused(a.name) && !exclude.has(a.name))
+    .filter((a) => a.role === "worker" && a.name !== CONSOLE_AGENT && !isArchived(a) && !isStubMember(a) && !isDispatchPaused(a.name) && !(usageExcluded && usageExcluded.has(a.name)) && !exclude.has(a.name))
     .filter((a) => {
       const last = Date.parse(a.lastSeenAt || 0);
       return Number.isFinite(last) && last > 0 && now - last <= AUTO_REASSIGN_PRESENT_MS;

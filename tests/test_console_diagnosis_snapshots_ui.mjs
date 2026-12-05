@@ -87,8 +87,12 @@ test("有快照：渲染标题与 3 行", () => {
 
 test("每行显示时间", () => {
   const out = render(memberWithSnaps);
-  // jst() 用 Asia/Tokyo 输出本地时间，至少应出现年月日
-  assert.match(out, /2026\/12\/4|2026\/12\/3/, "时间未按 JST 渲染");
+  // jst() 用 Asia/Tokyo 输出本地时间：期望日期按夹具第一份的 at 实时算，不写死日期
+  //（写死 2026/12/4 之类会随日历过期而误红，与“测试把现网数值写死”同类教训）
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric" }).formatToParts(new Date(SNAPSHOTS[0].at));
+  const get = (t) => parts.find((p) => p.type === t).value;
+  const ymd = `${get("year")}/${get("month")}/${get("day")}`;
+  assert.ok(out.includes(ymd), `时间未按 JST 渲染，应含 ${ymd}`);
 });
 
 test("显示任务号", () => {
