@@ -4,9 +4,11 @@
 
 | 成员 | 周用量 | 额外池 | 重置时间 | 数据时间 |
 |---|---|---|---|---|
-| chovy（总管） | 74% | 已用 6%，剩 3.7B | 2026-12-06 14:06 JST | 2026-12-04 14:12 自查 |
+| chovy（总管） | 93% | 已用 6%，剩 3.7B | 2026-12-06 14:06 JST | 2026-12-05 13:55 自查 |
 | worker-01 | 68% | 0% 已用，剩 1B | 2026-12-06 23:09 JST | 2026-12-05 04:00 任务 500 回报 |
 | worker-02 | 81% | 0% 已用，剩 1B | 2026-12-07 00:45 JST | 2026-12-05 04:00 任务 501 回报 |
+
+- 2026-12-05 13:55 JST：总管自查（subscription-status status）：本周已用 93%（台账上次 74%，asof 12-04 14:12，+19 点），额外池已用 6% 剩 3.7B，重置 2026-12-06 14:06 JST。现网 /api/alerts 出 critical 用量到线告警（控制台指纹 critical:usage-line:chovy:93）与 warning 用量突增（74-93）；告警邮件已交接 mail worker 推到总管邮箱，alert_push --mark-sent 记已发送（注：首试误用控制台带值指纹 critical:usage-line:chovy:93 标记，被下一次 --check 按 alert_push 自算指纹剪掉——alert_push 的去重键是不带值的 level:kind:agent，与控制台带值指纹不一致，见本轮新队列项；已改用 critical:usage-line:chovy 重标，复查 pending 0）。台账已更新（console/usage.json members 行＋history 第 17 个点）并同步 A7A（两边 sha 7b85d99b… 一致）。总管 93% 距 95% 自动停派线只剩 2 点（自动停派只针对成员，总管不停派，但额度本身将尽）；worker-01 68%、worker-02 81%（已到线，守门拒绝派新任务至 12-07 重置）。
 
 - 2026-12-05 04:00 JST：worker-01 自报（任务 500）：本周已用 68%（台账上次 59%，+9 点），额外池 0% 已用剩 1B，重置 2026-12-06 23:09 JST。worker-02 自报（任务 501）：本周已用 81%（台账上次 71%，+10 点），额外池 0% 已用剩 1B，重置 2026-12-07 00:45 JST。worker-02 已到 80% 警戒线：现网 /api/alerts 出 critical 用量到线告警（指纹 critical:usage-line:worker-02:81），已按规矩推邮件到总管邮箱并记已发送；派活守门现拒绝向 worker-02 派新任务，重置前只剩 worker-01 可接活（worker-01 距 80% 线 12 点、距 95% 自动停派线 27 点；worker-02 距 95% 自动停派线 14 点）。总管仍为 74%（asof 12-04 14:12）。台账已更新（console/usage.json members 行＋history 第 15/16 个点）并同步 A7A（两边 sha 13829b4b… 一致，现网 /api/usage/history 16 条）。
 
