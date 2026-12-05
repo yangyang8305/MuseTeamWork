@@ -113,6 +113,18 @@ def make_checker(routes=None, tasks=None, tcp=None, usage_file=None):
                       usage_file=usage_file)
 
 
+def tunnel_tmpdir(tunnel=True, askpass=True, askpass_mode=0o700):
+    """#544 第 9 项桩：临时目录里按需放 tunnel.py / askpass.sh。"""
+    td = tempfile.TemporaryDirectory()
+    if tunnel:
+        open(os.path.join(td.name, "tunnel.py"), "w").close()
+    if askpass:
+        path = os.path.join(td.name, "askpass.sh")
+        open(path, "w").close()
+        os.chmod(path, askpass_mode)
+    return td
+
+
 class TestBus(unittest.TestCase):
     def test_bus_ok(self):
         ok, d = make_checker(healthy_routes()).check_bus()
@@ -403,18 +415,22 @@ class TestReview(unittest.TestCase):
 class TestRunAll(unittest.TestCase):
     def test_all_pass_exit_zero(self):
         c = make_checker(healthy_routes(), tasks=healthy_tasks())
-        results = rc.run_all(c)
-        self.assertEqual(len(results), 8)
+        with tunnel_tmpdir() as td, mock.patch.dict(
+                os.environ, {"FLEET_TMPDIR": td}):
+            results = rc.run_all(c)
+        self.assertEqual(len(results), 9)
         self.assertTrue(all(r["ok"] for r in results))
 
     def test_one_fail_makes_exit_one(self):
         routes = healthy_routes()
         routes["/api/state"] = dict(routes["/api/state"], seq=1)
         c = make_checker(routes, tasks=healthy_tasks())
-        results = rc.run_all(c)
+        with tunnel_tmpdir() as td, mock.patch.dict(
+                os.environ, {"FLEET_TMPDIR": td}):
+            results = rc.run_all(c)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑥"])
-        self.assertEqual(len(results), 8)
+        self.assertEqual(len(results), 9)
 
 
 class TestAutoReassign(unittest.TestCase):
@@ -618,10 +634,75 @@ class TestAutoReassign(unittest.TestCase):
     def test_run_all_reports_item_8_failure(self):
         routes = self._routes([self._entry(488, 1)])
         c = make_checker(routes, tasks=healthy_tasks())
-        results = rc.run_all(c)
-        self.assertEqual(len(results), 8)
+        with tunnel_tmpdir() as td, mock.patch.dict(
+                os.environ, {"FLEET_TMPDIR": td}):
+            results = rc.run_all(c)
+        self.assertEqual(len(results), 9)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑧"])
+
+
+class TestTunnelFiles(unittest.TestCase):
+    """#544 第 9 项：本地隧道文件在位——$FLEET_TMPDIR（默认 /tmp）下
+    tunnel.py 与 askpass.sh 须存在，askpass.sh 权限须为 700。"""
+
+    def _check(self, td):
+        with mock.patch.dict(os.environ, {"FLEET_TMPDIR": td}):
+            return make_checker().check_tunnel_files()
+
+    def test_both_present_passes(self):
+        with tunnel_tmpdir() as td:
+            ok, d = self._check(td)
+        self.assertTrue(ok)
+        self.assertEqual(d["tunnel.py"], "present")
+        self.assertEqual(d["askpass.sh"], "present")
+        self.assertEqual(d["askpass_mode"], "700")
+
+    def test_tunnel_missing_fails(self):
+        with tunnel_tmpdir(tunnel=False) as td:
+            ok, d = self._check(td)
+        self.assertFalse(ok)
+        self.assertEqual(d["tunnel.py"], "missing")
+        self.assertIn("tunnel.py", d["problems"])
+        self.assertIn("ensure_tunnel.sh", d["hint"])
+
+    def test_askpass_missing_fails(self):
+        with tunnel_tmpdir(askpass=False) as td:
+            ok, d = self._check(td)
+        self.assertFalse(ok)
+        self.assertEqual(d["askpass.sh"], "missing")
+        self.assertIn("askpass.sh", d["problems"])
+        self.assertIn("ensure_tunnel.sh", d["hint"])
+
+    def test_askpass_wrong_mode_fails(self):
+        with tunnel_tmpdir(askpass_mode=0o644) as td:
+            ok, d = self._check(td)
+        self.assertFalse(ok)
+        self.assertEqual(d["askpass_mode"], "644")
+        self.assertIn("644", d["problems"])
+        self.assertIn("700", d["problems"])
+        self.assertIn("ensure_tunnel.sh", d["hint"])
+
+    def test_fleet_tmpdir_override_effective(self):
+        with tunnel_tmpdir() as full, tunnel_tmpdir(
+                tunnel=False, askpass=False) as empty:
+            ok_full, d_full = self._check(full)
+            ok_empty, d_empty = self._check(empty)
+        self.assertTrue(ok_full)
+        self.assertEqual(d_full["tmpdir"], full)
+        self.assertFalse(ok_empty)
+        self.assertEqual(d_empty["tmpdir"], empty)
+        self.assertIn("tunnel.py", d_empty["problems"])
+        self.assertIn("askpass.sh", d_empty["problems"])
+
+    def test_run_all_reports_item_9_failure(self):
+        c = make_checker(healthy_routes(), tasks=healthy_tasks())
+        with tunnel_tmpdir(tunnel=False, askpass=False) as td, \
+                mock.patch.dict(os.environ, {"FLEET_TMPDIR": td}):
+            results = rc.run_all(c)
+        self.assertEqual(len(results), 9)
+        failed = [r for r in results if not r["ok"]]
+        self.assertEqual([r["num"] for r in failed], ["⑨"])
 
 
 class TestSshKeyFlag(unittest.TestCase):

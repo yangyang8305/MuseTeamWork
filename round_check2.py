@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""round_check2.py - 一键轮次自查：一次跑完八项只读核对。
+"""round_check2.py - 一键轮次自查：一次跑完九项只读核对。
 
 检查项（逐项打印 PASS/FAIL 与关键数字，任一项红则 exit 非零）：
   ① 中转 headSeq 与事件
@@ -15,6 +15,9 @@
      只有确实无替代的才判 FAIL 并打印任务号与时间。outcome=alert-only
      的记录同样纳入：任务仍 open（queued/claimed）、或已取消且无 console
      同标题替代任务时判 FAIL；任务已完成、或已取消且已有替代时不判 FAIL
+  ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
+     askpass.sh 须存在，askpass.sh 权限须为 700；缺失或权限不对判
+     FAIL 并打印缺哪一项与修复提示（跑总管侧 ensure_tunnel.sh 恢复）
 
 只读不写，不派任务、不发邮件、不改任何文件。
 
@@ -25,7 +28,7 @@
                     [--console-url http://100.126.115.63:8380]
                     [--fleet-ws-url http://100.126.115.63:8378]
 
-退出码：0 = 八项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
+退出码：0 = 九项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
 凭证只在运行时从文件读（与 fleet_state.py / watch2.py 同款）：
   中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt
@@ -49,6 +52,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -431,7 +435,7 @@ def pending_critical(alerts_data, silences_data, sent):
 
 
 # ---------------------------------------------------------------------------
-# 八项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
+# 九项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
 # ---------------------------------------------------------------------------
 class Checker:
     def __init__(self, transport, bus_url, console_url, fleet_ws_url,
@@ -770,6 +774,35 @@ class Checker:
             detail["alert_only_tasks"] = ", ".join(alert_only)
         return len(failed) == 0 and len(alert_only) == 0, detail
 
+    # ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
+    #    askpass.sh 须存在，askpass.sh 权限须为 700。只查在位与权限，
+    #    不读文件内容。缺失或权限不对判 FAIL，打印缺哪一项与修复提示。
+    def check_tunnel_files(self):
+        tmpdir = os.environ.get("FLEET_TMPDIR") or "/tmp"
+        tunnel = os.path.join(tmpdir, "tunnel.py")
+        askpass = os.path.join(tmpdir, "askpass.sh")
+        problems = []
+        detail = {"tmpdir": tmpdir}
+        if os.path.isfile(tunnel):
+            detail["tunnel.py"] = "present"
+        else:
+            detail["tunnel.py"] = "missing"
+            problems.append(f"缺失 {tunnel}")
+        if os.path.isfile(askpass):
+            detail["askpass.sh"] = "present"
+            mode = stat.S_IMODE(os.stat(askpass).st_mode)
+            detail["askpass_mode"] = f"{mode:03o}"
+            if mode != 0o700:
+                problems.append(
+                    f"{askpass} 权限 {mode:03o} != 700")
+        else:
+            detail["askpass.sh"] = "missing"
+            problems.append(f"缺失 {askpass}")
+        if problems:
+            detail["problems"] = "; ".join(problems)
+            detail["hint"] = "跑总管侧 ensure_tunnel.sh 恢复"
+        return not problems, detail
+
 
 def _has_console_replacement(by_id, task_id, failed_at):
     """失败任务在中转任务表里是否有 console 建出的同标题替代任务。
@@ -811,6 +844,7 @@ CHECKS = [
     ("⑥", "控制台 seq 一致", "check_seq_match"),
     ("⑦", "待审与告警条数", "check_review"),
     ("⑧", "改派失败/alert-only丢任务", "check_auto_reassign"),
+    ("⑨", "本地隧道文件在位", "check_tunnel_files"),
 ]
 
 
@@ -851,7 +885,7 @@ def main(argv):
             return 2
         return proxy_connect(argv[1], port)
 
-    ap = argparse.ArgumentParser(description="一键轮次自查（八项只读核对）")
+    ap = argparse.ArgumentParser(description="一键轮次自查（九项只读核对）")
     ap.add_argument("--json", action="store_true", help="只输出 JSON 报告")
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--usage-file", default=None,
