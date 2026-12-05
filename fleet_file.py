@@ -44,6 +44,12 @@ workspace_list_files first):
   measure as the list field: the sha256 of the stored text (for .b64
   files, the base64 text itself), not the decoded file bytes.
 
+  Task #523: if the workspace_list_files read itself raises (e.g. a
+  transient tunnel/proxy drop), check_put_conflict retries once after
+  2 seconds; only if the retry also fails does it fail closed as before.
+  Same-name-different-content refusal, same-content allow, and --force
+  override are unchanged.
+
 sha256 prefix get (task #515):
   get <shared> <prefix> <out> accepts a short hex prefix (< 64 chars)
   instead of a full sha256. Resolution order:
@@ -65,6 +71,7 @@ import json
 import mimetypes
 import os
 import sys
+import time
 import urllib.request
 
 BASE = "http://100.126.115.63:8377"
@@ -91,16 +98,27 @@ def mcp(name, args, timeout=120):
 
 
 def check_put_conflict(shared, text):
-    """同名上传冲突防护（任务 #470）。
+    """同名上传冲突防护（任务 #470；任务 #523：列表读失败重试一次）。
 
     返回 None 表示可以写；返回错误信息字符串表示拒绝写入。
     比较口径与 workspace_list_files 的 sha256 字段一致：所存文本
     （.b64 文件即 base64 文本本身）的 sha256。
+    列表读失败（抛错）时重试一次（间隔 2 秒）；两次都失败才按原样
+    fail closed 拒绝写入；同名异内容拒绝、同内容放行、--force 越过
+    等既有行为不变。
     """
-    try:
-        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
-    except Exception as e:
-        return (f"workspace_list_files failed ({e}); refusing to write "
+    listed = None
+    last_error = None
+    for attempt in range(2):
+        try:
+            listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+            break
+        except Exception as e:
+            last_error = e
+            if attempt == 0:
+                time.sleep(2)
+    if listed is None:
+        return (f"workspace_list_files failed ({last_error}); refusing to write "
                 f"{shared} (fail closed)")
     files = listed.get("files", []) if isinstance(listed, dict) else []
     entry = next((f for f in files if f.get("path") == shared), None)

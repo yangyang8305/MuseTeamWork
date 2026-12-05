@@ -2,9 +2,14 @@
 """Fleet alert push: poll the console /api/alerts, report new critical
 alerts that have not been mailed yet, and record what was mailed.
 
-Dedup: fingerprint = level:kind:agent[:task-id]. An alert that clears
-(member back, task done) is dropped from the sent set, so a later
-recurrence mails again; while it stays active it mails exactly once.
+Dedup: use the console /api/alerts "fingerprint" verbatim as the key
+(e.g. critical:usage-line:chovy:93, warning:用量突增:chovy:74-93).
+The console fingerprint carries the distinguishing value, so the same
+alert at a new value is a new fingerprint and mails again, while the
+same value never re-mails. Only alerts without a console fingerprint
+fall back to the self-computed level:kind:agent[:task-id] key. An alert
+that clears (member back, task done) is dropped from the sent set, so a
+later recurrence mails again; while it stays active it mails exactly once.
 
 Usage:
   alert_push.py --check            # fetch alerts, print JSON with pending[]
@@ -32,6 +37,35 @@ OPENER = urllib.request.build_opener(
 
 
 def fingerprint(a):
+    """Dedup key for one alert: the console /api/alerts "fingerprint"
+    verbatim when present, else the self-computed fallback below.
+
+    Console fingerprint shapes, verified against the live console
+    /api/alerts on 2026-12-05 (task #521; local server-v9.mjs in
+    task-261 is an older console without value-carrying fingerprints):
+      usage-line:  critical:usage-line:<agent>:<weekPct>
+                   e.g. critical:usage-line:chovy:93
+      用量突增:    warning:用量突增:<agent>:<from>-<to>
+                   e.g. warning:用量突增:chovy:74-93
+    Not observable on the live console in this round (no such alert
+    active), so their console shapes are unverified; the fallback
+    below covers them if the console ever omits "fingerprint":
+      usage-near:  warning, same value shape as usage-line by analogy
+                   (weekPct); no live sample this round.
+      member-silent: no numeric value on the alert at all; the agent
+                   name is the only distinguisher, so the fallback key
+                   critical:member-silent:<agent> already matches the
+                   expected console shape.
+      task-stuck / task-queued-long / lease-expiring: the task number
+                   in the title (#N) is the distinguisher; the
+                   fallback key keeps :<taskId>, matching the expected
+                   console shape. Two different tasks never collide.
+    """
+    fp = a.get("fingerprint")
+    if isinstance(fp, str) and fp:
+        return fp
+    # Fallback (old console without a "fingerprint" field):
+    # level:kind:agent[:task-id], task id taken from "#N" in the title.
     task = ""
     m = re.search(r"#(\d+)", a.get("title", ""))
     if m:
@@ -86,6 +120,8 @@ def fetch_silences():
 def is_silenced(a, silences):
     # 静默按 kind 匹配；agent 为空表示对该 kind 全员静默，
     # 否则只静默指定成员（任务 #245）。
+    # 口径与指纹对齐（任务 #521）：静默不看指纹里的值，
+    # 所以用量从 93% 涨到 94% 指纹变了也不会逃出静默。
     for s in silences:
         if s["kind"] == a.get("kind") and (s.get("agent") is None
                                           or s.get("agent") == a.get("agent")):
@@ -100,6 +136,10 @@ def now_iso():
 def check():
     data = fetch_alerts()
     alerts = data.get("alerts", [])
+    # 指纹口径（任务 #521）：直接用控制台给的 fingerprint；fingerprint()
+    # 只在控制台没给时才自算。current / pending / cleared 全部按此键算，
+    # 所以 --mark-sent 记下的控制台指纹下一次 --check 能对上，不会被
+    # 当成已清除剪掉，也不会重复进 pending。
     for a in alerts:
         a["fingerprint"] = fingerprint(a)
     critical = [a for a in alerts if a.get("level") == "critical"]
@@ -134,6 +174,8 @@ def mark_sent(fps):
         raise SystemExit(2)
     try:
         data = fetch_alerts()
+        # 按控制台指纹建表（任务 #521）：调用方传的就是控制台指纹，
+        # 这样才能找到对应告警补标题等信息；自算键已不再是查找键。
         by_fp = {fingerprint(a): a for a in data.get("alerts", [])}
     except Exception:
         by_fp = {}

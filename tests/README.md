@@ -18,7 +18,7 @@
 | 改派（死成员） | — | t6_reassign.py 实测：取消 #202→#203 完成 42 | T6 通过 |
 | 控制台数据与中转一致 | — | 每轮核对 /api/state seq 与中转最新事件 seq（本轮 947 快照时 tasks=220） | T7 通过 |
 | 告警生成（五种） | — | 合成数据正向测试五种全触发（2026-11-30） | — |
-| 告警直推（critical→邮件） | test_alert_push.py（5 项）+ test_alert_watchdog.py（11 项） | 验收已过：t6-stall-test 一封且仅一封（2026-12-01 00:48 到达）；看门狗实跑 pending 0、去重正确 | — |
+| 告警直推（critical→邮件） | test_alert_push.py（15 项）+ test_alert_watchdog.py（11 项） | 验收已过：t6-stall-test 一封且仅一封（2026-12-01 00:48 到达）；看门狗实跑 pending 0、去重正确 | — |
 | 断线恢复 | test_retry_schedule.py（5 项） | T8 60 秒断线重跑：#219/#220 均完成，all_done true（2026-12-01） | T8 通过（重试预算已加长到 315 秒） |
 | 用量台账过期催报（>24h 判 stale） | test_usage_freshness.py（9 项） | 本轮实测：真实台账 worker-01 17.3h、worker-02 19.4h 均不 stale；合成过期台账 44.4h 判 stale | — |
 | 用量历史曲线（history 数组 + /api/usage/history + canvas 折线） | test_usage_history.py（11 项） | 本轮实测：record 追加 1 条、重复去重；A7A /api/usage/history 返回已种的 2 条历史点（worker-01 4%、worker-02 1%），用量页曲线已上线 | — |
@@ -146,3 +146,4 @@ Python 全套 202 项全过（`python3 -m unittest discover -s tests`，OK，本
 
 2026-12-05 11:49 轮：Python 全套 327 项全过（93.1 秒；309→327 为新增 tests/test_fleet_file_sha_prefix.py 10 项，#515：列表 sha 前缀 8/16 位、完整 sha 原路、前缀多义/无匹配/非十六进制报错、内容 sha 前缀 8/16 位、前缀命中他文件报错、大写前缀；与 tests/test_fleet_file_get_3arg.py 8 项，#518：三参数 64 位 sha 写默认名、三参数非 sha 走查表、四参数不变、默认名去 .b64 后缀、用法文案；两文件均离线 FakeBus，读仓库根 fleet_file.py），node verify 408 项全过 0 失败（19.6 秒），tests/ 桩测试合跑单次全量 220 项、219 通过、1 失败（199.9 秒；test_385_frontend_interaction.mjs 失败，与 23:49 轮同款偶发，单跑通过 31.8 秒 1/1，非回归）。合跑快照照例还原，不入库。另：仓库根 fleet_file.py 已换为新版（19454 字节，sha256 f5b22dca…，含 #515 前缀比对与 #518 三参数修复）；旧基线 12630 字节见 git 历史。fleet_file.py get 三参数旧行为（sha 被当输出文件名）已修，新版实测三参数全 sha 写盘默认名、未产生 sha 命名文件。
 2026-12-05 13:49 轮：Python 全套 327 项全过（91.1 秒，本轮无新增 Python 测试），node verify 408 项全过 0 失败（19.8 秒），tests/ 桩测试合跑单次全量 220 项、219 通过、1 失败（重跑 208.7 秒复核同一数字；test_385_frontend_interaction.mjs，与 23:49/11:49 轮同款偶发，单跑通过 28.6 秒 1/1，非回归）。合跑快照照例还原，不入库。另：tests/test_fleet_file_raw.py 本地 11/11（#519 验收：共享区该文件已与仓库版同步，取回 sha 22cbde43…逐字节一致）；alert_push.py 去重口径缺陷已立新队列项并派 #521 修（控制台指纹带值、alert_push 自算键不带值，--mark-sent 用控制台指纹会被下一次 --check 剪掉）。
+2026-12-05 15:49 轮：Python 全套 345 项全过（92.1 秒；327→345，新增 tests/test_fleet_file_put_retry.py 8 项，#523：列表读失败重试一次，第一次失败第二次成功写入、两次失败仍拒绝不写、重试间隔 2 秒、旧冲突逻辑不变等；旧 #470 冲突测试 10 项对新版全过），node verify 408 项全过 0 失败，tests/ 桩测试合跑单次全量 220 项、219 通过、1 失败（204.0 秒；test_385_frontend_interaction.mjs，与 23:49/11:49/13:49 轮同款偶发，单跑通过 30.7 秒 1/1，非回归）。合跑快照照例还原，不入库。另：tests/test_alert_push.py 15 项（#521，控制台带值指纹去重）；仓库根 fleet_file.py 已换为新版（20248 字节，sha256 ee50171c…，含 #523 重试）；test_alert_push.py 表内计数由 5 项更新为 15 项。#524 验收后补记 round_check2 指纹对齐测试数。
