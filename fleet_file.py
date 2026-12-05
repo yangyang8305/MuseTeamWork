@@ -10,6 +10,13 @@ get <shared-name> <sha256> <out-file>:
   Fetches the .b64 from the shared workspace, decodes, verifies sha256 and
   size, writes the binary to <out-file>. Exits non-zero on mismatch.
 
+get <shared-name> <sha256> (task #518: three-argument form):
+  If the second argument is a full 64-char hex sha256 (case-insensitive),
+  it is treated as an explicit sha and the output defaults to the shared
+  name with a trailing ".b64" stripped (.b64 files are decoded to disk,
+  non-.b64 names are written as-is). Otherwise the three-argument form
+  below (lookup mode) applies, with the second argument as the out file.
+
 get <shared-name> <out-file>:
   Same, but the expected sha256 is first read from workspace_list_files
   (task #394: list entries now carry sha256). Fails if the file is not
@@ -36,6 +43,20 @@ workspace_list_files first):
   list read fails closed (nothing is written). Comparison uses the same
   measure as the list field: the sha256 of the stored text (for .b64
   files, the base64 text itself), not the decoded file bytes.
+
+sha256 prefix get (task #515):
+  get <shared> <prefix> <out> accepts a short hex prefix (< 64 chars)
+  instead of a full sha256. Resolution order:
+  1. workspace_list_files: entries whose list sha256 starts with the
+     prefix. Exactly one match and it is the requested file -> verify
+     the stored-text sha (lookup mode) and decode as usual.
+  2. Otherwise, if the prefix matches no list sha, try the requested
+     file's own content sha (decoded bytes for .b64, raw text otherwise,
+     incl. the double-encoded inner sha): a match fetches it with the
+     resolved full sha, exactly as if the full sha had been given.
+  More than one list match -> error listing the candidates; no match
+  anywhere -> error; a non-hex prefix -> error before any bus call.
+  A full 64-char sha is unchanged (explicit mode, no list call).
 """
 import base64
 import binascii
@@ -115,8 +136,108 @@ def do_put(path, force=False):
     return 0
 
 
+def _is_sha_prefix(value):
+    """任务 #515：显式 sha 参数是前缀（1-63 位十六进制）时为真。"""
+    return (isinstance(value, str) and 1 <= len(value) < 64
+            and all(c in "0123456789abcdefABCDEF" for c in value))
+
+
+def _is_full_sha(value):
+    """任务 #518：三参数 get 里 argv[2] 是完整 64 位十六进制 sha 时为真。"""
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdefABCDEF" for c in value))
+
+
+def _default_out(shared):
+    """任务 #518：三参数显式 sha 取回时的默认输出名：共享名去 .b64 后缀。"""
+    return shared[:-4] if shared.endswith(".b64") else shared
+
+
+def _prefix_content_hit(shared, text, needle):
+    """任务 #515：取回文本里有没有以 needle 开头的内容 sha。
+
+    按 .b64 解码后字节 sha、双层编码内层 sha、原始文本 sha 的顺序试；
+    命中返回完整 sha，否则返回 None。调用方只在列表前缀无匹配时用它。
+    """
+    candidates = []
+    if shared.endswith(".b64"):
+        try:
+            data = base64.b64decode("".join(text.split()), validate=True)
+            candidates.append(hashlib.sha256(data).hexdigest())
+            try:
+                inner_text = data.decode("ascii").strip()
+                inner = base64.b64decode(inner_text, validate=True)
+                roundtrip = (len(inner_text) >= 4
+                             and base64.b64encode(inner).decode().rstrip("=")
+                             == inner_text.rstrip("="))
+                if roundtrip:
+                    candidates.append(hashlib.sha256(inner).hexdigest())
+            except (ValueError, binascii.Error, UnicodeDecodeError):
+                pass
+        except (ValueError, binascii.Error):
+            pass
+    candidates.append(hashlib.sha256(text.encode()).hexdigest())
+    for sha in candidates:
+        if sha.startswith(needle):
+            return sha
+    return None
+
+
 def do_get(shared, sha_expect, out):
+    # 任务 #518：完整 64 位 sha 按十六进制值比对，大小写不敏感。
+    if (sha_expect is not None and len(sha_expect) == 64
+            and all(c in "0123456789abcdefABCDEF" for c in sha_expect)):
+        sha_expect = sha_expect.lower()
     lookup = sha_expect is None
+    if not lookup and len(sha_expect) < 64:
+        # 任务 #515：显式 sha 只给前缀时按前缀匹配（完整 64 位行为不变）。
+        prefix = sha_expect
+        if not _is_sha_prefix(prefix):
+            print(f"INVALID sha256 prefix: {prefix!r} "
+                  f"(must be 1-63 hex characters)", file=sys.stderr)
+            return 1
+        needle = prefix.lower()
+        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+        files = listed.get("files", []) if isinstance(listed, dict) else []
+        candidates = [f for f in files
+                      if (f.get("sha256") or "").lower().startswith(needle)]
+        if len(candidates) > 1:
+            print(f"AMBIGUOUS sha256 prefix {prefix}: matches "
+                  f"{len(candidates)} files:", file=sys.stderr)
+            for f in candidates:
+                print(f"  {f.get('path')} sha256 {f.get('sha256')}",
+                      file=sys.stderr)
+            return 1
+        if len(candidates) == 1:
+            if candidates[0].get("path") != shared:
+                print(f"sha256 prefix {prefix} matches "
+                      f"{candidates[0].get('path')} "
+                      f"(sha256 {candidates[0].get('sha256')}), not {shared}",
+                      file=sys.stderr)
+                return 1
+            # 列表 sha 唯一命中该文件：按查表模式核对所存文本 sha 再解码。
+            lookup = True
+            sha_expect = None
+        else:
+            # 列表无匹配：再试该文件自身的内容 sha 前缀（#509/#510 用法：
+            # 传解码后文件的 sha 前缀，如 e03e24b5）。
+            entry = next((f for f in files if f.get("path") == shared), None)
+            if entry is None:
+                print(f"NO MATCH sha256 prefix {prefix}: no file in the "
+                      f"workspace list has a sha256 starting with it",
+                      file=sys.stderr)
+                return 1
+            got = mcp("workspace_get_file",
+                      {"agent": "chovy", "token": TOK, "path": shared})
+            text = got.get("text") or got.get("content") or ""
+            hit = _prefix_content_hit(shared, text, needle)
+            if hit is None:
+                print(f"NO MATCH sha256 prefix {prefix}: neither the "
+                      f"workspace list nor {shared} itself has a sha256 "
+                      f"starting with it", file=sys.stderr)
+                return 1
+            # 以解析出的完整 sha 重走显式取回（行为与传完整 sha 一致）。
+            return do_get(shared, hit, out)
     if lookup:
         # 不传 sha 时先查 workspace_list_files 取该文件的 sha256（任务 #394）。
         # 注意口径：列表的 sha256 是中转所存文本（.b64 文件即 base64 文本本身）
@@ -231,7 +352,9 @@ def do_get(shared, sha_expect, out):
 def main(argv):
     if not argv:
         print("usage: fleet_file.py put [--force] <file> | "
-              "get <shared> [sha256] <out>", file=sys.stderr)
+              "get <shared> [sha256] <out>\n"
+              "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
+              "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
         return 2
     if argv[0] == "put":
         args = [a for a in argv[1:] if a != "--force"]
@@ -245,15 +368,22 @@ def main(argv):
         if len(argv) == 4:
             return do_get(argv[1], argv[2], argv[3])
         elif len(argv) == 3:
+            if _is_full_sha(argv[2]):
+                # 任务 #518：三参数 + 64 位十六进制 = 显式 sha，输出默认名。
+                return do_get(argv[1], argv[2], _default_out(argv[1]))
             # get <shared> <out>: sha256 from workspace_list_files (#394)
             return do_get(argv[1], None, argv[2])
         else:
-            print("usage: fleet_file.py get <shared> [sha256] <out>",
+            print("usage: fleet_file.py get <shared> [sha256] <out>\n"
+                  "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 "
+                  "sha 取回，输出默认为共享名去掉 .b64 后缀的文件名",
                   file=sys.stderr)
             return 2
     else:
         print("usage: fleet_file.py put [--force] <file> | "
-              "get <shared> [sha256] <out>", file=sys.stderr)
+              "get <shared> [sha256] <out>\n"
+              "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
+              "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
         return 2
 
 
