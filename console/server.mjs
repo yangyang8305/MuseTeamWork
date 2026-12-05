@@ -149,6 +149,15 @@
 //   不改派”分支；usage.json 读失败时按原有行为放行并记一条 console.error
 //   可见日志，不阻断改派。只动自动改派目标选择：不改模板派发与手动改派、
 //   不动 95% 自动停派逻辑、不动告警计算。
+// 任务 #536：模板派发与手动改派走用量守门（见 dispatchUsageOverLimit、
+//   POST /api/templates/:id/dispatch 与 POST /api/tasks/:id/reassign）：
+//   两处建任务前与 #534 同口径（共用 readUsageGate）拒绝本周用量
+//   ≥ alert_at_pct（usage.json 的 alert_at_pct，缺省 80）的目标成员；
+//   模板派发回 409（原因写明用量与警戒线，不建任务、不写审计成功
+//   记录，只记一条拒绝审计），手动改派回 400（与 console/桩号目标
+//   同类拒绝口径，不留言、不取消原任务、不建新任务）；usage.json
+//   读失败时按原有行为放行并记一条 console.error 可见日志，不阻断
+//   派发。不改自动改派（#534 已修）、不改 95% 自动停派、不改告警计算。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -1883,27 +1892,48 @@ function autoReassignHistory(state) {
 // week_pct 非数字时无法判定已到线，按未到线处理（与 memberWeekPct
 // 返回 null 的口径一致）。这里不用 readUsage：它吞掉读失败并返回空
 // 成员表，分不清“文件坏了”与“没人超线”，守门需要读失败时留日志。
-function autoReassignUsageExcluded() {
+// 任务 #536：抽共用读用量函数——自动改派（#534）、模板派发与手动
+// 改派三处共用同一口径读 usage.json：返回 {excluded, alertAt, weekPct}
+// （excluded 为本周用量 ≥ alert_at_pct 的成员名集合，weekPct 为各成员
+// 本周用量，供拒绝原因写明数值）；读失败返回 null 并记一条
+// console.error 可见日志（label 标明是哪处守门），调用方按原有行为
+// 放行，不阻断派发/改派。
+function readUsageGate(label) {
   let usage;
   try {
     usage = JSON.parse(fs.readFileSync(USAGE_FILE, "utf8"));
   } catch (e) {
-    console.error("auto-reassign usage gate: usage.json 读取失败，按原有行为放行（不排除任何成员）:", e.message);
+    console.error(`${label} usage gate: usage.json 读取失败，按原有行为放行（不排除任何成员）:`, e.message);
     return null;
   }
   if (!usage || typeof usage !== "object" || !Array.isArray(usage.members)) {
-    console.error("auto-reassign usage gate: usage.json 形状不对（members 不是数组），按原有行为放行（不排除任何成员）");
+    console.error(`${label} usage gate: usage.json 形状不对（members 不是数组），按原有行为放行（不排除任何成员）`);
     return null;
   }
   const alertAt = typeof usage.alert_at_pct === "number" && usage.alert_at_pct > 0
     ? usage.alert_at_pct : 80;
   const excluded = new Set();
+  const weekPct = new Map();
   for (const m of usage.members) {
-    if (m && typeof m.name === "string" && typeof m.week_pct === "number"
-      && m.week_pct >= alertAt)
-      excluded.add(m.name);
+    if (m && typeof m.name === "string" && typeof m.week_pct === "number") {
+      weekPct.set(m.name, m.week_pct);
+      if (m.week_pct >= alertAt) excluded.add(m.name);
+    }
   }
-  return excluded;
+  return { excluded, alertAt, weekPct };
+}
+function autoReassignUsageExcluded() {
+  const gate = readUsageGate("auto-reassign");
+  return gate ? gate.excluded : null;
+}
+// 任务 #536：模板派发/手动改派用量守门——目标成员本周用量已到警戒线
+// 时返回 {agent, week_pct, alert_at_pct}，否则（未超线、无用量记录或
+// usage.json 读失败放行）返回 null。与 #534 共用 readUsageGate，同一
+// 口径，不另起一套。
+function dispatchUsageOverLimit(agent, label) {
+  const gate = readUsageGate(label);
+  if (!gate || !gate.excluded.has(agent)) return null;
+  return { agent, week_pct: gate.weekPct.get(agent), alert_at_pct: gate.alertAt };
 }
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
 // 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
@@ -3315,6 +3345,20 @@ const server = http.createServer((req, res) => {
             reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
             lastSeenAt: gate.lastSeenAt }));
         }
+        // 任务 #536：用量守门——目标本周用量 ≥ alert_at_pct 时回 409
+        // （原因写明用量与警戒线），不建任务、不写审计成功记录，只记
+        // 一条拒绝审计（与停派/在岗预检拒绝同一 action）；usage.json
+        // 读失败时 dispatchUsageOverLimit 返回 null，按原有行为放行。
+        const overLimit = dispatchUsageOverLimit(agent, "template dispatch");
+        if (overLimit) {
+          appendAudit("task.dispatch-refused", `template:${tpl.id}`,
+            `拒绝派发给 ${agent}：本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%；未建任务`, auditActor(input));
+          res.writeHead(409);
+          return res.end(JSON.stringify({ error: "member-usage-over-limit",
+            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%，拒绝派发`,
+            agent, week_pct: overLimit.week_pct,
+            alert_at_pct: overLimit.alert_at_pct }));
+        }
         let created;
         try {
           created = await busCall("bus_create_task",
@@ -3417,6 +3461,18 @@ const server = http.createServer((req, res) => {
           return res.end(JSON.stringify({ error: "member-silent",
             reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
             lastSeenAt: gate.lastSeenAt }));
+        }
+        // 任务 #536：用量守门——目标本周用量 ≥ alert_at_pct 时回 400
+        // （与 console/桩号目标同类拒绝口径，原因写明用量与警戒线），
+        // 不留言、不取消原任务、不建新任务；usage.json 读失败时
+        // dispatchUsageOverLimit 返回 null，按原有行为放行。
+        const overLimit = dispatchUsageOverLimit(agent, "manual reassign");
+        if (overLimit) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "member-usage-over-limit",
+            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%，不得当改派目标`,
+            agent, week_pct: overLimit.week_pct,
+            alert_at_pct: overLimit.alert_at_pct }));
         }
         const by = auditActor(input);
         const at = new Date().toISOString();

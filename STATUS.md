@@ -2068,3 +2068,22 @@
 - 用量：总管 93%（asof 12-05 13:55 自查，距 95% 线 2 点；自动停派只针对成员，总管不停派，但额度本身将尽）、worker-01 68%（asof 12-05 04:00）、worker-02 81%（asof 12-05 04:00，已到 80% 线，此后向 worker-02 派新任务会被用量守门拒绝，直至 12-07 重置）；轮末 usage_freshness.py 实测无人 stale（总管 11.08 小时、worker-01/worker-02 各 21.0 小时）。worker-01 距 80% 线 12 点、距 95% 自动停派线 27 点；worker-02 距 95% 自动停派线 14 点。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 15:26:30Z、worker-02 15:09:26Z，派发时）。headSeq 3464 → 3484；控制台 seq 3484 与中转一致。轮末 round_check2（#527 版）8 项全过 8/8（①–⑧ 全部 PASS；⑤ pending 0；⑥ diff 0；⑧ 改派失败无替代 0 条）。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-06 01:49–02:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v74.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定。本轮新增 deliveries/v75.md 清单。
+- 本机 VM 本轮初 uptime 1:08（23:49 轮后未重启），/tmp 的 tunnel.py/askpass.sh 在位，SSH 正常，三服务 active。轮初 round_check2 8 项全过 8/8（headSeq 3484，任务总数 536，open 0，pending 0，控制台 seq 一致）。
+- 控制台 v59 部署上线（A7A 8380，#536 服务端）：部署前现网 server.mjs 与本地 v58 无漂移（2a39d171…），备份 .bak-v59；a7a-put.sh 上传 sha 一致（f6f443c6…）；fleet-console 重启后 active；首页 200（171975 字节）、/api/state seq 3484 与中转 headSeq 一致；页面高度 CDP 实测全过（各页 ≤900）。server-v59.mjs.b64 已放共享区（原文 211876 字节，读回 sha 一致）；server-v59.mjs 与 console/server.mjs 已同步为 v59 文件入库。注：首派 a7a-put.sh 时总管把 ~/fleet-console/server.mjs 未加引号传参，~ 被本地展开成 /home/hatch 路径致传输失败，改走相对路径后一次成功。
+- v59 现网验收（verify_v59_live.py，7 项全过）：模板派发给 worker-02（81%）回 409（member-usage-over-limit，原因写明 81%/80%，未建任务，headSeq 未动）；模板派发给 worker-01 回 200 建出 #537（模板「冒烟-加法」17+25）；手动改派 #537 给 worker-02 回 400（member-usage-over-limit，原任务仍 queued 未取消）。PRODUCT.md 该队列项已划。
+- 本轮新派任务（两件；worker-02 用量 81% 已到 80% 线、用量守门拒绝，直至 12-07 重置）：
+  - #537（冒烟：模板验收 17+25，经控制台模板口派发给 worker-01）：worker-01 于 16:56:02Z 领取，进行中；截至轮末仍 claimed 未完成（领取约 26 分钟，未到 30 分钟自动改派线），完成情况与答案核对交下一轮开头。
+  - #538（用量周报：现网台账干跑验证，队列最靠前项推进）：本轮内已完成并核对通过——基线三份 sha 均与任务给定一致（脚本 6427 字节 8c93a8f7…、测试 6587 字节 92cce085…、usage.json 解码 4131 字节 7b85d99b…）；--check/--send 数字一致（chovy 93% 上周 74% +19 提醒、worker-01 68% 上周 59% +9、worker-02 81% 上周 71% +10 提醒），--send 为 handoff to mail worker 包装，未发邮件；tests/test_weekly_usage_report.py 10/10 全过。已过审（控制台单件 200，deduped=false，中转一条过审留言）。PRODUCT.md 该队列项已记进展；周一真发邮件验收（12-07）仍待周一轮次。
+- 派发注记：#538 派发时 fleet_send.py 响应丢失报 TimeoutError，总管按 #495 教训先读中转任务表确认 #538 已建出唯一一份（seq 3490）且已被 worker-01 领取（seq 3491），未重派，无重复任务。
+- 冒烟测试（真实系统，本轮）：#537 已派发并被领取，进行中，验收交下一轮；上轮冒烟 #535 在 23:49 轮已过审。fleet-ws 双向传文件核 sha256：本轮 #538 的基线文件经共享区取回核对一致；控制台 /api/state seq 3497 与中转 headSeq 一致，数据是活的。
+- 测试套件：Python 全套 365 项全过（93.2 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.7 秒）；tests/ 桩测试合跑单次全量首跑 244 项、243 通过、1 失败（test_385_frontend_interaction.mjs，第六次同款偶发、#532 加固后首次复发；随后单跑 1 次失败、再单跑 1 次通过 11/11、控件 4/4、pageerror 0；重跑全量 244/244 全过 0 失败，214.8 秒）。两次失败均未抓到失败断言原文，定性为同款时序偶发复发，不判回归；新队列项「test_385 前端交互测试 #532 加固后复发」已立，下次复发时先抓失败轮完整输出再派加固。tests/README.md 对应表与计数已更新。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 共享区清理：两份总管误操作杂文件已删——server-v58.mjs.b64.b64（23:49 轮）与 smoke-20261205h.txt.b64.b64（15:49 轮），经 workspace_delete_file 删除，列表核对确认消失，正本 server-v58.mjs.b64 完好。
+- 告警邮件：本轮 alert_push --check pending 0（两条 usage-line critical 均已按新带值指纹标记发送）；现网 /api/alerts 3 条（critical 2 条 worker-02:81、chovy:93；warning 1 条用量突增 chovy 74-93）。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 待审队列：本轮经控制台评审 #538（单件），写回路径；中转只有一条过审留言，无重复；pending 现为 0，#537 进行中（worker-01 已领取），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 538，open 1（#537 claimed by worker-01），done 471，cancelled 66。
+- 用量：总管 93%（asof 12-05 13:55 自查，距 95% 线 2 点；重置 2026-12-06 14:06 JST）、worker-01 68%（asof 12-05 04:00）、worker-02 81%（asof 12-05 04:00，已到 80% 线，此后向 worker-02 派新任务会被用量守门拒绝，直至 12-07 重置）；轮末 usage_freshness.py 实测无人 stale（总管 12.44 小时、worker-01/worker-02 各 22.36 小时；两成员台账约 04:00 JST 超 24 小时，周一兜底与催报规则届时处理）。worker-01 距 80% 线 12 点、距 95% 自动停派线 27 点；worker-02 距 95% 自动停派线 14 点。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 17:03:10Z、worker-02 17:01:56Z）。headSeq 3484 → 3497；控制台 seq 3497 与中转一致。轮末 round_check2 8 项全过 8/8（①–⑧ 全部 PASS；⑤ pending 0；⑥ diff 0；⑧ 改派失败无替代 0 条）。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
