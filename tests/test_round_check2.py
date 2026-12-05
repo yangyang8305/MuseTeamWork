@@ -418,7 +418,8 @@ class TestRunAll(unittest.TestCase):
 
 
 class TestAutoReassign(unittest.TestCase):
-    """#495 第 8 项：最近 24 小时内改派失败且无替代任务判 FAIL。"""
+    """#495/#540 第 8 项：最近 24 小时内改派 failed 且无替代、或
+    alert-only 且任务未完成/无替代，判 FAIL。"""
 
     def _routes(self, history):
         routes = healthy_routes()
@@ -461,12 +462,12 @@ class TestAutoReassign(unittest.TestCase):
         self.assertTrue(ok, d)
         self.assertEqual(d["failed_no_replacement"], 0)
 
-    def _task(self, task_id, title, frm, hours_ago):
+    def _task(self, task_id, title, frm, hours_ago, status="done"):
         now = datetime.now(timezone.utc)
         created = (now - timedelta(hours=hours_ago)).strftime(
             "%Y-%m-%dT%H:%M:%SZ")
         return {"id": task_id, "title": title, "from": frm,
-                "status": "done", "createdAt": created}
+                "status": status, "createdAt": created}
 
     def test_failed_with_console_replacement_passes(self):
         # #503 失败 1 小时前；#504 由 console 在失败后建出、同标题 → PASS
@@ -540,6 +541,79 @@ class TestAutoReassign(unittest.TestCase):
         ok, d = make_checker(routes).check_auto_reassign()
         self.assertFalse(ok)
         self.assertIn("不可达", d["error"])
+
+    def test_alert_only_task_still_open_fails(self):
+        # #540：alert-only 1 小时前、任务仍 claimed（卡住无人接手）→ FAIL
+        routes = self._routes(
+            [self._entry(537, 1, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="claimed")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertEqual(d["alert_only_no_replacement"], 1)
+        self.assertIn("#537@", d["alert_only_tasks"])
+
+    def test_alert_only_task_queued_fails(self):
+        routes = self._routes(
+            [self._entry(537, 1, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="queued")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertEqual(d["alert_only_no_replacement"], 1)
+        self.assertIn("#537@", d["alert_only_tasks"])
+
+    def test_alert_only_task_done_passes(self):
+        # alert-only 后任务由原成员自己完成 → 不判红
+        routes = self._routes(
+            [self._entry(537, 1, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="done")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["alert_only_no_replacement"], 0)
+
+    def test_alert_only_cancelled_with_replacement_passes(self):
+        # 已取消且 console 在告警后建出同标题替代 → PASS
+        routes = self._routes(
+            [self._entry(537, 1, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="cancelled"),
+                 self._task(538, "模板验收：算 17 加 25", "console", 0.5)]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["alert_only_no_replacement"], 0)
+        self.assertEqual(d["replaced"], 1)
+
+    def test_alert_only_cancelled_without_replacement_fails(self):
+        routes = self._routes(
+            [self._entry(537, 1, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="cancelled")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertEqual(d["alert_only_no_replacement"], 1)
+        self.assertIn("#537@", d["alert_only_tasks"])
+
+    def test_alert_only_over_24h_passes(self):
+        # 24 小时外的 alert-only 不判红（即使任务仍 open）
+        routes = self._routes(
+            [self._entry(537, 25, outcome="alert-only")])
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 30,
+                            status="claimed")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertTrue(ok, d)
+        self.assertEqual(d["alert_only_no_replacement"], 0)
+
+    def test_alert_only_console_unreachable_fails(self):
+        # 控制台 /api/auto-reassign 不可达判 FAIL（alert-only 场景同款）
+        routes = healthy_routes()
+        del routes["/api/auto-reassign"]
+        tasks = [self._task(537, "模板验收：算 17 加 25", "console", 3,
+                            status="claimed")]
+        ok, d = make_checker(routes, tasks=tasks).check_auto_reassign()
+        self.assertFalse(ok)
+        self.assertIn("/api/auto-reassign", d["error"])
 
     def test_run_all_reports_item_8_failure(self):
         routes = self._routes([self._entry(488, 1)])

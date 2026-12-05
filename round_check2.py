@@ -12,7 +12,9 @@
   ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
      且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若有 console
      在该失败之后建出、同标题的替代任务，即视为已有替代，不判 FAIL；
-     只有确实无替代的才判 FAIL 并打印任务号与时间
+     只有确实无替代的才判 FAIL 并打印任务号与时间。outcome=alert-only
+     的记录同样纳入：任务仍 open（queued/claimed）、或已取消且无 console
+     同标题替代任务时判 FAIL；任务已完成、或已取消且已有替代时不判 FAIL
 
 只读不写，不派任务、不发邮件、不改任何文件。
 
@@ -688,7 +690,11 @@ class Checker:
     # ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
     #    且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若存在由
     #    console 在该失败记录之后建出、同标题的任务，即视为已有替代，不
-    #    判 FAIL；只有确实无替代的才判 FAIL 并打印任务号与时间
+    #    判 FAIL；只有确实无替代的才判 FAIL 并打印任务号与时间。
+    #    outcome=alert-only（无人可接手、只告警）同样纳入候选：任务仍
+    #    open（queued/claimed）判 FAIL；已取消且无 console 同标题替代
+    #    任务判 FAIL；已完成、或已取消且已有替代判 PASS。超 24 小时的
+    #    两类记录都不判红；控制台不可达判 FAIL（见上方取数失败分支）。
     def check_auto_reassign(self, now=None):
         now = now or datetime.now(timezone.utc)
         try:
@@ -711,16 +717,17 @@ class Checker:
         for entry in history:
             if not isinstance(entry, dict):
                 continue
-            if entry.get("outcome") != "failed":
+            if entry.get("outcome") not in ("failed", "alert-only"):
                 continue
             if entry.get("newTaskId"):
                 continue  # 已有替代任务，不算丢任务
             at = _parse_history_time(entry.get("at"))
             if at is not None and (now - at).total_seconds() > STALE_HOURS * 3600:
-                continue  # 24 小时外的失败记录不判红
+                continue  # 24 小时外的 failed/alert-only 记录不判红
             candidates.append((entry, at))
         if not candidates:
             return True, {"failed_no_replacement": 0,
+                          "alert_only_no_replacement": 0,
                           "history_total": len(history)}
         try:
             tasks = self.bus_tasks()
@@ -731,18 +738,37 @@ class Checker:
             if isinstance(t, dict) and t.get("id") is not None:
                 by_id[t.get("id")] = t
         failed = []
+        alert_only = []
         replaced = 0
         for entry, at in candidates:
-            if _has_console_replacement(by_id, entry.get("taskId"), at):
+            task_id = entry.get("taskId")
+            if entry.get("outcome") == "alert-only":
+                original = by_id.get(task_id)
+                status = (original.get("status")
+                          if isinstance(original, dict) else None)
+                if status == "done":
+                    continue  # 告警后任务已完成，不判红
+                if status == "cancelled" and _has_console_replacement(
+                        by_id, task_id, at):
+                    replaced += 1
+                    continue  # 已取消但有 console 同标题替代，不判红
+                # 仍 open（queued/claimed）、已取消无替代、或任务表里
+                # 查不到该任务（无法证明已完成/已有替代）→ 判 FAIL
+                alert_only.append(f"#{task_id}@{entry.get('at')}")
+                continue
+            if _has_console_replacement(by_id, task_id, at):
                 replaced += 1
                 continue
-            failed.append(f"#{entry.get('taskId')}@{entry.get('at')}")
+            failed.append(f"#{task_id}@{entry.get('at')}")
         detail = {"failed_no_replacement": len(failed),
+                  "alert_only_no_replacement": len(alert_only),
                   "history_total": len(history),
                   "replaced": replaced}
         if failed:
             detail["failed_tasks"] = ", ".join(failed)
-        return len(failed) == 0, detail
+        if alert_only:
+            detail["alert_only_tasks"] = ", ".join(alert_only)
+        return len(failed) == 0 and len(alert_only) == 0, detail
 
 
 def _has_console_replacement(by_id, task_id, failed_at):
@@ -784,7 +810,7 @@ CHECKS = [
     ("⑤", "待推 critical", "check_alerts"),
     ("⑥", "控制台 seq 一致", "check_seq_match"),
     ("⑦", "待审与告警条数", "check_review"),
-    ("⑧", "改派失败丢任务", "check_auto_reassign"),
+    ("⑧", "改派失败/alert-only丢任务", "check_auto_reassign"),
 ]
 
 
