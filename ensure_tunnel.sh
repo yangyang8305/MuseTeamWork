@@ -60,7 +60,10 @@ if [ "$DO_SSH" = "1" ]; then
         fail=1
     else
         out=$("$FLEET_A7A_SH" 'systemctl is-active ghostbus' 2>&1) || true
-        if [ "$out" = "active" ]; then
+        # 末尾非空行才是判定依据：首次 SSH 时 known_hosts 警告行会混进输出
+        # （VM 重启后 /root 丢失，每轮首次连接都会再出现一次）。
+        last=$(printf '%s\n' "$out" | grep -v '^$' | tail -n 1)
+        if [ "$last" = "active" ]; then
             echo "ssh: ok (ghostbus active)"
         else
             echo "ssh: FAIL (ghostbus not active: $out)"

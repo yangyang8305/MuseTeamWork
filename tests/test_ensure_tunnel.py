@@ -132,6 +132,30 @@ class EnsureTunnelTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ssh: skipped", r.stdout)
 
+    def test_ssh_warning_prefix_ok(self):
+        """SSH 输出前有 known_hosts 警告行、末行 active 时仍判 PASS。"""
+        with open(self.stub, "w") as f:
+            f.write("#!/bin/sh\n")
+            f.write("echo \"Warning: Permanently added '100.126.115.63' (ED25519) to the list of known hosts.\"\n")
+            f.write("echo active\n")
+            f.write("exit 0\n")
+        os.chmod(self.stub, 0o755)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ssh: ok", r.stdout)
+
+    def test_ssh_warning_prefix_inactive_fails(self):
+        """警告行后末行 inactive 时仍判 FAIL，不被警告行干扰。"""
+        with open(self.stub, "w") as f:
+            f.write("#!/bin/sh\n")
+            f.write("echo \"Warning: Permanently added '100.126.115.63' (ED25519) to the list of known hosts.\"\n")
+            f.write("echo inactive\n")
+            f.write("exit 0\n")
+        os.chmod(self.stub, 0o755)
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ssh: FAIL", r.stdout)
+
     def test_only_askpass_missing(self):
         """只缺 askpass.sh 时只恢复它，tunnel.py 不动。"""
         with open(os.path.join(self.tmpdir, "tunnel.py"), "wb") as f:
