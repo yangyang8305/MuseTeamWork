@@ -50,6 +50,21 @@ workspace_list_files first):
   Same-name-different-content refusal, same-content allow, and --force
   override are unchanged.
 
+--force different-content overwrite (task #525, option (a)):
+  The relay itself refuses a same-name different-content
+  workspace_put_file with an empty (non-JSON) response, so skipping the
+  client-side guard was not enough and mcp() crashed with
+  JSONDecodeError. Now mcp() raises RelayResponseError with a clear
+  message on an empty/non-JSON/malformed relay response (never a raw
+  traceback), and do_put(force=True) first tries the put directly --
+  same-content --force and new-file put are unchanged and still skip
+  the list check entirely. Only if that put is refused with a
+  RelayResponseError does it fall back to: list files and confirm the
+  existing entry really has different content (same content, missing
+  entry, or missing sha256 all fail closed without deleting), delete
+  the old file, list again to verify it is gone, then put again. Any
+  failure along the way prints a clear error and exits non-zero.
+
 sha256 prefix get (task #515):
   get <shared> <prefix> <out> accepts a short hex prefix (< 64 chars)
   instead of a full sha256. Resolution order:
@@ -85,6 +100,16 @@ OPENER = urllib.request.build_opener(
 )
 
 
+class RelayResponseError(Exception):
+    """中转返回空响应/非 JSON/结构异常（任务 #525）。
+
+    中转 workspace_put_file 同名异内容拒绝写入时返回空响应（非 JSON），
+    旧版 mcp() 在 json.loads 上崩 JSONDecodeError 抛 traceback。改抛本
+    异常并带清晰信息，调用方据此报错退出非零，或在 --force 时走
+    先删旧再传的回退路径。
+    """
+
+
 def mcp(name, args, timeout=120):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": args}}).encode()
@@ -93,8 +118,45 @@ def mcp(name, args, timeout=120):
         "Accept": "application/json, text/event-stream",
         "x-bus-key": KEY, "x-agent-token": TOK})
     with OPENER.open(req, timeout=timeout) as r:
-        d = json.loads(r.read().decode())
-    return json.loads(d["result"]["content"][0]["text"])
+        raw = r.read().decode(errors="replace")
+    if not raw.strip():
+        raise RelayResponseError(
+            f"empty response from relay for {name} (the relay returns an "
+            f"empty, non-JSON response when it refuses a same-name "
+            f"different-content workspace_put_file)")
+    try:
+        d = json.loads(raw)
+        text = d["result"]["content"][0]["text"]
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise RelayResponseError(
+            f"malformed response from relay for {name}: {e}; "
+            f"response starts with {raw[:200]!r}") from None
+    if d["result"].get("isError"):
+        raise RelayResponseError(f"relay error for {name}: {text[:500]}")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise RelayResponseError(
+            f"non-JSON result from relay for {name}: {text[:500]!r}") from None
+
+
+def _list_files_with_retry():
+    """读 workspace_list_files，失败重试一次（间隔 2 秒，任务 #523）。
+
+    成功返回文件条目列表；两次都失败返回 (None, last_error)。
+    """
+    last_error = None
+    for attempt in range(2):
+        try:
+            listed = mcp("workspace_list_files",
+                         {"agent": "chovy", "token": TOK})
+            files = listed.get("files", []) if isinstance(listed, dict) else []
+            return files, None
+        except Exception as e:
+            last_error = e
+            if attempt == 0:
+                time.sleep(2)
+    return None, last_error
 
 
 def check_put_conflict(shared, text):
@@ -107,20 +169,10 @@ def check_put_conflict(shared, text):
     fail closed 拒绝写入；同名异内容拒绝、同内容放行、--force 越过
     等既有行为不变。
     """
-    listed = None
-    last_error = None
-    for attempt in range(2):
-        try:
-            listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
-            break
-        except Exception as e:
-            last_error = e
-            if attempt == 0:
-                time.sleep(2)
-    if listed is None:
+    files, last_error = _list_files_with_retry()
+    if files is None:
         return (f"workspace_list_files failed ({last_error}); refusing to write "
                 f"{shared} (fail closed)")
-    files = listed.get("files", []) if isinstance(listed, dict) else []
     entry = next((f for f in files if f.get("path") == shared), None)
     if entry is None:
         return None
@@ -135,6 +187,55 @@ def check_put_conflict(shared, text):
             f"existing sha256 {existing_sha} (use --force to overwrite)")
 
 
+def _force_overwrite(shared, text, first_error):
+    """--force 直传被中转拒绝后的回退（任务 #525 方案 (a)）。
+
+    先查列表确认旧文件确实是异内容（同内容/不存在/无 sha256 都不删、
+    fail closed），再删旧文件、查列表核对已不存在，最后重新上传。
+    成功返回 None；失败返回清晰的错误信息字符串（不抛 traceback）。
+    """
+    files, last_error = _list_files_with_retry()
+    if files is None:
+        return (f"--force put of {shared} was refused by the relay "
+                f"({first_error}) and workspace_list_files then failed "
+                f"({last_error}); not deleting anything (fail closed)")
+    entry = next((f for f in files if f.get("path") == shared), None)
+    if entry is None:
+        return (f"--force put of {shared} was refused by the relay "
+                f"({first_error}) but {shared} is not in the workspace "
+                f"list; nothing to delete, giving up")
+    existing_sha = entry.get("sha256")
+    if not existing_sha:
+        return (f"--force put of {shared} was refused by the relay "
+                f"({first_error}) and its list entry has no sha256 "
+                f"(old relay?); refusing to delete (fail closed)")
+    if existing_sha == hashlib.sha256(text.encode()).hexdigest():
+        return (f"--force put of {shared} was refused by the relay "
+                f"({first_error}) although the existing content is "
+                f"identical; not deleting, giving up")
+    try:
+        mcp("workspace_delete_file",
+            {"agent": "chovy", "token": TOK, "path": shared})
+    except Exception as e:
+        return (f"--force overwrite of {shared}: deleting the old file "
+                f"failed ({e}); not uploading")
+    files, last_error = _list_files_with_retry()
+    if files is None:
+        return (f"--force overwrite of {shared}: old file deleted but "
+                f"workspace_list_files then failed ({last_error}); "
+                f"cannot verify it is gone, not uploading (fail closed)")
+    if any(f.get("path") == shared for f in files):
+        return (f"--force overwrite of {shared}: old file still present "
+                f"after delete; not uploading")
+    try:
+        mcp("workspace_put_file",
+            {"agent": "chovy", "token": TOK, "path": shared, "text": text})
+    except Exception as e:
+        return (f"--force overwrite of {shared}: old file deleted and "
+                f"verified gone, but re-upload failed ({e})")
+    return None
+
+
 def do_put(path, force=False):
     data = open(path, "rb").read()
     name = os.path.basename(path)
@@ -146,8 +247,20 @@ def do_put(path, force=False):
         if refused:
             print(f"REFUSED: {refused}", file=sys.stderr)
             return 1
-    mcp("workspace_put_file", {"agent": "chovy", "token": TOK, "path": shared,
-                               "text": text})
+    try:
+        mcp("workspace_put_file", {"agent": "chovy", "token": TOK,
+                                   "path": shared, "text": text})
+    except RelayResponseError as e:
+        if not force:
+            print(f"ERROR: put of {shared} failed: {e}", file=sys.stderr)
+            return 1
+        # --force：中转侧同名异内容拒绝（空响应）时先删旧再传（#525）。
+        # 同内容 --force 与新文件 put 在上面已直传成功，不走这里，
+        # 行为与旧版一致（不查列表、不删文件）。
+        refused = _force_overwrite(shared, text, e)
+        if refused:
+            print(f"ERROR: {refused}", file=sys.stderr)
+            return 1
     ref = {"file": shared, "size": len(data), "sha256": sha,
            "mediaType": mimetypes.guess_type(name)[0] or "application/octet-stream"}
     print(json.dumps(ref, ensure_ascii=False))
@@ -367,7 +480,7 @@ def do_get(shared, sha_expect, out):
     return 0
 
 
-def main(argv):
+def _main(argv):
     if not argv:
         print("usage: fleet_file.py put [--force] <file> | "
               "get <shared> [sha256] <out>\n"
@@ -403,6 +516,15 @@ def main(argv):
               "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
               "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
         return 2
+
+
+def main(argv):
+    # 任务 #525：中转空响应/非 JSON 一律清晰报错退出非零，不抛 traceback。
+    try:
+        return _main(argv)
+    except RelayResponseError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -365,10 +365,14 @@ def freshness_report(data, now=None):
 
 
 # ---------------------------------------------------------------------------
-# 告警：与 alert_push.py 同规则（指纹 level:kind:agent[:#task]、静默过滤、
-# 已推过去重只读 alert_push_state.json，不写）。
+# 告警：与 alert_push.py 同规则（优先用控制台 fingerprint 原文，缺失或
+# 为空时回退自算 level:kind:agent[:task]；静默过滤、已推过去重只读
+# alert_push_state.json，不写）。
 # ---------------------------------------------------------------------------
 def alert_fingerprint(a):
+    fingerprint = a.get("fingerprint")
+    if fingerprint:
+        return fingerprint
     task = ""
     m = re.search(r"#(\d+)", a.get("title", ""))
     if m:
@@ -451,15 +455,25 @@ class Checker:
 
     def bus_events(self):
         if self._bus_events is None:
-            self._bus_events = self.t.get_json(
-                self.bus_url + "/api/events?limit=25",
-                headers=self.bus_headers())
+            self.bus_events_fresh()
+        return self._bus_events
+
+    def bus_events_fresh(self):
+        """绕过缓存重读中转事件，并刷新缓存。"""
+        self._bus_events = self.t.get_json(
+            self.bus_url + "/api/events?limit=25",
+            headers=self.bus_headers())
         return self._bus_events
 
     def console_state(self):
         if self._console_state is None:
-            self._console_state = self.t.get_json(
-                self.console_url + "/api/state")
+            self.console_state_fresh()
+        return self._console_state
+
+    def console_state_fresh(self):
+        """绕过缓存重读控制台 state，并刷新缓存。"""
+        self._console_state = self.t.get_json(
+            self.console_url + "/api/state")
         return self._console_state
 
     def alerts(self):
@@ -636,15 +650,22 @@ class Checker:
 
     # ⑥ 控制台 /api/state seq 与中转 headSeq 一致
     def check_seq_match(self):
+        # 竞态容差：先读中转 headSeq（before），再读控制台 seq，
+        # 最后再读中转 headSeq（after）；检查中途新增事件时控制台
+        # seq 可能落在两次读数之间，落在 [before, after] 闭区间内
+        # 即 PASS，低于 before（控制台滞后）或高于 after（控制台
+        # 超前）才 FAIL。两次中转读数与控制台读数都绕过缓存现读。
         try:
-            head = self.bus_events().get("headSeq")
-            seq = self.console_state().get("seq")
+            before = self.bus_events_fresh().get("headSeq")
+            seq = self.console_state_fresh().get("seq")
+            after = self.bus_events_fresh().get("headSeq")
         except CannotRun as e:
             return False, {"error": str(e)}
-        ok = (isinstance(head, int) and isinstance(seq, int)
-              and head == seq)
-        return ok, {"bus_headSeq": head, "console_seq": seq,
-                    "diff": (head - seq) if isinstance(head, int)
+        ok = (isinstance(before, int) and isinstance(seq, int)
+              and isinstance(after, int)
+              and before <= seq <= after)
+        return ok, {"bus_headSeq": after, "console_seq": seq,
+                    "diff": (after - seq) if isinstance(after, int)
                             and isinstance(seq, int) else None}
 
     # ⑦ 控制台待审 pending 数与 /api/alerts 条数

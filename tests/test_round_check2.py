@@ -43,6 +43,13 @@ class FakeTransport:
             if needle in url:
                 if isinstance(payload, Exception):
                     raise payload
+                if isinstance(payload, list):
+                    # 队列式桩：每次调用依次取一个，取完后重复最后一个，
+                    # 供同一 URL 多次读数不同（如竞态检查）的用例使用。
+                    item = payload.pop(0) if len(payload) > 1 else payload[0]
+                    if isinstance(item, Exception):
+                        raise item
+                    return json.loads(json.dumps(item))
                 return json.loads(json.dumps(payload))
         raise rc.CannotRun(f"桩未覆盖 URL: {url}")
 
@@ -272,6 +279,52 @@ class TestAlerts(unittest.TestCase):
                                   "agent": "worker-02", "title": "用量 71%"}),
             "warning:usage-near:worker-02")
 
+    def test_console_fingerprint_hits_sent_not_pending(self):
+        fingerprint = "critical:usage-line:worker-02:81"
+        alerts = {"alerts": [
+            {"level": "critical", "kind": "usage-line",
+             "agent": "worker-02", "title": "成员 worker-02 用量越线",
+             "fingerprint": fingerprint}]}
+        sent = {"sent": {fingerprint: {"at": "2026-12-05T07:00:00Z"}}}
+        pending, critical, silenced = rc.pending_critical(
+            alerts, {"silences": []}, sent)
+        self.assertEqual(pending, [])
+        self.assertEqual([a["fingerprint"] for a in critical], [fingerprint])
+        self.assertEqual(silenced, [])
+
+    def test_missing_fingerprint_falls_back_and_hits_sent(self):
+        alerts = {"alerts": [
+            {"level": "critical", "kind": "task-stuck",
+             "agent": "worker-02", "title": "任务 #485 卡住"}]}
+        sent = {"sent": {"critical:task-stuck:worker-02:485": {}}}
+        pending, critical, silenced = rc.pending_critical(
+            alerts, {"silences": []}, sent)
+        self.assertEqual(pending, [])
+        self.assertEqual([a["fingerprint"] for a in critical],
+                         ["critical:task-stuck:worker-02:485"])
+        self.assertEqual(silenced, [])
+
+    def test_empty_fingerprint_falls_back(self):
+        self.assertEqual(
+            rc.alert_fingerprint({"level": "critical", "kind": "task-stuck",
+                                  "agent": "worker-02",
+                                  "title": "任务 #485 卡住",
+                                  "fingerprint": ""}),
+            "critical:task-stuck:worker-02:485")
+
+    def test_new_fingerprint_pending_when_state_has_only_old_key(self):
+        fingerprint = "critical:usage-line:worker-02:81"
+        alerts = {"alerts": [
+            {"level": "critical", "kind": "usage-line",
+             "agent": "worker-02", "title": "成员 worker-02 用量越线",
+             "fingerprint": fingerprint}]}
+        sent = {"sent": {"critical:usage-line:worker-02": {}}}
+        pending, critical, silenced = rc.pending_critical(
+            alerts, {"silences": []}, sent)
+        self.assertEqual([a["fingerprint"] for a in pending], [fingerprint])
+        self.assertEqual([a["fingerprint"] for a in critical], [fingerprint])
+        self.assertEqual(silenced, [])
+
 
 class TestSeqMatch(unittest.TestCase):
     def test_match_passes(self):
@@ -285,6 +338,56 @@ class TestSeqMatch(unittest.TestCase):
         ok, d = make_checker(routes).check_seq_match()
         self.assertFalse(ok)
         self.assertEqual(d["diff"], 4)
+
+    def test_new_events_mid_check_passes(self):
+        # 检查中途新增事件：before=3084，控制台读到 3086，
+        # after=3087，seq 落在 [before, after] 内即 PASS。
+        routes = healthy_routes()
+        routes["/api/events"] = [
+            dict(routes["/api/events"], headSeq=3084),
+            dict(routes["/api/events"], headSeq=3087),
+        ]
+        routes["/api/state"] = dict(routes["/api/state"], seq=3086)
+        checker = make_checker(routes)
+        ok, d = checker.check_seq_match()
+        self.assertTrue(ok)
+        self.assertEqual(d["bus_headSeq"], 3087)
+        self.assertEqual(d["console_seq"], 3086)
+        self.assertEqual(d["diff"], 1)
+        # 读序：中转 headSeq → 控制台 seq → 中转 headSeq。
+        self.assertEqual(
+            [url.split("?")[0].rsplit("/", 1)[-1]
+             for _method, url in checker.t.calls],
+            ["events", "state", "events"])
+
+    def test_console_lagging_fails(self):
+        # 控制台滞后：seq=3080 低于 before=3084，即使 after 已涨到
+        # 3087 也判 FAIL。
+        routes = healthy_routes()
+        routes["/api/events"] = [
+            dict(routes["/api/events"], headSeq=3084),
+            dict(routes["/api/events"], headSeq=3087),
+        ]
+        routes["/api/state"] = dict(routes["/api/state"], seq=3080)
+        ok, d = make_checker(routes).check_seq_match()
+        self.assertFalse(ok)
+        self.assertEqual(d["bus_headSeq"], 3087)
+        self.assertEqual(d["console_seq"], 3080)
+        self.assertEqual(d["diff"], 7)
+
+    def test_console_ahead_fails(self):
+        # 控制台超前：seq=3090 高于 after=3087，判 FAIL。
+        routes = healthy_routes()
+        routes["/api/events"] = [
+            dict(routes["/api/events"], headSeq=3084),
+            dict(routes["/api/events"], headSeq=3087),
+        ]
+        routes["/api/state"] = dict(routes["/api/state"], seq=3090)
+        ok, d = make_checker(routes).check_seq_match()
+        self.assertFalse(ok)
+        self.assertEqual(d["bus_headSeq"], 3087)
+        self.assertEqual(d["console_seq"], 3090)
+        self.assertEqual(d["diff"], -3)
 
 
 class TestReview(unittest.TestCase):
