@@ -12,11 +12,16 @@
   按标题加创建时间窗口查中转任务表，已建出则打印任务号与状态
   并正常退出（不重复建任务），未建出才报错退出；读回本身失败
   时报错并明确提示人工核对。只动派发调用与超时处理，不动用量、
-  在岗、停派、查重四道守门与标题截断。"""
+  在岗、停派、查重四道守门与标题截断。
+  任务 #579：读回确认失败时睡几秒重试一次（与 #484 同法），
+  重试成功找到已建出任务同样正常退出不重复建任务；两次读回
+  都失败才报错退出，报错里写明需人工核对中转任务表。只动读回
+  确认相关处，不动五道守门。"""
 import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -383,6 +388,9 @@ def check_topic_tasks(topic_terms, tasks):
 # 查重四道守门与标题截断。
 CREATE_CONFIRM_WINDOW_S = 300  # 创建时间窗口：派发开始后 300 秒内建出的才算本次建出。
 CREATE_CONFIRM_SKEW_S = 60  # 时钟偏差容差：创建时间可比派发开始早 60 秒。
+# 任务 #579：读回确认失败后的重试间隔（与 #484 同法：睡几秒再
+# 重试一次，应对组网代理瞬断）。
+CREATE_CONFIRM_RETRY_DELAY_S = 5
 
 
 def confirm_created_task(title, assignee, since, now=None):
@@ -425,13 +433,15 @@ def confirm_created_task(title, assignee, since, now=None):
 
 
 def create_task(title, body, assignee, since=None):
-    """建任务，超时/响应丢失时自动读回确认（任务 #573）。
+    """建任务，超时/响应丢失时自动读回确认（任务 #573，#579 加一次重试）。
 
     成功返回 bus_create_task 的结果 dict；调用抛异常时读回确认：
     已建出返回已建出任务 dict（附加 timeout_confirmed=True 与
     dispatch_error），并在 stderr 打印任务号与状态；未建出打印
-    JSON 错误并 SystemExit(1)；读回本身失败打印 JSON 错误（含
-    “请人工核对”提示）并 SystemExit(1)。不重复调用建任务。
+    JSON 错误并 SystemExit(1)；读回本身失败睡几秒重试一次
+    （任务 #579，与 #484 同法），重试成功同样按已建出处理，
+    两次读回都失败才打印 JSON 错误（含“请人工核对”提示）并
+    SystemExit(1)。不重复调用建任务。
     """
     started = since or datetime.now(timezone.utc)
     try:
@@ -441,14 +451,26 @@ def create_task(title, body, assignee, since=None):
     except Exception as ex:
         print(f"派发调用超时或响应丢失：{ex}，正在读回确认…",
               file=sys.stderr)
-        try:
-            found = confirm_created_task(title, assignee, started)
-        except Exception as rex:
+        found = None
+        confirm_error = None
+        for attempt in range(2):
+            try:
+                found = confirm_created_task(title, assignee, started)
+                confirm_error = None
+                break
+            except Exception as rex:
+                confirm_error = rex
+                if attempt == 0:
+                    print(f"读回确认失败（{rex}），"
+                          f"{CREATE_CONFIRM_RETRY_DELAY_S} 秒后重试一次…",
+                          file=sys.stderr)
+                    time.sleep(CREATE_CONFIRM_RETRY_DELAY_S)
+        if confirm_error is not None:
             print(json.dumps(
-                {"error": f"派发调用超时/响应丢失后读回失败（{rex}），"
+                {"error": f"派发调用超时/响应丢失后读回失败两次（{confirm_error}），"
                           "请人工核对中转任务表，确认任务是否已建出，"
                           "避免重复派发",
-                 "dispatch_error": str(ex), "confirm_error": str(rex),
+                 "dispatch_error": str(ex), "confirm_error": str(confirm_error),
                  "title": title, "assignee": assignee},
                 ensure_ascii=False))
             raise SystemExit(1)

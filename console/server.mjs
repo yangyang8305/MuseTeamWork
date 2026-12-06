@@ -195,6 +195,19 @@
 //   （checkMemberLiveness，静默超 30 分钟拒绝）、本周用量 ≥80% 各回 409，
 //   不建任务；拒绝只记一条拒绝审计 usage.nudge-refused，不记成功审计；
 //   成功返回任务 id 并记审计 usage.nudge。
+// 任务 #580：用量过期自动催报（见 runUsageAutoNudge 与
+//   POST /api/usage/auto-nudge/run）：复用控制台已有的 4 分钟定时器节拍
+//   （与心跳/自动改派同一次 setInterval 回调），每次检查 usage.json：成员
+//   asof 超 24 小时未更新时，自动经 console 号建一个用量自报任务（与手动
+//   催报同一标题 USAGE_NUDGE_TITLE 与正文 usageNudgeBody）。守门（与手动
+//   催报同一顺序、同一口径，但不设 80% 用量门——自报是 1 分钟轻任务，台账
+//   正是守门要读的数据，过期不刷新守门本身就失真）：停派成员不催、在岗预检
+//   （checkMemberLiveness，静默超 30 分钟不催）。限流：每成员 24 小时内
+//   最多自动催报一次（上次催报时间持久化在控制台目录 usage-auto-nudge.json）；
+//   该成员已有未完成的用量自报任务时不重复催。每次自动催报成功记一条审计
+//   usage.auto-nudge（actor“系统”）；建任务失败只记日志，不记审计、不记
+//   上次催报时间，下轮再试。POST /api/usage/auto-nudge/run 立刻跑一次检查
+//   （供控制台手动触发与测试）。
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
@@ -209,6 +222,18 @@
 //  4）不用整态 TTL 缓存：state 含 now/online/present，每请求都须新鲜，
 //     只缓存昂贵的解析结果，组装（约 50ms）每请求重做。
 // 其余代码与 v59 逐字节相同；不改 latency_baseline.py；不部署。
+// 任务 #564 控制台 /api/state 再瘦身（relayFiles）：以中转共享区
+// server-v61.mjs.b64（解码 215067 字节，sha256 1b51149b03fd80ac1dda03d413a0b35aad0a11a1c00d15879933ca8a4bd99f38，
+// 与 #558 交付的 server-gate-95.mjs 逐字节相同）为基线，仅改 relayFiles 一路：
+//  1）buildState 不再返回全量 relayFiles 数组（现网 823 项约 102KB，占响应 77%），
+//     只返回摘要 {total, totalBytes}；其余字段与 v61 同构；
+//  2）新增 GET /api/files?limit=&offset= 分页返回完整列表，单项形状与旧数组一致，
+//     按名字排序保证分页稳定；limit 缺省 50、上限 200，offset 缺省 0，非法回落缺省；
+//  3）totalBytes 只汇总带数字 bytes 的项；现网登记项均不带 bytes（实测 823 项全为 null），
+//     此时 totalBytes 为 null（未知），不编造 0；
+//  4）工作区浏览器（控制台共享工作区页）走 /api/ws 磁盘列表，本就不读 relayFiles，
+//     本轮不改前端，/api/state 瘦身对其无影响（测试第 12 项断言）；
+// 其余代码与 v61 逐字节相同；不部署到 A7A。
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -1395,6 +1420,34 @@ function refreshSoulStatus(name) {
   if (task && task.status === "done") return markSoulEffective(name, task, "自动核对");
   return rec;
 }
+// 任务 #564：relayFiles 列表/摘要/分页（只供 buildState 与 GET /api/files 用）。
+// 列表按名字排序，保证分页稳定；单项形状与 v61 的 /api/state 数组项一致。
+function relayFilesList(d) {
+  return Object.entries((d && d.files) || {}).map(([name, v]) => ({
+    name, bytes: typeof v === "number" ? v : (v && v.bytes) || null,
+    updatedBy: (v && v.updatedBy) || null, updatedAt: (v && v.updatedAt) || null }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+function relayFilesSummary(d) {
+  const list = relayFilesList(d);
+  let totalBytes = null;
+  for (const f of list) {
+    if (typeof f.bytes === "number") totalBytes = (totalBytes || 0) + f.bytes;
+  }
+  return { total: list.length, totalBytes };
+}
+function relayFilesPage(d, limitRaw, offsetRaw) {
+  let limit = Number(limitRaw);
+  if (limitRaw === null || limitRaw === undefined || !Number.isFinite(limit) || limit < 1) limit = 50;
+  limit = Math.min(Math.floor(limit), 200);
+  let offset = Number(offsetRaw);
+  if (offsetRaw === null || offsetRaw === undefined || !Number.isFinite(offset) || offset < 0) offset = 0;
+  offset = Math.floor(offset);
+  const list = relayFilesList(d);
+  const summary = relayFilesSummary(d);
+  return { total: summary.total, totalBytes: summary.totalBytes,
+    limit, offset, files: list.slice(offset, offset + limit) };
+}
 function buildState(urgencyFilter) {
   const d = readDataCached(); // #554：解析结果缓存，文件不变不再重读 91MB
   const now = Date.now();
@@ -1433,9 +1486,7 @@ function buildState(urgencyFilter) {
       workSecs: claimAt[t.id] ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimAt[t.id])) / 1000) : null,
       result: (t.result || "").slice(0, 120),
       review: reviewOf(reviews, t.id) }));
-  const relayFiles = Object.entries(d.files || {}).map(([name, v]) => ({
-    name, bytes: typeof v === "number" ? v : (v && v.bytes) || null,
-    updatedBy: (v && v.updatedBy) || null, updatedAt: (v && v.updatedAt) || null }));
+  const relayFiles = relayFilesSummary(d); // #564：只返摘要，全量列表走 GET /api/files
   return { now: new Date(now).toISOString(), seq: d.seq, workspace: d.workspace || null,
     agents,
     counts: { queued: tasks.filter((t) => t.status === "queued").length,
@@ -2499,6 +2550,131 @@ function memberWeekPct(name) {
   return m && typeof m.week_pct === "number" ? m.week_pct : null;
 }
 
+// 用量过期自动催报（任务 #580）：复用 4 分钟定时器节拍，每次检查 usage.json。
+// 成员 asof 超 24 小时未更新时自动经 console 号建一个用量自报任务（与手动
+// 催报同一标题与正文）。守门：停派成员不催、在岗预检静默超 30 分钟不催、
+// asof 缺失或解析失败无法判定过期时不催、未在中转注册的成员不催（在岗预检
+// 直接拒绝）；不设 80% 用量门。限流：每成员 24 小时内最多自动催报一次
+// （上次催报时间持久化在 usage-auto-nudge.json）；已有未完成的用量自报
+// 任务（同标题、状态非 done/cancelled）时不重复催。成功记审计 usage.auto-nudge
+// （actor“系统”）；建任务失败只记日志，下轮再试。
+// 任务 #581：asof 解析改用 parseUsageAsof——台账真实 asof 是自由文本
+// （例：2026-12-06 04:05 任务 541 回报），Date.parse 得 NaN，旧实现永不
+// 触发；现取开头的 YYYY-MM-DD HH:MM 按 Asia/Tokyo 计（与 usage_freshness.py
+// 的 parse_asof 同法），带时区标记的 ISO 仍走 Date.parse，解析不到才跳过
+// no-asof；其余守门一律不动。
+const USAGE_AUTO_NUDGE_FILE = path.join(DIR, "usage-auto-nudge.json");
+const USAGE_AUTO_NUDGE_STALE_MS = 24 * 60 * 60 * 1000;
+const USAGE_AUTO_NUDGE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+// 任务 #581：解析用量台账 asof。自由文本取开头的 YYYY-MM-DD HH:MM
+// （可带秒），按 Asia/Tokyo（UTC+9，无夏令时）计；带 Z 或 ±HH:MM 时区
+// 标记的 ISO 时间仍走 Date.parse；其余解析不到返回 NaN（调用方记 no-asof）。
+function parseUsageAsof(value) {
+  if (typeof value !== "string" || !value) return NaN;
+  const v = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v)) {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : NaN;
+  }
+  const m = v.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return NaN;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const h = Number(m[4]), mi = Number(m[5]), sec = Number(m[6] || 0);
+  const utcMs = Date.UTC(y, mo - 1, d, h, mi, sec);
+  const c = new Date(utcMs);
+  if (c.getUTCFullYear() !== y || c.getUTCMonth() !== mo - 1 || c.getUTCDate() !== d
+    || c.getUTCHours() !== h || c.getUTCMinutes() !== mi || c.getUTCSeconds() !== sec)
+    return NaN;
+  return utcMs - 9 * 60 * 60 * 1000; // Asia/Tokyo = UTC+9
+}
+let usageAutoNudgeRunning = false;
+function readUsageAutoNudge() {
+  try {
+    const v = JSON.parse(fs.readFileSync(USAGE_AUTO_NUDGE_FILE, "utf8"));
+    if (v && typeof v === "object" && v.lastNudgedAt
+      && typeof v.lastNudgedAt === "object" && !Array.isArray(v.lastNudgedAt))
+      return { lastNudgedAt: v.lastNudgedAt };
+  } catch {}
+  return { lastNudgedAt: {} };
+}
+function writeUsageAutoNudge(state) {
+  fs.writeFileSync(USAGE_AUTO_NUDGE_FILE, JSON.stringify(state, null, 2));
+}
+async function runUsageAutoNudge(nowMs) {
+  if (usageAutoNudgeRunning)
+    return { ok: true, skipped: "already-running", nudged: 0, results: [] };
+  usageAutoNudgeRunning = true;
+  try {
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const state = readUsageAutoNudge();
+    const usage = readUsage();
+    const d = readData();
+    const results = [];
+    const nudgedThisRun = new Set();
+    for (const m of usage.members || []) {
+      const member = m && m.name;
+      if (!member) continue;
+      const asofMs = parseUsageAsof(m.asof);
+      if (!Number.isFinite(asofMs) || asofMs <= 0) {
+        results.push({ member, skipped: "no-asof" });
+        continue;
+      }
+      if (now - asofMs <= USAGE_AUTO_NUDGE_STALE_MS) {
+        results.push({ member, skipped: "fresh" });
+        continue;
+      }
+      const last = state.lastNudgedAt[member];
+      if (last && Number.isFinite(Date.parse(last))
+        && now - Date.parse(last) < USAGE_AUTO_NUDGE_COOLDOWN_MS) {
+        results.push({ member, skipped: "cooldown" });
+        continue;
+      }
+      if ((d.tasks || []).some((t) => t.assignee === member
+        && t.title === USAGE_NUDGE_TITLE
+        && t.status !== "done" && t.status !== "cancelled")) {
+        results.push({ member, skipped: "pending-task" });
+        continue;
+      }
+      if (isDispatchPaused(member)) {
+        results.push({ member, skipped: "paused" });
+        continue;
+      }
+      const gate = checkMemberLiveness(d, member, now);
+      if (!gate.ok) {
+        results.push({ member, skipped: "silent", reason: gate.reason });
+        continue;
+      }
+      if (nudgedThisRun.has(member)) continue;
+      let created;
+      try {
+        created = await busCall("bus_create_task",
+          { agent: CONSOLE_AGENT, assignee: member,
+            title: USAGE_NUDGE_TITLE, body: usageNudgeBody() });
+      } catch (e) {
+        console.error("usage auto-nudge failed:", member, e.message);
+        results.push({ member, skipped: "create-failed", error: e.message });
+        continue;
+      }
+      const taskId = created && (created.id ?? (created.task && created.task.id));
+      if (!taskId) {
+        console.error("usage auto-nudge failed:", member, "no task id");
+        results.push({ member, skipped: "create-failed" });
+        continue;
+      }
+      state.lastNudgedAt[member] = new Date(now).toISOString();
+      writeUsageAutoNudge(state);
+      nudgedThisRun.add(member);
+      appendAudit("usage.auto-nudge", `member:${member}`,
+        `自动催报用量自报任务 #${taskId} 给 ${member}（用量 asof ${m.asof} 已超 24 小时未更新）`,
+        "系统");
+      results.push({ member, nudged: true, taskId });
+    }
+    return { ok: true, nudged: results.filter((r) => r.nudged).length, results };
+  } finally {
+    usageAutoNudgeRunning = false;
+  }
+}
+
 // 任务 #436：批量评审服务端——单项评审抽成 applyReview，供 POST /api/review 与
 // POST /api/review/bulk 共用同一路写回、去重（#433）与审计；单项接口的
 // 请求校验、状态码与成功回包形状保持不变。返回 { id, ok, deduped, error, rec }，
@@ -2710,6 +2886,15 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(st));
   }
+  // 中转登记文件分页（任务 #564）：GET /api/files?limit=&offset=，
+  // 与 /api/state 的 relayFiles 摘要同源（同一 readDataCached 快照）；
+  // limit 缺省 50、上限 200，offset 缺省 0，非法回落缺省；只读，不记审计。
+  if (url.pathname === "/api/files") {
+    const page = relayFilesPage(readDataCached(),
+      url.searchParams.get("limit"), url.searchParams.get("offset"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(page));
+  }
   // 收件箱分页：控制台侧（任务 #303，2026-12-01 热修复）：GET /api/inbox?since=&limit=，
   // 读本地中转数据文件（与 /api/state 同一来源，全量消息），与中转 #299 同一套语义：
   // 紧急在前、同组时间倒序（sortMessages）；since 只返回 id 大于 since 的消息；
@@ -2862,6 +3047,16 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, id: taskId, taskId, member,
         title: USAGE_NUDGE_TITLE, weekPct }));
+    });
+    return;
+  }
+  // 用量过期自动催报（任务 #580）：POST /api/usage/auto-nudge/run 立刻跑一次
+  // 检查（供控制台手动触发与测试），回 runUsageAutoNudge 的汇总。
+  if (url.pathname === "/api/usage/auto-nudge/run" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async () => {
+      const r = await runUsageAutoNudge();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
     });
     return;
   }
@@ -3706,7 +3901,11 @@ export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, u
   memberDiagnosisSnapshots };
 // 任务 #554：导出 buildState 供 tests/test_console_state_slim.mjs 导入断言，
 // 以及缓存统计/清理；其余导出与 v59 相同。
-export { buildState, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache };
+// 任务 #564：导出 relayFiles 列表/摘要/分页供 tests/test_console_state_relayfiles.mjs 断言。
+export { buildState, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache,
+  relayFilesList, relayFilesSummary, relayFilesPage };
+// 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
+export { runUsageAutoNudge };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
@@ -3722,6 +3921,7 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
     sampleAlertsHistory();
     sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
     runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
+    runUsageAutoNudge().catch((e) => console.error("usage auto-nudge check failed:", e.message));
   }, AUTO_REASSIGN_INTERVAL_MS);
   autoReassignTimer.unref();
 }
