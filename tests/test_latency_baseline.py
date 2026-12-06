@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Tests for latency_baseline.py. Stub HTTP only; no external network."""
+
+import importlib.util
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location(
+    "latency_baseline", ROOT / "latency_baseline.py")
+lb = importlib.util.module_from_spec(spec)
+sys.modules["latency_baseline"] = lb
+spec.loader.exec_module(lb)
+
+BASELINE = {"bus_ms": 570.0, "console_ms": 804.0}
+
+
+class StubHandler(BaseHTTPRequestHandler):
+    """Serves /mcp (bus_agents) and /api/state like the real endpoints."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        body = json.dumps({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"content": [{"type": "text", "text": "{}"}]},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def closed_port():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+class LatencyBaselineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def opener(self):
+        return lb.build_opener(None)
+
+    # 1. median, odd count
+    def test_median_odd(self):
+        self.assertEqual(lb.median_ms([500, 100, 300, 200, 400]), 300.0)
+
+    # 2. median, even count averages the middle pair; empty rejected
+    def test_median_even_and_empty(self):
+        self.assertEqual(lb.median_ms([100, 200, 300, 400]), 250.0)
+        with self.assertRaises(ValueError):
+            lb.median_ms([])
+
+    # 3. append format: one JSON object per line with at/bus_ms/console_ms
+    def test_append_sample_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "latency-baseline.jsonl"
+            lb.append_sample(out, {"at": "2026-12-06T00:00:00Z",
+                                   "bus_ms": 570.0, "console_ms": 804.0})
+            lb.append_sample(out, {"at": "2026-12-07T00:00:00Z",
+                                   "bus_ms": 600.5, "console_ms": 900.0})
+            lines = out.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            first = json.loads(lines[0])
+            self.assertEqual(set(first), {"at", "bus_ms", "console_ms"})
+            self.assertEqual(first["bus_ms"], 570.0)
+            self.assertEqual(json.loads(lines[1])["console_ms"], 900.0)
+
+    # 4. threshold boundary: exactly 2x is not a regression
+    def test_regression_boundary_exactly_2x(self):
+        self.assertEqual(
+            lb.regression_flags(1140.0, 1608.0, BASELINE), [])
+
+    # 5. over 2x flags only the item that exceeded
+    def test_regression_flags_named_item(self):
+        self.assertEqual(
+            lb.regression_flags(1140.1, 804.0, BASELINE), ["bus_ms"])
+        self.assertEqual(
+            lb.regression_flags(570.0, 2000.0, BASELINE), ["console_ms"])
+        self.assertEqual(
+            lb.regression_flags(2000.0, 2000.0, BASELINE),
+            ["bus_ms", "console_ms"])
+
+    # 6. missing baseline file falls back to 570/804
+    def test_baseline_file_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "latency-test-results.json"
+            self.assertEqual(lb.load_baseline(missing), BASELINE)
+
+    # 7. baseline file values are picked up
+    def test_baseline_file_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "latency-test-results.json"
+            path.write_text(json.dumps(
+                {"bus_ms": 100, "console": {"median_ms": 200}}),
+                encoding="utf-8")
+            self.assertEqual(lb.load_baseline(path),
+                             {"bus_ms": 100.0, "console_ms": 200.0})
+
+    # 8. proxy derivation keeps host, forces port 3130
+    def test_proxy_from_env(self):
+        self.assertEqual(
+            lb.proxy_from_env({"HTTPS_PROXY": "http://10.0.0.1:9999"}),
+            "http://10.0.0.1:3130")
+        self.assertIsNone(lb.proxy_from_env({}))
+
+    # 9. stub end-to-end sampling returns positive medians
+    def test_sample_against_stub(self):
+        bus = lb.sample_bus(self.opener(),
+                            f"http://127.0.0.1:{self.port}/mcp",
+                            "key", "token", count=5, timeout=5)
+        console = lb.sample_console(
+            self.opener(), f"http://127.0.0.1:{self.port}/api/state",
+            count=5, timeout=5)
+        self.assertGreater(bus, 0)
+        self.assertGreater(console, 0)
+
+    # 10. relay unreachable -> MeasurementError naming the bus step
+    def test_bus_unreachable(self):
+        with self.assertRaises(lb.MeasurementError) as ctx:
+            lb.sample_bus(self.opener(),
+                          f"http://127.0.0.1:{closed_port()}/mcp",
+                          "key", "token", count=1, timeout=2)
+        self.assertEqual(ctx.exception.step, "bus")
+
+    # 11. console unreachable -> MeasurementError naming the console step
+    def test_console_unreachable(self):
+        with self.assertRaises(lb.MeasurementError) as ctx:
+            lb.sample_console(
+                self.opener(),
+                f"http://127.0.0.1:{closed_port()}/api/state",
+                count=1, timeout=2)
+        self.assertEqual(ctx.exception.step, "console")
+
+    # 12. full run against stub appends one record and exits 0
+    def test_run_end_to_end_stub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "relay-key.txt").write_text("key\n", encoding="utf-8")
+            (tmp / "chovy-agent-token.txt").write_text(
+                "token\n", encoding="utf-8")
+            out = tmp / "latency-baseline.jsonl"
+            rc = lb.run([
+                "--bus-url", f"http://127.0.0.1:{self.port}/mcp",
+                "--console-url", f"http://127.0.0.1:{self.port}/api/state",
+                "--baseline-file", str(tmp / "latency-test-results.json"),
+                "--out", str(out),
+                "--relay-key-file", str(tmp / "relay-key.txt"),
+                "--token-file", str(tmp / "chovy-agent-token.txt"),
+                "--timeout", "5", "--proxy", "",
+            ])
+            self.assertEqual(rc, 0)
+            lines = out.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            record = json.loads(lines[0])
+            self.assertEqual(set(record), {"at", "bus_ms", "console_ms"})
+            self.assertGreater(record["bus_ms"], 0)
+            self.assertGreater(record["console_ms"], 0)
+
+    # 13. full run with console down exits non-zero, appends nothing
+    def test_run_console_down_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "relay-key.txt").write_text("key\n", encoding="utf-8")
+            (tmp / "chovy-agent-token.txt").write_text(
+                "token\n", encoding="utf-8")
+            out = tmp / "latency-baseline.jsonl"
+            rc = lb.run([
+                "--bus-url", f"http://127.0.0.1:{self.port}/mcp",
+                "--console-url",
+                f"http://127.0.0.1:{closed_port()}/api/state",
+                "--baseline-file", str(tmp / "latency-test-results.json"),
+                "--out", str(out),
+                "--relay-key-file", str(tmp / "relay-key.txt"),
+                "--token-file", str(tmp / "chovy-agent-token.txt"),
+                "--timeout", "2", "--proxy", "",
+            ])
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
