@@ -165,6 +165,40 @@ class EnsureTunnelTest(unittest.TestCase):
         self.assertIn("tunnel.py: ok", r.stdout)
         self.assertIn("askpass.sh: restored", r.stdout)
 
+    def _make_counting_stub(self, first_output, second_output):
+        """有状态桩：第一次调回 first_output，之后回 second_output；调用次数写计数文件。"""
+        counter = os.path.join(self.tmp.name, "ssh-calls.txt")
+        with open(self.stub, "w") as f:
+            f.write("#!/bin/sh\n")
+            f.write("cfile='%s'\n" % counter)
+            f.write("n=0; [ -f \"$cfile\" ] && n=$(cat \"$cfile\")\n")
+            f.write("n=$((n + 1)); echo \"$n\" > \"$cfile\"\n")
+            f.write("if [ \"$n\" = \"1\" ]; then printf '%%s\\n' '%s'; else printf '%%s\\n' '%s'; fi\n"
+                    % (first_output, second_output))
+            f.write("exit 0\n")
+        os.chmod(self.stub, 0o755)
+        return counter
+
+    def test_ssh_transient_failure_retries_once(self):
+        """首试报代理瞬断、重试后 active：只重试一次，exit 0。"""
+        counter = self._make_counting_stub(
+            "tunnel: proxy closed connection", "active")
+        r = self.run_script({"FLEET_SSH_RETRY_DELAY": "0"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ssh: retrying", r.stdout)
+        self.assertIn("ssh: ok", r.stdout)
+        with open(counter) as f:
+            self.assertEqual(f.read().strip(), "2")
+
+    def test_ssh_persistent_failure_calls_twice(self):
+        """两次都 inactive：恰好试两次后 FAIL，不无限重试。"""
+        counter = self._make_counting_stub("inactive", "inactive")
+        r = self.run_script({"FLEET_SSH_RETRY_DELAY": "0"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ssh: FAIL", r.stdout)
+        with open(counter) as f:
+            self.assertEqual(f.read().strip(), "2")
+
 
 if __name__ == "__main__":
     unittest.main()

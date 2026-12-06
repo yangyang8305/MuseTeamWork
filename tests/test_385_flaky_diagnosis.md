@@ -71,3 +71,11 @@ sha256（本地核对用）：
 - 加固后 fix-run1：`e9beecd0c6991fcd8ffdb04919848512ee84333ec8c3d7998a19934dd18f9e7e`
 - 加固后 fix-run2：`1cea7c575522f84d65c266aeb2a14fa2db40397a6ac3fef8011f77e60b1ce18f`
 - 加固后 fix-run3：`fc9782aea812c3660847991f3d973ac6051ef8918c096e770e9590c40d605cff`
+
+## #546 加固与验证（2026-12-06）
+
+- 改法：只动 `CDP.waitPaneReady` 一处。时限 10 秒放宽到 30 秒；就绪判定改为文本长度 >50 且两次轮询（间隔 250ms）稳定才返回量取，避免告警 55 字、工作区 81 字骨架在数据到达前被误判就绪，也给收件箱、诊断等数据型 tab 在合跑负载下留足异步取数时间。已越过阈值但长度持续变化的 pane 最多再等 5 秒即返回，防止实时计数文本拖满时限。断言 `textLen > 50`、其他 tab 逻辑、测试覆盖范围均未动；diff 仅 waitPaneReady 函数及其注释一处。
+- 基线核对：`task-546/test_385_frontend_interaction.mjs.b64` 解码 26723 字节 sha256 `eba0b3ccf0cf1d2a592f05edf961cb7dd142d9a9ac172bcc365b07de8d5047c9`、`task-546/test_385_flaky_diagnosis.md.b64` 解码 7040 字节 sha256 `3c0d63fb133aaf689f68f2270077fe1036a471dcf42e26be5fb8e6bf2ba27e19`、`test385-20261206-fail.log.b64` 解码 4299 字节 sha256 `5cc61c93c2fed878bfbad2ee59af1ad18163ba1079a5e58a6b59cb23e368763c`，三份均与任务单一致。
+- 验证：`node --check` 通过。单文件连续跑 3 次，三次均为 tab 11/11 通过、控件 4/4 通过、抽屉打开/关闭按钮/Esc 均 OK、pageerror 0 条、console error 0 条、verdict PASS（每轮另有既有 favicon.ico 404 的 Log error 1 条，不计入 verdict）。三次完整输出留共享区 `tests/test_385_flaky_546-run1.log`、`run2.log`、`run3.log`。
+- sha256：加固后测试 `test_385_frontend_interaction.mjs`（27412 字节）`a82dcf4e5a05850878be04f72717d75601565056224e58d96a4af4700f0d6840`；546-run1 `7f6c02856f613e0fdb3f82a447e575801d8c0f2033179b2773feda35b8acd619`、546-run2 `e69245b6dfb6242f7a7bfaca2a1637022e5a375aabaf8de44ccef60ceda4c470`、546-run3 `dca29864049cc8685f206163bf8750e67bf2c15e575c898a1293b80f083be1ff`。
+- 夹具：本测试无本地夹具文件依赖（只依赖 Node >= 22、headless Chromium 与现网控制台），无夹具需随附。

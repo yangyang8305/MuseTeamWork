@@ -12,6 +12,7 @@
 #   FLEET_DIR     持久副本所在目录，默认脚本所在目录
 #   FLEET_TMPDIR  目标目录，默认 /tmp
 #   FLEET_A7A_SH  SSH 助手脚本，默认 $FLEET_DIR/a7a.sh
+#   FLEET_SSH_RETRY_DELAY  SSH 首试失败后重试前的等待秒数，默认 5
 # 退出码：全部通过 0，任一项失败 1。
 set -u
 
@@ -59,11 +60,29 @@ if [ "$DO_SSH" = "1" ]; then
         echo "ssh: FAIL (a7a.sh not executable: $FLEET_A7A_SH)"
         fail=1
     else
-        out=$("$FLEET_A7A_SH" 'systemctl is-active ghostbus' 2>&1) || true
-        # 末尾非空行才是判定依据：首次 SSH 时 known_hosts 警告行会混进输出
-        # （VM 重启后 /root 丢失，每轮首次连接都会再出现一次）。
-        last=$(printf '%s\n' "$out" | grep -v '^$' | tail -n 1)
-        if [ "$last" = "active" ]; then
+        # SSH 首试失败只重试一次：组网代理偶发瞬断（proxy closed connection）
+        # 时首试即 FAIL 是误报，本轮实测重试后即通；服务本身 inactive 时
+        # 重试只是多等几秒，不改结论。
+        ssh_ok=0
+        out=""
+        last=""
+        attempt=1
+        while [ "$attempt" -le 2 ]; do
+            out=$("$FLEET_A7A_SH" 'systemctl is-active ghostbus' 2>&1) || true
+            # 末尾非空行才是判定依据：首次 SSH 时 known_hosts 警告行会混进输出
+            # （VM 重启后 /root 丢失，每轮首次连接都会再出现一次）。
+            last=$(printf '%s\n' "$out" | grep -v '^$' | tail -n 1)
+            if [ "$last" = "active" ]; then
+                ssh_ok=1
+                break
+            fi
+            if [ "$attempt" = "1" ]; then
+                echo "ssh: retrying after transient failure (attempt 1: $last)"
+                sleep "${FLEET_SSH_RETRY_DELAY:-5}"
+            fi
+            attempt=$((attempt + 1))
+        done
+        if [ "$ssh_ok" = "1" ]; then
             echo "ssh: ok (ghostbus active)"
         else
             echo "ssh: FAIL (ghostbus not active: $out)"

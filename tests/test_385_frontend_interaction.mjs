@@ -274,16 +274,29 @@ class CDP {
       await sleep(300);
     }
   }
-  // 等 pane 数据就绪：首屏 /api/state 回填是异步的，固定 sleep 会在数据
-  // 到达前量取（总览骨架仅 43 字 < 50），造成偶发失败。轮询到文本长度
-  // 超过断言阈值（>50）或 10 秒超时才量取；断言本身（textLen > 50）不动。
-  async waitPaneReady(tab, timeoutMs = 10000) {
+  // 等 pane 数据就绪：各 tab 的异步取数在合跑负载下可能超过 10 秒
+  // （2026-12-06 复发：收件箱 46 字、诊断 17 字，单跑随即满载通过），
+  // 且告警 55 字、工作区 81 字的骨架文本已越过断言阈值、会在数据到达
+  // 前被误判就绪。改为等文本长度两次轮询稳定才量取：长度 >50 且与上
+  // 一次轮询相同视为数据加载完成；时限放宽到 30 秒，超时返回最后量到
+  // 的长度。已越过阈值但长度一直变化的 pane 最多再等 5 秒即返回，避免
+  // 实时计数类文本把单 tab 拖满时限。断言本身（textLen > 50）不动。
+  async waitPaneReady(tab, timeoutMs = 30000) {
     const expr = `(function(){ const p = document.querySelector('.page[data-pane="${tab}"]'); return p ? (p.innerText || '').trim().length : -1; })()`;
     const deadline = Date.now() + timeoutMs;
+    let prevLen = -1;
+    let overThresholdSince = null;
     for (;;) {
       let len = -1;
       try { len = await this.evalJs(expr, 5000); } catch { /* retry */ }
-      if (len > 50) return len;
+      if (len > 50) {
+        if (len === prevLen) return len;
+        if (overThresholdSince === null) overThresholdSince = Date.now();
+        else if (Date.now() - overThresholdSince >= 5000) return len;
+      } else {
+        overThresholdSince = null;
+      }
+      prevLen = len;
       if (Date.now() > deadline) return len;
       await sleep(250);
     }
