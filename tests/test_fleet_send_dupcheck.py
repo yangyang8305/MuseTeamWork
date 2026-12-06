@@ -134,6 +134,10 @@ class TestMainDupCheck(unittest.TestCase):
         self._tmp.cleanup()
 
     def _fake_mcp(self, name, args, timeout=30):
+        # 任务 #571：主题查重新增 bus_list_tasks 依赖；打桩返回空任务表，
+        # 即“中转可达、近 30 天无任务”，原断言（exit 码、调用次数）不变。
+        if name == "bus_list_tasks":
+            return {"tasks": []}
         assert name == "bus_create_task", name
         self.calls.append(dict(args))
         return {"id": 888}
@@ -372,6 +376,9 @@ class TestMainTitleStillWorks(unittest.TestCase):
         self._tmp.cleanup()
 
     def _fake_mcp(self, name, args, timeout=30):
+        # 任务 #571：同上，主题查重的 bus_list_tasks 打桩返回空任务表。
+        if name == "bus_list_tasks":
+            return {"tasks": []}
         assert name == "bus_create_task", name
         self.calls.append(dict(args))
         return {"id": 777}

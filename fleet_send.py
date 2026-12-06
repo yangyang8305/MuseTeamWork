@@ -3,11 +3,22 @@
   fleet_send.py msg <to> <body...>
   fleet_send.py task [--force] [--deliverables <path[,path...]>] <assignee> <title> <body...>
   --deliverables 可重复，值是拟交付的仓库相对路径；派发前查重，
-  已存在则拒绝建任务（exit 6），--force 可越过。"""
+  已存在则拒绝建任务（exit 6），--force 可越过。
+  任务 #571：交付文件名查重之外再加一层标题/主题查重：从标题提
+  主题词，查仓库现有同主题脚本与近 30 天已派任务，命中同样拒绝
+  建任务（exit 6），--force 可越过；查重读不到仓库或任务列表时
+  按 fail closed 处理（拒绝建任务并说明原因）。
+  任务 #573：bus_create_task 调用超时或响应丢失时自动读回确认：
+  按标题加创建时间窗口查中转任务表，已建出则打印任务号与状态
+  并正常退出（不重复建任务），未建出才报错退出；读回本身失败
+  时报错并明确提示人工核对。只动派发调用与超时处理，不动用量、
+  在岗、停派、查重四道守门与标题截断。"""
 import json
 import os
+import re
 import sys
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 BASE = "http://100.126.115.63:8377"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -142,6 +153,320 @@ def list_shared_files():
     return {f["path"] for f in data.get("files", [])}
 
 
+# ---- 标题/主题查重（任务 #571）----
+# 背景：#567/#568 事故——交付文件名不同（usage_weekly_report.py vs
+# 仓库已有的 weekly_usage_report.py），文件名查重放行，同一主题的
+# 任务重复建出。本层只加在交付文件名查重之后、同一守门分支内
+# （有 --deliverables 且未 --force 时才跑；不改用量、在岗、停派
+# 三道守门与标题截断）。
+TOPIC_STOPWORDS = {
+    # 无区分度的中文词：单字虚词/动词与通用词。分词后剩下的才算主题词。
+    "的", "地", "得", "了", "着", "过", "是", "有", "要", "去", "来",
+    "做", "改", "修", "加", "新", "请", "帮", "给", "把", "被", "和",
+    "与", "或", "在", "上", "下", "一", "个", "第", "号", "版", "次",
+    "任务", "脚本", "算", "写", "补", "查", "读", "传", "发", "跑",
+    # “测试”太通用：仓库里到处是 test* 文件，单凭它会误撞一片；
+    # 具体词（压力、385 等）仍可定位主题（总管 2026-12-07 补）。
+    "测试",
+}
+# 中文主题词到英文同义词：仓库文件名与 docstring 多为英文，
+# 没有这张表中文标题永远撞不上英文文件名（#567 的教训）。
+# 只收 fleet 常见词；未收录的中文词仍按原词参与匹配。
+TOPIC_SYNONYMS = {
+    "用量": {"usage"}, "周报": {"weekly", "report"}, "邮件": {"mail", "email"},
+    "冒烟": {"smoke"}, "控制台": {"console"}, "成员": {"member", "agent"},
+    "头像": {"avatar"}, "告警": {"alert"}, "派发": {"dispatch"},
+    "查重": {"dupcheck", "duplicate", "check"}, "验收": {"acceptance"},
+    "模板": {"template"}, "评审": {"review"}, "报告": {"report"},
+    "修复": {"fix"}, "界面": {"ui", "frontend"},
+    "服务端": {"server", "backend"}, "归档": {"archive"},
+    "看门狗": {"watchdog"}, "守听": {"watch"}, "在岗": {"liveness"},
+    "停派": {"pause"}, "回写": {"writeback"}, "诊断": {"diagnostic"},
+    "快照": {"snapshot"}, "心跳": {"heartbeat"}, "时间线": {"timeline"},
+    "详情页": {"detail"}, "总览": {"overview"}, "轮次": {"round"},
+    "自查": {"selfcheck"}, "定位": {"locate"}, "根因": {"rootcause"},
+    "去重": {"dedupe"}, "预检": {"precheck"}, "静默": {"silent"},
+    "历史": {"history"}, "曲线": {"curve"}, "导出": {"export"},
+    "报表": {"report"}, "上传": {"upload"}, "冲突": {"conflict"},
+    "防护": {"guard"}, "版本": {"version"}, "保留": {"retain"},
+    "搜索": {"search"}, "文件": {"file"}, "备份": {"backup"},
+    "恢复": {"restore"}, "演练": {"drill"}, "核对": {"verify"},
+    "瘦身": {"slim"}, "压力": {"stress"}, "协同": {"collab"},
+    "演示": {"demo"}, "偶发": {"flaky"}, "失败": {"failure"},
+}
+# 主题词里剔掉的通用英文 token：扩展名、通用词，留着会误撞一片。
+TOPIC_GENERIC_EN = {
+    "py", "txt", "md", "js", "mjs", "sh", "html", "json", "yml", "yaml",
+    "script", "file", "task", "the", "a", "an",
+    # test：与中文“测试”同理，单凭它会误撞仓库里所有 test* 文件
+    # （总管 2026-12-07 补）。
+    "test",
+}
+_CJK = re.compile(r"[\u4e00-\u9fff]+")
+_ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
+
+
+def _segment_cjk(run):
+    """中文串按同义词表最长匹配切词；停用词作分隔符跳过；未命中词表
+    的连续片段 ≥2 字保留为主题词、单字丢弃（多为虚词/动词）。"""
+    vocab = set(TOPIC_SYNONYMS)
+    words, i = [], 0
+    while i < len(run):
+        matched = None
+        for n in (4, 3, 2):
+            if i + n <= len(run) and run[i:i + n] in vocab:
+                matched = run[i:i + n]
+                break
+        if matched:
+            words.append(matched)
+            i += len(matched)
+            continue
+        if run[i:i + 2] in TOPIC_STOPWORDS:
+            i += 2
+            continue
+        if run[i] in TOPIC_STOPWORDS:
+            i += 1
+            continue
+        j = i
+        while j < len(run):
+            if any(run[j:j + n] in vocab for n in (4, 3, 2)
+                   if j + n <= len(run)):
+                break
+            if run[j:j + 2] in TOPIC_STOPWORDS or run[j] in TOPIC_STOPWORDS:
+                break
+            j += 1
+        if j - i >= 2:
+            words.append(run[i:j])
+        i = j
+    return words
+
+
+def extract_topic_words(title):
+    """从任务标题提主题词集合（中文原词 + 英文同义词 + ASCII 词）。
+    停用词剔掉；无主题词时返回空集，调用方按“无命中”处理。"""
+    terms = set()
+    text = (title or "").lower()
+    for run in _CJK.findall(text):
+        for word in _segment_cjk(run):
+            if word in TOPIC_STOPWORDS:
+                continue
+            terms.add(word)
+            terms |= TOPIC_SYNONYMS.get(word, set())
+    for token in _ASCII_WORD.findall(text):
+        if len(token) < 2 or token.isdigit():
+            continue
+        if token in TOPIC_GENERIC_EN:
+            continue
+        terms.add(token)
+    return terms
+
+
+def filename_tokens(path):
+    """仓库文件路径切成比对用 token：去 .b64 后缀，按非字母数字切分，
+    剔扩展名与通用词。"""
+    name = os.path.basename(path)
+    if name.endswith(".b64"):
+        name = name[:-4]
+    tokens = set()
+    for token in re.split(r"[^A-Za-z0-9]+", name.lower()):
+        if len(token) < 2 or token in TOPIC_GENERIC_EN:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _first_lines_text(path, max_lines=3, max_chars=500):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            lines = []
+            for _ in range(max_lines):
+                line = f.readline()
+                if not line:
+                    break
+                lines.append(line)
+            return "".join(lines)[:max_chars].lower()
+    except Exception:
+        return ""
+
+
+TOPIC_REPO_EXTS = {".py", ".mjs", ".js", ".sh", ".html"}
+TOPIC_REPO_MAX_FILES = 500
+
+
+def check_topic_repo(topic_terms, work_root, shared_names,
+                     exclude_basenames=None):
+    """纯函数：查仓库现有同主题脚本。工作树扫脚本文件（文件名 token
+    重合，或首 3 行 docstring/注释含主题词）；共享区只比文件名
+    （读内容成本太高，且 .b64 需解码）。exclude_basenames 是拟交付
+    文件的文件名集合：改脚本本身时仓库里那个同名脚本是被改对象、
+    不是重复实现，不算命中（否则 #571 这类改脚本任务会被自己的
+    检查拦住）。返回 [(path, location, sorted(matched_terms))]。"""
+    hits = []
+    if not topic_terms:
+        return hits
+    exclude = set(exclude_basenames or [])
+    for path in sorted(shared_names):
+        base = os.path.basename(path)
+        if base.endswith(".b64"):
+            base = base[:-4]
+        if base in exclude:
+            continue
+        matched = sorted(topic_terms & filename_tokens(path))
+        if matched:
+            hits.append((path, "共享区", matched))
+    count = 0
+    for root, dirs, files in os.walk(work_root):
+        dirs[:] = [d for d in dirs
+                   if not d.startswith(".") and d != "__pycache__"
+                   and d != "node_modules"]
+        for name in sorted(files):
+            if name in exclude:
+                continue
+            if os.path.splitext(name)[1].lower() not in TOPIC_REPO_EXTS:
+                continue
+            count += 1
+            if count > TOPIC_REPO_MAX_FILES:
+                break
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, work_root)
+            matched = sorted(topic_terms & filename_tokens(name))
+            if not matched:
+                head = _first_lines_text(full)
+                matched = sorted(t for t in topic_terms if t and t in head)
+            if matched:
+                hits.append((rel, "工作树", matched))
+    return hits
+
+
+TOPIC_RECENT_DAYS = 30
+
+
+def list_recent_tasks(days=TOPIC_RECENT_DAYS, now=None):
+    """读中转任务列表，返回近 days 天内、未取消的任务
+    [(id, title, createdAt)]。读不到抛异常，由调用方 fail closed。"""
+    data = mcp("bus_list_tasks", {"token": TOK})
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    recent = []
+    for t in data.get("tasks", []):
+        if t.get("status") == "cancelled":
+            continue
+        try:
+            created = datetime.fromisoformat(
+                str(t.get("createdAt", "")).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if created >= cutoff:
+            recent.append((t.get("id"), t.get("title", ""),
+                           t.get("createdAt", "")))
+    return recent
+
+
+def check_topic_tasks(topic_terms, tasks):
+    """纯函数：查近 30 天已派任务，标题主题词重合即命中。
+    返回 [(id, title, sorted(matched_terms))]。"""
+    hits = []
+    if not topic_terms:
+        return hits
+    for task_id, title, _created in tasks:
+        matched = sorted(topic_terms & extract_topic_words(title))
+        if matched:
+            hits.append((task_id, title, matched))
+    return hits
+
+
+# ---- 派发超时自动读回确认（任务 #573）----
+# 背景：#495 与 #567 派发时 #568——bus_create_task 调用超时但任务
+# 实际已建出，现行办法靠总管人工读中转确认是否已建出再决定是否
+# 重派，靠人记、会漏。本层只动派发调用与超时处理：调用抛异常
+# （超时/响应丢失）时立即读中转任务表确认，不动用量、在岗、停派、
+# 查重四道守门与标题截断。
+CREATE_CONFIRM_WINDOW_S = 300  # 创建时间窗口：派发开始后 300 秒内建出的才算本次建出。
+CREATE_CONFIRM_SKEW_S = 60  # 时钟偏差容差：创建时间可比派发开始早 60 秒。
+
+
+def confirm_created_task(title, assignee, since, now=None):
+    """读回确认：按标题加创建时间窗口查中转任务表。
+
+    since：本次派发调用开始时间（aware datetime）。
+    now：读回时间，缺省为当前时间；只用于窗口上限的参考。
+    匹配条件：标题精确相等、assignee 相等、status 不是 cancelled、
+    createdAt 落在 [since - 60 秒, since + 300 秒] 内。
+    返回最新的一条匹配任务 dict，无匹配返回 None；读不到任务表
+    时抛异常，由调用方按“读回失败、请人工核对”处理。
+    """
+    data = mcp("bus_list_tasks", {"token": TOK})
+    now = now or datetime.now(timezone.utc)
+    window_start = since - timedelta(seconds=CREATE_CONFIRM_SKEW_S)
+    # 窗口上限以 since 为锚（300 秒），同时不超出读回时间 + 60 秒
+    # （任务不可能在读回之后才建出）；超出窗口的同标题旧任务
+    # 不是本次建出的，不算命中。
+    window_end = min(since + timedelta(seconds=CREATE_CONFIRM_WINDOW_S),
+                     now + timedelta(seconds=CREATE_CONFIRM_SKEW_S))
+    matches = []
+    for t in data.get("tasks", []):
+        if t.get("title") != title:
+            continue
+        if t.get("assignee") != assignee:
+            continue
+        if t.get("status") == "cancelled":
+            continue
+        try:
+            created = datetime.fromisoformat(
+                str(t.get("createdAt", "")).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if window_start <= created <= window_end:
+            matches.append(t)
+    if not matches:
+        return None
+    matches.sort(key=lambda t: str(t.get("createdAt", "")))
+    return matches[-1]
+
+
+def create_task(title, body, assignee, since=None):
+    """建任务，超时/响应丢失时自动读回确认（任务 #573）。
+
+    成功返回 bus_create_task 的结果 dict；调用抛异常时读回确认：
+    已建出返回已建出任务 dict（附加 timeout_confirmed=True 与
+    dispatch_error），并在 stderr 打印任务号与状态；未建出打印
+    JSON 错误并 SystemExit(1)；读回本身失败打印 JSON 错误（含
+    “请人工核对”提示）并 SystemExit(1)。不重复调用建任务。
+    """
+    started = since or datetime.now(timezone.utc)
+    try:
+        return mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+                                       "title": title, "body": body,
+                                       "assignee": assignee})
+    except Exception as ex:
+        print(f"派发调用超时或响应丢失：{ex}，正在读回确认…",
+              file=sys.stderr)
+        try:
+            found = confirm_created_task(title, assignee, started)
+        except Exception as rex:
+            print(json.dumps(
+                {"error": f"派发调用超时/响应丢失后读回失败（{rex}），"
+                          "请人工核对中转任务表，确认任务是否已建出，"
+                          "避免重复派发",
+                 "dispatch_error": str(ex), "confirm_error": str(rex),
+                 "title": title, "assignee": assignee},
+                ensure_ascii=False))
+            raise SystemExit(1)
+        if found is None:
+            print(json.dumps(
+                {"error": "派发调用超时/响应丢失，读回未发现同标题任务，"
+                          "任务未建出",
+                 "dispatch_error": str(ex),
+                 "title": title, "assignee": assignee},
+                ensure_ascii=False))
+            raise SystemExit(1)
+        print(f"已确认任务已建出：#{found.get('id')}（"
+              f"{found.get('status')}），未重复建任务",
+              file=sys.stderr)
+        return {**found, "timeout_confirmed": True,
+                "dispatch_error": str(ex)}
+
+
 hp = os.environ.get("HTTPS_PROXY", "")
 PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
 OPENER = urllib.request.build_opener(
@@ -232,6 +557,47 @@ def main(argv):
                 for p, w in existing:
                     print(f"已存在：{p}（{w}）", file=sys.stderr)
                 raise SystemExit(6)
+            # 任务 #571：标题/主题查重（文件名查重之外的第二层）。
+            # 读不到仓库或任务列表时 fail closed，拒绝建任务。
+            try:
+                topic_terms = extract_topic_words(title)
+                repo_hits = check_topic_repo(
+                    topic_terms, os.getcwd(), shared,
+                    {os.path.basename(p) for p in deliverables})
+                task_hits = check_topic_tasks(
+                    topic_terms, list_recent_tasks())
+            except Exception as ex:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "error": f"无法完成主题查重（{ex}），"
+                                           "拒绝建任务"},
+                                 ensure_ascii=False))
+                raise SystemExit(1)
+            topic_hits = (
+                [{"type": "repo", "path": p, "where": w,
+                  "matched": m} for p, w, m in repo_hits] +
+                [{"type": "task", "id": i, "title": t,
+                  "matched": m} for i, t, m in task_hits])
+            if topic_hits:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "reason": "topic already exists, "
+                                            "dispatch blocked",
+                                  "topic_hits": topic_hits},
+                                 ensure_ascii=False))
+                for h in topic_hits:
+                    if h["type"] == "repo":
+                        print(f"同主题脚本已存在：{h['path']}（{h['where']}）"
+                              f"命中：{'、'.join(h['matched'])}",
+                              file=sys.stderr)
+                    else:
+                        print(f"近 30 天已有同主题任务：#{h['id']} "
+                              f"《{h['title']}》"
+                              f"命中：{'、'.join(h['matched'])}",
+                              file=sys.stderr)
+                raise SystemExit(6)
         orig_title_len = len(title)
         title, body, title_truncated = prepare_title_body(title, body)
         title_info = {"title_truncated": title_truncated}
@@ -239,12 +605,16 @@ def main(argv):
             title_info["title_warning"] = (
                 f"警告：标题共 {orig_title_len} 字，超 300 字上限，"
                 f"已截断到 {TITLE_MAX_LEN} 字；完整标题已追加进正文开头")
+        # 任务 #573：派发调用经 create_task，超时/响应丢失时自动
+        # 读回确认（已建出则正常退出不重复建，未建出/读回失败则
+        # exit 1）。守门与标题截断均在上方、保持不变。
+        dispatch_started = datetime.now(timezone.utc)
+        created = create_task(title, body, assignee,
+                              since=dispatch_started)
         print(json.dumps({"guard": info, "liveness": live_info,
                           "pause_guard": pause_info, "forced": force,
                           "deliverables_checked": deliverables,
-                          **title_info} | mcp("bus_create_task", {"agent": "chovy", "token": TOK,
-                                                 "title": title, "body": body,
-                                                 "assignee": assignee}), ensure_ascii=False))
+                          **title_info} | created, ensure_ascii=False))
     else:
         raise SystemExit("usage: fleet_send.py msg|task [--force] [--deliverables <路径,...>] ...")
 

@@ -65,6 +65,15 @@ workspace_list_files first):
   the old file, list again to verify it is gone, then put again. Any
   failure along the way prints a clear error and exits non-zero.
 
+put 双层编码防护（任务 #570）：
+  本地文件名以 .b64 结尾、且文件内容本身就是严格 base64 文本（去空白
+  后 base64.b64decode(validate=True) 通过、且重编码后与原文一致，忽略
+  末尾 = 填充差异）时，put 直接拒绝：打印明确错误、退出码非零、共享
+  区不产生任何新文件。只有显式 --allow-double-b64 才放行这类文件；
+  --force（同名覆盖）不能代替它，双层编码拒绝仍生效。正常原文 put
+  （普通源码、非 .b64 名的 base64 内容等）不受影响。get 与
+  check_put_conflict 的既有行为不动。
+
 sha256 prefix get (task #515):
   get <shared> <prefix> <out> accepts a short hex prefix (< 64 chars)
   instead of a full sha256. Resolution order:
@@ -236,10 +245,46 @@ def _force_overwrite(shared, text, first_error):
     return None
 
 
-def do_put(path, force=False):
+def _is_double_b64(name, data):
+    """任务 #570：本地文件是不是“已编码的 .b64 文本”。
+
+    文件名以 .b64 结尾、且内容本身就是严格 base64 文本（去空白后
+    base64.b64decode(validate=True) 通过、且重编码后与去空白后的原文
+    一致，忽略末尾 = 填充差异）时为真。内容含非 ASCII 字节、解码失败、
+    或重编码不一致时为假。空文件与过短文本（< 4 字符）不算。
+    """
+    if not name.endswith(".b64"):
+        return False
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    stripped = "".join(text.split())
+    if len(stripped) < 4:
+        return False
+    # 容忍末尾 = 填充缺失：先按需补齐到 4 的倍数再严格解码。
+    padded = stripped + "=" * (-len(stripped) % 4)
+    try:
+        decoded = base64.b64decode(padded, validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return (base64.b64encode(decoded).decode().rstrip("=")
+            == stripped.rstrip("="))
+
+
+def do_put(path, force=False, allow_double_b64=False):
     data = open(path, "rb").read()
     name = os.path.basename(path)
     shared = name + ".b64"
+    if not allow_double_b64 and _is_double_b64(name, data):
+        # 任务 #570：已编码的 .b64 文本再上传会悄无声息编出双层编码文件
+        # （如 server-v62.mjs.b64.b64）。直接拒绝，不产生任何新文件；
+        # --force 不能代替 --allow-double-b64。
+        print(f"REFUSED: {name} looks like already-base64-encoded text; "
+              f"refusing to upload as {shared} (would create a "
+              f"double-encoded file). Use --allow-double-b64 to upload "
+              f"it anyway.", file=sys.stderr)
+        return 1
     sha = hashlib.sha256(data).hexdigest()
     text = base64.b64encode(data).decode()
     if not force:
@@ -482,19 +527,22 @@ def do_get(shared, sha_expect, out):
 
 def _main(argv):
     if not argv:
-        print("usage: fleet_file.py put [--force] <file> | "
+        print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
               "get <shared> [sha256] <out>\n"
               "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
               "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
         return 2
     if argv[0] == "put":
-        args = [a for a in argv[1:] if a != "--force"]
+        args = [a for a in argv[1:]
+                if a not in ("--force", "--allow-double-b64")]
         force = "--force" in argv[1:]
+        allow_double_b64 = "--allow-double-b64" in argv[1:]
         if len(args) != 1:
-            print("usage: fleet_file.py put [--force] <file>",
-                  file=sys.stderr)
+            print("usage: fleet_file.py put [--force] [--allow-double-b64] "
+                  "<file>", file=sys.stderr)
             return 2
-        return do_put(args[0], force=force)
+        return do_put(args[0], force=force,
+                      allow_double_b64=allow_double_b64)
     elif argv[0] == "get":
         if len(argv) == 4:
             return do_get(argv[1], argv[2], argv[3])
@@ -511,7 +559,7 @@ def _main(argv):
                   file=sys.stderr)
             return 2
     else:
-        print("usage: fleet_file.py put [--force] <file> | "
+        print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
               "get <shared> [sha256] <out>\n"
               "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
               "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
