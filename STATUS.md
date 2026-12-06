@@ -2205,3 +2205,26 @@
 - 用量：总管 0%（本轮内重置：14:06:44 自查仍显示 100% 旧值，45 秒后复查翻为 0%，下次重置 2026-12-13 14:06 JST；额外池已用 6% 剩 3.7B 不变）——台账已更新（console/usage.json members 行＋history 第 19 个点）并同步 A7A（两边 sha de34e45c… 一致），usage-ledger.md 已记；worker-01 77%（asof 12-06 04:05 任务 541 回报，距 80% 线 3 点、距 95% 自动停派线 18 点）、worker-02 81%（asof 12-05 04:00，已到 80% 线，守门拒绝派新任务至 12-07 重置）；轮末 usage_freshness.py 实测总管已新鲜（自查刚更新）、worker-01 新鲜（约 10 小时）、仅 worker-02 stale（34.08 小时，用量守门所致，周一兜底处理）。#283 的周一真发邮件验收仍待下个周一（12-07）。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 05:12:47Z 派发时采样、worker-02 04:47:47Z）。headSeq 3583 → 3595；控制台 seq 3595 与中转一致。轮末 round_check2（#544 版）9 项：①–③⑤–⑦⑨ PASS；④ FAIL（仅 worker-02 stale 34.32 小时，见上，用量守门所致，周一兜底处理）；⑧ FAIL（alert-only 无替代 1 条：#543@22:54:32Z——本次取消是总管有意为之，该任务按原设计做不完、无有意义的替代任务，不另建替代；按 #540 设计 2026-12-07 07:54 JST 后自动转绿）。
 - 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-06 15:49–16:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v81.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定。本轮新增 deliveries/v82.md 清单。
+- 本机 VM 本轮初又重启过（uptime 9 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py ok、askpass.sh ok、ssh ok，PASS）。
+- 轮次开头核对：round_check2（#544 版）7/9，FAIL 为④ worker-02 stale（35.85 小时，用量守门所致，周一兜底处理）与⑧ alert-only 无替代 2 条（#552@06:50:33Z——#552 领取超 30 分钟无完成、控制台判 alert-only；#543@22:54:32Z，总管有意取消、无有意义替代，按 #540 设计 2026-12-07 07:54 JST 后自动转绿）。
+- 轮次开头验收（上一轮 13:49 派出的 #552，定位订正）：
+  - #552 领取后约 100 分钟无完成、无消息，心跳活着（lastSeen 06:48:50Z），控制台挂 task-stuck 与 lease-expiring 两条 warning；总管发消息 #609 问询状态（租约到 07:15:10Z）。问询后 worker-01 于 07:01:05Z 完成 #552（workSecs 6356，约 106 分钟），随后秒领 #553/#554。
+  - 总管核对后驳回 #552（控制台单件 200，decision rejected，中转一条驳回留言）：结论文件不在中转共享区（808 文件全表核对无 task-552/conclusion.md，workspace_get_file 报 file not found），文件实际在 fleet-ws 里；内容总管已从 fleet-ws 读回核对（5717 字节，sha256 4df92178d1ea86e50625db36c4dc5a6d53fd436674756acb9658b6e407e1d5d3）：服务端约 1.05 秒（45%，每次请求现读现解析 91MB 文件占服务端 95%，本地 v59+91MB 复现 buildState 中位 1097.8ms 与 A7A 本机 1.05 秒吻合）、代理约 1.27 秒（55%）、reviews 每条 done 各读一次共 20 次约 24ms（2%）、relayFiles 808 项占响应 102KB（77%），数字与总管实测一致；bench 日志 task-552/bench/measure552-run2.log 两处存储都没有。
+  - 订正任务 #555（worker-01）已派发并于本轮内完成、三件取回核对通过、已过审（见下）。
+- 本轮新派任务（三件，均派给 worker-01；worker-02 用量 81% 已到 80% 线、用量守门拒绝，直至 12-07 重置；派前守门均通过）：
+  - #553（冒烟：fleet-ws 读 smoke-20261206g.txt 回写 sha256）：本轮内已完成并核对通过——总管经控制台 /api/ws/upload 传进 fleet-ws（58 字节，sha256 764ed16b…，经 A7A 本机 curl 上传并读回一致，代理本轮反复瞬断）；worker-01 回写文件总管经控制台 /api/ws/file 独立 GET 核对，内容即源 sha256，源文件未改动；已过审（控制台单件 200，deduped=true——终态核对中转只有一条过审留言，无重复）。
+  - #554（控制台 /api/state 瘦身，队列最靠前项）：worker-01 已领取，进行中；验收交下一轮开头。基线中转共享区 server-v59.mjs.b64（解码 211876 字节，sha256 f6f443c6…，与现网 A7A server.mjs 一致，总管已核对）；交付 server-state-slim.mjs 与 tests/test_console_state_slim.mjs（测试不少于 8 项）；不部署到 A7A，部署与现网验收交下一轮。
+  - #555（订正：#552 结论与 bench 日志传进中转共享区）：本轮内已完成并核对通过——三件在中转共享区取回核对：结论 task-552/conclusion.md（5717 字节，sha256 4df92178…，与 fleet-ws 版一致）、bench 日志 task-552/bench/measure552-run2.log（1095 字节，91MB 文件、65950 任务、808 文件参数与结论一致）、measure552.mjs（4607 字节，v59 buildState 计时脚本）；已过审（控制台单件 200，deduped=false，中转一条过审留言）。
+- 本轮新功能推进两项：队列「控制台 /api/state 瘦身」已派 #554 推进（worker-01 进行中）；新提「中转数据文件归档瘦身」写进 PRODUCT.md 队列（ghostbus-data.json 91,460,356 字节且只增不减，验收：归档后体积降不少于 30%、/api/state 数据一致、历史可查、测试不少于 8 项）。
+- 冒烟测试（真实系统，本轮）：#553 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #550 在 13:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 A7A 本机 curl 上传 smoke-20261206g.txt（58 字节）200、经控制台 /api/ws/file GET 读回回写文件内容即源 sha256。控制台 /api/state seq 3612 与中转 headSeq 一致，数据是活的。另：组网代理本轮多次瞬断（fleet_state 两次超时、控制台 /api/task 与 /api/alerts 经代理连续失败、一次 SSH 隧道瞬断，均重试或改走 A7A 本机后通过）。
+- 延迟基线新采样（本轮）：latency_baseline.py 对现网跑一笔进 latency-baseline.jsonl——bus 中位 1061.2ms（未超 2 倍线 1140ms）、console 中位 2046.9ms（超 2 倍线 1608ms、回归旗标触发）。与 #552 定位与 #554 瘦身衔接。
+- 测试套件：Python 全套 403 项全过（101.8 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（19.4 秒）；tests/ 桩测试合跑单次全量 244 项全过 0 失败（198.2 秒；test_385 本轮未复发）。tests/README.md 对应表与计数已更新。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条（critical 1 条 worker-02:81、warning 1 条用量接近 worker-01:77）——#552 的 task-stuck 与 lease-expiring 两条 warning 随任务完成自动清除。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 待审队列：本轮经控制台评审 #552（驳回，单件）与 #553/#555（过审，单件），写回路径；中转每件各一条留言，无重复；pending 现为 0，#554 进行中（worker-01 已领取），验收交下一轮；待主人决定列仍只有 #460 一件。任务总数 555，open 1（#554 claimed by worker-01），done 487，cancelled 67。
+- 用量：总管 0%（重置 2026-12-06 14:06 JST，下次重置 2026-12-13 14:06 JST）、worker-01 77%（asof 12-06 04:05 任务 541 回报，距 80% 线 3 点、距 95% 自动停派线 18 点）、worker-02 81%（asof 12-05 04:00，已到 80% 线，守门拒绝派新任务至 12-07 重置）；轮末 usage_freshness.py 实测仅 worker-02 stale（36.23 小时），worker-01 已新鲜（12.15 小时，总管 2.13 小时）。worker-02 的催报任务因用量守门无法派出，周一兜底（12-07）届时自报。#283 的周一真发邮件验收仍待下个周一（12-07）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 07:07:14Z 派发时采样、worker-02 06:48:53Z）。headSeq 3595 → 3612；控制台 seq 3612 与中转一致。轮末 round_check2（#544 版）9 项：①–③⑤–⑦⑨ PASS；④ FAIL（仅 worker-02 stale，见上，用量守门所致，周一兜底处理）；⑧ FAIL（alert-only 无替代 1 条：#543@22:54:32Z——本次取消是总管有意为之，该任务按原设计做不完、无有意义的替代任务，不另建替代；按 #540 设计 2026-12-07 07:54 JST 后自动转绿）。
+- 无需主人决定的事：除 #460 的执行放行问题需主人定，其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
