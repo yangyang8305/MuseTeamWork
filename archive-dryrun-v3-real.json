@@ -1,0 +1,52 @@
+{
+  "input": "ghostbus-data.json",
+  "days": 30,
+  "min_bytes": 32768,
+  "cutoff": "2026-11-06T12:54:59.189572+00:00",
+  "top_level_keys": [
+    "agents",
+    "context",
+    "events",
+    "files",
+    "messages",
+    "msgSeq",
+    "seq",
+    "taskSeq",
+    "tasks",
+    "workspace"
+  ],
+  "seq_values": {
+    "seq": 3702,
+    "msgSeq": 624,
+    "taskSeq": 564
+  },
+  "original_bytes": 93147222,
+  "original_tasks": 564,
+  "original_events": 3702,
+  "original_messages": 624,
+  "original_files": 830,
+  "files_bytes_original": 90923154,
+  "files_share_percent": 97.61230882441131,
+  "archived_tasks": 0,
+  "archived_events": 0,
+  "kept_tasks": 564,
+  "kept_events": 3702,
+  "files_externalized": 457,
+  "files_externalized_by_age": 0,
+  "files_externalized_by_size": 457,
+  "files_externalized_by_both": 0,
+  "files_externalized_body_bytes": 79192317,
+  "files_kept_inline": 373,
+  "files_no_body": 0,
+  "files_no_time": 0,
+  "files_bytes_new": 11759770,
+  "new_main_bytes_estimate": 14079339,
+  "archive_bytes_estimate": 86500314,
+  "archive_bytes_gz_estimate": null,
+  "reduction_bytes_estimate": 79067883,
+  "reduction_percent_estimate": 84.88,
+  "date_range": {
+    "earliest": null,
+    "latest": null
+  }
+}

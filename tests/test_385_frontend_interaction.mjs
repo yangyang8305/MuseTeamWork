@@ -8,6 +8,15 @@
 //   3) 筛选/分页控件存在且操作后不报错（看板成员筛选与搜索、待审区搜索、收件箱翻页）；
 //   4) 全程收集 console errors 与 pageerror（未捕获 JS 异常），逐页记录。
 //
+// #566 加固（2026-12-06）：17:49 轮三轮合跑里两轮失败，均为总览 tab FAIL：
+//   首屏 6 路 /api/* 在组网代理闪断里一起 502，总览 pane 一直是骨架文本
+//   （43 字）而 waitPaneReady 等满 30 秒仍未就绪，6 条 log.error 又被记到
+//   总览 tab 头上。修法：初次加载遇代理闪断（502/503/504 等）时整页重载
+//   最多 2 次（重载前清空被丢弃那轮的错误收集并记入 loadRetries 备查）；
+//   逐页新增错误改在该页数据就绪后再开始计，加载窗口内的错误不再记到
+//   该 tab 头上（仍保留在总错误列表里）。断言（textLen > 50）不动，
+//   waitPaneReady 时限（30 秒）不放宽；重试耗尽仍未就绪则如实 FAIL。
+//
 // 运行：node test_385_frontend_interaction.mjs（在 tests/ 目录下）
 // 依赖：Node >= 22（全局 WebSocket、fetch 均为内置，无第三方包）；
 //   headless Chromium：$CHROME_PATH、/opt/meta-chromium/chrome，
@@ -36,7 +45,8 @@ const NAV_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 
 const results = { consoleUrl: CONSOLE_URL, browser: null, tabs: [], drawer: null,
-  controls: [], errors: [], pageErrors: [], logErrors: [], verdict: "not-run" };
+  controls: [], errors: [], pageErrors: [], logErrors: [], loadRetries: [],
+  verdict: "not-run" };
 function fail(msg) { throw new Error(msg); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
@@ -335,18 +345,58 @@ async function main() {
     await cdp.call("Log.enable");
     await cdp.call("Page.enable");
 
-    await cdp.call("Page.navigate", { url: CONSOLE_URL }, NAV_TIMEOUT_MS);
-    try {
-      await cdp.waitFor(
-        `document.readyState === 'complete' && !!document.querySelector('.nav-item')`,
-        "控制台加载完成且导航出现", NAV_TIMEOUT_MS);
-    } catch (e) {
-      const diag = await cdp.evalJs(`(function(){ return { url: location.href,
-        readyState: document.readyState, title: document.title,
-        bodyText: (document.body ? document.body.innerText : '').slice(0, 300) }; })()`).catch(() => ({}));
-      fail(`等待超时：控制台加载完成且导航出现；诊断=${JSON.stringify(diag)}`);
+    // ---------- 初次加载（#566：遇代理闪断重试） ----------
+    // 组网代理闪断时首屏 /api/* 一起 502：导航本身能出现，但数据回填
+    // 失败、总览 pane 一直是骨架文本。此时整页重载（最多 3 次尝试），
+    // 重载前清空被丢弃那轮的错误收集并记入 results.loadRetries 备查；
+    // 断言与 waitPaneReady 时限均不动；重试耗尽仍未就绪则如实进入
+    // 逐页检查、由总览 tab 的 textLen 断言 FAIL。
+    const PROXY_BLIP = /(502|503|504|Bad Gateway|ERR_PROXY|ERR_TUNNEL|ERR_CONNECTION|ERR_NETWORK)/;
+    const proxyBlipErrors = () => [...results.logErrors, ...results.errors, ...results.pageErrors]
+      .filter((e) => PROXY_BLIP.test(e.text || ""));
+    async function loadConsoleOnce() {
+      await cdp.call("Page.navigate", { url: CONSOLE_URL }, NAV_TIMEOUT_MS);
+      try {
+        await cdp.waitFor(
+          `document.readyState === 'complete' && !!document.querySelector('.nav-item')`,
+          "控制台加载完成且导航出现", NAV_TIMEOUT_MS);
+      } catch (e) {
+        const diag = await cdp.evalJs(`(function(){ return { url: location.href,
+          readyState: document.readyState, title: document.title,
+          bodyText: (document.body ? document.body.innerText : '').slice(0, 300) }; })()`).catch(() => ({}));
+        fail(`等待超时：控制台加载完成且导航出现；诊断=${JSON.stringify(diag)}`);
+      }
+      await sleep(1500); // 等首屏 /api/state 等请求回填
     }
-    await sleep(1500); // 等首屏 /api/state 等请求回填
+    let loadError = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      loadError = null;
+      try {
+        await loadConsoleOnce();
+      } catch (e) { loadError = e; }
+      if (loadError) {
+        // 导航本身被闪断打断：只要还有重试次数就重载，否则如实报无法执行
+        if (attempt < 3) {
+          results.loadRetries.push({ attempt, reason: "导航失败",
+            error: loadError.message.slice(0, 200) });
+          console.log(`初次加载第 ${attempt} 次导航失败（${loadError.message.slice(0, 120)}），重试…`);
+          results.errors.length = 0; results.pageErrors.length = 0; results.logErrors.length = 0;
+          await sleep(2000);
+          continue;
+        }
+        throw loadError;
+      }
+      const overviewLen = await cdp.waitPaneReady("overview");
+      const blips = proxyBlipErrors();
+      if (overviewLen > 50 || blips.length === 0) break; // 数据已就绪，或无闪断痕迹
+      results.loadRetries.push({ attempt, reason: "首屏 502/资源错",
+        overviewTextLen: overviewLen,
+        discardedErrors: blips.map((b) => (b.text || "").slice(0, 200)) });
+      if (attempt === 3) break; // 重试耗尽：保留错误记录，如实进入逐页检查
+      console.log(`初次加载遇代理闪断（总览文本 ${overviewLen} 字、${blips.length} 条 502/资源错），第 ${attempt} 次重试…`);
+      results.errors.length = 0; results.pageErrors.length = 0; results.logErrors.length = 0;
+      await sleep(2000);
+    }
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
     if (navCount !== 11) fail(`导航 tab 数量异常：期望 11，实际 ${navCount}`);
@@ -354,11 +404,14 @@ async function main() {
 
     // --- 逐页切换 ---
     for (const tab of TABS) {
-      const errBefore = results.errors.length + results.pageErrors.length + results.logErrors.length;
       const clicked = await cdp.evalJs(
         `(function(){ const el = document.querySelector('[data-tab="${tab}"]'); if (!el) return false; el.click(); return true; })()`);
       if (!clicked) { results.tabs.push({ tab, ok: false, reason: "无对应 nav 按钮" }); continue; }
       await cdp.waitPaneReady(tab); // 等该页数据回填就绪再量取，代替固定 sleep(900)
+      // #566：数据就绪后再开始计该 tab 的新增错误。点击到就绪窗口内
+      // 的加载期错误（代理闪断等）不再记到该 tab 头上，但仍保留在
+      // 总错误列表（errors/pageErrors/logErrors）里供汇总查看。
+      const errBefore = results.errors.length + results.pageErrors.length + results.logErrors.length;
       const pane = await cdp.evalJs(`(function(){
         const p = document.querySelector('.page[data-pane="${tab}"]');
         if (!p) return { found: false };
@@ -495,6 +548,10 @@ async function main() {
     for (const e of results.errors) console.log(`  console.error: ${e.text.slice(0, 300)} @${e.url}`);
     console.log(`Log error：${totalLogErrors} 条`);
     for (const e of results.logErrors) console.log(`  log.error: ${e.text.slice(0, 300)} @${e.url}`);
+    if (results.loadRetries.length) {
+      console.log(`初次加载重试：${results.loadRetries.length} 次`);
+      for (const r of results.loadRetries) console.log(`  重试 #${r.attempt}：${r.reason} ${JSON.stringify(r).slice(0, 500)}`);
+    }
     const failed = tabFails.length > 0 || controlFails.length > 0 ||
       !drawer.opened || !drawer.closedByButton || !drawer.closedByEsc ||
       totalUncaught > 0 || totalConsoleErrors > 0;
