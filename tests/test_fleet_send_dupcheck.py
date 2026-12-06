@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""test_fleet_send_dupcheck.py — 任务 #465 派发前查重测试。
+"""test_fleet_send_dupcheck.py — 任务 #465 派发前查重测试，任务 #556 改线。
 
 覆盖现行 fleet_send.py 的 --deliverables 查重（位置参数 CLI 不变）：
 check_deliverables 纯函数照旧测（工作树已存在、共享区已存在含 .b64 名、
 不存在放行、多项混合）；main 层按现行 CLI（task 子命令）打桩
 bus_create_task（经 mcp）与三道守门；另加三项回归：用量守门 exit 3、
 在岗预检 exit 4、停派守门 exit 5 各按原行为触发。
+任务 #556：用量守门改线（80% 只告警，95% 才停派）——TestUsageGuard
+直接测真的 usage_guard：79%/80%/94% 放行、95%/96% 拦截、pause_at_pct
+缺失缺省 95、用量文件缺失/无记录时跳过守门。
 运行：python3 tests/test_fleet_send_dupcheck.py（在 work-465 目录下）
 或 python3 -m unittest discover -s tests -p 'test_fleet_send_dupcheck.py'。
 只用标准库；mcp、三道守门、list_shared_files 均打桩，不联网、
@@ -14,6 +17,7 @@ chovy-agent-token.txt）、工作树用临时目录模拟。
 """
 import contextlib
 import importlib.util
+import json
 import io
 import os
 import shutil
@@ -223,8 +227,8 @@ class TestMainDupCheck(unittest.TestCase):
 
     def test_usage_guard_exit_3(self):
         fleet_send.usage_guard = lambda a: (
-            True, {"agent": a, "week_pct": 85, "alert_at_pct": 80,
-                   "reason": "weekly usage at/over alert line"})
+            True, {"agent": a, "week_pct": 96, "pause_at_pct": 95,
+                   "reason": "weekly usage at/over pause line"})
         code, out, err = self._run(self._task(
             ["--deliverables", "tests/test_watch2.py"]))
         self.assertEqual(code, 3, out + err)
@@ -259,6 +263,83 @@ class TestMainDupCheck(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertEqual(self.calls, [])
         self.assertIn("无法确认共享区文件", out)
+
+
+class TestUsageGuard(unittest.TestCase):
+    """真的 usage_guard（任务 #556 改线后）：读临时 usage.json，
+    停派线取 pause_at_pct（缺省 95），80% 只告警、不拦派活。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self._orig_usage_file = fleet_send.USAGE_FILE
+
+    def tearDown(self):
+        fleet_send.USAGE_FILE = self._orig_usage_file
+        self._tmp.cleanup()
+
+    def _write_usage(self, members, alert_at=80, pause_at=95):
+        usage = {"members": [
+            {"name": name, "week_pct": pct} for name, pct in members]}
+        if alert_at is not None:
+            usage["alert_at_pct"] = alert_at
+        if pause_at is not None:
+            usage["pause_at_pct"] = pause_at
+        path = self.root / "usage.json"
+        path.write_text(json.dumps(usage), encoding="utf-8")
+        fleet_send.USAGE_FILE = str(path)
+
+    def _guard(self, pct, **kw):
+        self._write_usage([("worker-01", pct)], **kw)
+        return fleet_send.usage_guard("worker-01")
+
+    def test_79_pct_allowed(self):
+        blocked, info = self._guard(79)
+        self.assertFalse(blocked, info)
+        self.assertEqual(info["pause_at_pct"], 95)
+
+    def test_80_pct_allowed(self):
+        # 任务 #556：80% 只告警，不再拦派活。
+        blocked, info = self._guard(80)
+        self.assertFalse(blocked, info)
+        self.assertEqual(info["pause_at_pct"], 95)
+
+    def test_94_pct_allowed(self):
+        blocked, info = self._guard(94)
+        self.assertFalse(blocked, info)
+        self.assertEqual(info["pause_at_pct"], 95)
+
+    def test_95_pct_blocked(self):
+        blocked, info = self._guard(95)
+        self.assertTrue(blocked, info)
+        self.assertEqual(info["week_pct"], 95)
+        self.assertEqual(info["pause_at_pct"], 95)
+        self.assertIn("pause line", info["reason"])
+
+    def test_96_pct_blocked(self):
+        blocked, info = self._guard(96)
+        self.assertTrue(blocked, info)
+        self.assertEqual(info["week_pct"], 96)
+        self.assertEqual(info["pause_at_pct"], 95)
+
+    def test_missing_pause_defaults_95(self):
+        # pause_at_pct 缺失时缺省 95：96% 拦、94% 放行。
+        blocked, _ = self._guard(96, pause_at=None)
+        self.assertTrue(blocked)
+        blocked, _ = self._guard(94, pause_at=None)
+        self.assertFalse(blocked)
+
+    def test_missing_file_skips_guard(self):
+        fleet_send.USAGE_FILE = str(self.root / "no-such-usage.json")
+        blocked, info = fleet_send.usage_guard("worker-01")
+        self.assertFalse(blocked, info)
+        self.assertIn("warning", info)
+
+    def test_no_record_skips_guard(self):
+        self._write_usage([("worker-02", 99)])
+        blocked, info = fleet_send.usage_guard("worker-01")
+        self.assertFalse(blocked, info)
+        self.assertIn("warning", info)
 
 
 class TestMainTitleStillWorks(unittest.TestCase):

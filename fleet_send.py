@@ -19,20 +19,22 @@ CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
 
 
 def usage_guard(assignee):
-    """用量强制：成员本周用量到警戒线就停派。返回 (blocked, info)。"""
+    """用量强制：成员本周用量到停派线就停派。返回 (blocked, info)。
+    任务 #556：停派线取 usage.json 的 pause_at_pct（缺省 95）；80% 的
+    alert_at_pct 只告警（告警逻辑不在此），不再拦派活。"""
     try:
         u = json.load(open(USAGE_FILE))
     except Exception as ex:
         return False, {"warning": f"usage data unreadable ({ex}), guard skipped"}
-    limit = u.get("alert_at_pct", 80)
+    limit = u.get("pause_at_pct", 95)
     for m in u.get("members", []):
         if m.get("name") == assignee and isinstance(m.get("week_pct"), (int, float)):
             if m["week_pct"] >= limit:
                 return True, {"agent": assignee, "week_pct": m["week_pct"],
-                              "alert_at_pct": limit, "asof": m.get("asof"),
-                              "reason": "weekly usage at/over alert line, dispatch blocked"}
+                              "pause_at_pct": limit, "asof": m.get("asof"),
+                              "reason": "weekly usage at/over pause line, dispatch blocked"}
             return False, {"agent": assignee, "week_pct": m["week_pct"],
-                           "alert_at_pct": limit, "asof": m.get("asof")}
+                           "pause_at_pct": limit, "asof": m.get("asof")}
     return False, {"warning": f"no usage record for {assignee}, guard skipped"}
 
 

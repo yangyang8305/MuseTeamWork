@@ -142,8 +142,8 @@
 //   份诊断快照进 fleet-ws diagnosis/（字段与成功快照相同，newTaskId 为 null）。
 //   只动取消步与读回确认，不动评审写回路径与留言、建任务步。
 // 任务 #534：控制台自动改派走用量守门（见 autoReassignUsageExcluded 与
-//   onDutyWorkers）：自动改派挑目标时排除本周用量 ≥ alert_at_pct
-//   （usage.json 的 alert_at_pct，缺省 80）的成员，与 fleet_send.py 派活
+//   onDutyWorkers）：自动改派挑目标时排除本周用量 ≥ pause_at_pct
+//   （usage.json 的 pause_at_pct，缺省 95）的成员，与 fleet_send.py 派活
 //   守门同一口径（#529→#532 改派链里 worker-02 用量 81% 仍被两次选为
 //   改派目标）；只剩超线成员时 targets 为空，走原有“无在岗成员只告警
 //   不改派”分支；usage.json 读失败时按原有行为放行并记一条 console.error
@@ -152,12 +152,15 @@
 // 任务 #536：模板派发与手动改派走用量守门（见 dispatchUsageOverLimit、
 //   POST /api/templates/:id/dispatch 与 POST /api/tasks/:id/reassign）：
 //   两处建任务前与 #534 同口径（共用 readUsageGate）拒绝本周用量
-//   ≥ alert_at_pct（usage.json 的 alert_at_pct，缺省 80）的目标成员；
-//   模板派发回 409（原因写明用量与警戒线，不建任务、不写审计成功
+//   ≥ pause_at_pct（usage.json 的 pause_at_pct，缺省 95）的目标成员；
+//   模板派发回 409（原因写明用量与停派线，不建任务、不写审计成功
 //   记录，只记一条拒绝审计），手动改派回 400（与 console/桩号目标
 //   同类拒绝口径，不留言、不取消原任务、不建新任务）；usage.json
 //   读失败时按原有行为放行并记一条 console.error 可见日志，不阻断
 //   派发。不改自动改派（#534 已修）、不改 95% 自动停派、不改告警计算。
+// 任务 #558：订正 #556——守门阈值改线：readUsageGate 从 alert_at_pct
+//   （缺省 80）改为 pause_at_pct（缺省 95），reason 与 info 键同步改成
+//   停派线口径；三处守门与模板派发 409、手动改派 400 两处调用点原样保留。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -195,6 +198,17 @@
 // 注意：控制台没有任何写路径。GhostBus 是 journal 存储，启动时读一次数据文件、
 // 之后只认内存状态，直接改数据文件正在跑的中转看不到，消息进不了收件箱，
 // 下次压缩快照还会抹掉并造成 seq 与消息 id 撞号——故 POST /api/dispatch 已删除。
+// 任务 #554 控制台 /api/state 瘦身：以中转共享区 server-v59.mjs.b64
+// （解码 211876 字节，sha256 f6f443c6b48d905fe464b1b835f8b9344c4f9aab4f8fa299ad5c997b15991b38）
+// 为基线，仅改 /api/state 路径（buildState）：
+//  1）readDataCached：ghostbus-data.json 解析结果缓存，按文件 mtimeMs+体积校验失效，
+//     无 TTL——每次调用先 stat，文件不变才命中，永不返回旧数据；
+//  2）reviews.json 每请求只读一次（v59 是每条 done 各读一次，最多 20 次）；
+//  3）relayFiles 不动：响应 131KB 里占 102KB，但任务要求返回数据内容不变
+//     （字段不删、数值不错），瘦身须改接口，留待后续接口变更，本轮不做；
+//  4）不用整态 TTL 缓存：state 含 now/online/present，每请求都须新鲜，
+//     只缓存昂贵的解析结果，组装（约 50ms）每请求重做。
+// 其余代码与 v59 逐字节相同；不改 latency_baseline.py；不部署。
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -206,7 +220,7 @@ const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
 const DATA_FILE = process.env.GHOSTBUS_DATA || "/home/radxa/ghostbus/ghostbus-data.json";
 const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
-const REVIEWS_FILE = path.join(DIR, "reviews.json");
+const REVIEWS_FILE = process.env.FLEET_CONSOLE_REVIEWS || path.join(DIR, "reviews.json"); // #554：测试可用环境变量指向桩 reviews.json，缺省与 v59 相同
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
@@ -937,6 +951,31 @@ function readData() {
   try { return JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); }
   catch { return { agents: [], tasks: [], messages: [], events: [], files: {}, seq: 0 }; }
 }
+// 任务 #554：ghostbus-data.json 解析结果缓存（只供 buildState 经 readDataCached
+// 调用；其余路径仍走原 readData，行为不变）。#552 实测：91MB 文件每次请求
+// 现读现解析约 1047.7ms（占服务端 1.05 秒的约 95%），stat 校验一次约几十微秒。
+// 失效：DATA_FILE 的 mtimeMs 或体积任一变化即重读重解析；读失败回落 readData
+// 的缺省空数据，与 v59 一致。统计计数供 tests/test_console_state_slim.mjs 断言。
+const _dataCache = { mtimeMs: -1, size: -1, data: null };
+const _slimStats = { dataReads: 0, dataCacheHits: 0, reviewsReads: 0 };
+function readDataCached() {
+  let st = null;
+  try { st = fs.statSync(DATA_FILE); } catch { return readData(); }
+  if (_dataCache.data !== null && st.mtimeMs === _dataCache.mtimeMs && st.size === _dataCache.size) {
+    _slimStats.dataCacheHits += 1;
+    return _dataCache.data;
+  }
+  const d = readData();
+  _slimStats.dataReads += 1;
+  _dataCache.mtimeMs = st.mtimeMs; _dataCache.size = st.size; _dataCache.data = d;
+  return d;
+}
+function readReviewsCounted() { _slimStats.reviewsReads += 1; return readReviews(); }
+function stateSlimStats() { return { ..._slimStats }; }
+function clearStateSlimCache() {
+  _dataCache.mtimeMs = -1; _dataCache.size = -1; _dataCache.data = null;
+  _slimStats.dataReads = 0; _slimStats.dataCacheHits = 0; _slimStats.reviewsReads = 0;
+}
 function readUsage() {
   try { return JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")); }
   catch { return { members: [], alert_at_pct: 80 }; }
@@ -1357,7 +1396,7 @@ function refreshSoulStatus(name) {
   return rec;
 }
 function buildState(urgencyFilter) {
-  const d = readData();
+  const d = readDataCached(); // #554：解析结果缓存，文件不变不再重读 91MB
   const now = Date.now();
   const profiles = readProfiles();
   const pauseList = readDispatchPause(); // #363：成员墙带停派标记
@@ -1385,6 +1424,7 @@ function buildState(urgencyFilter) {
              online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS,
              currentTasks: current };
   });
+  const reviews = readReviewsCounted(); // #554：reviews.json 每请求只读一次
   const done = tasks.filter((t) => t.status === "done")
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 20)
     .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy,
@@ -1392,7 +1432,7 @@ function buildState(urgencyFilter) {
       claimSecs: claimAt[t.id] ? Math.round((Date.parse(claimAt[t.id]) - Date.parse(t.createdAt)) / 1000) : null,
       workSecs: claimAt[t.id] ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimAt[t.id])) / 1000) : null,
       result: (t.result || "").slice(0, 120),
-      review: reviewOf(readReviews(), t.id) }));
+      review: reviewOf(reviews, t.id) }));
   const relayFiles = Object.entries(d.files || {}).map(([name, v]) => ({
     name, bytes: typeof v === "number" ? v : (v && v.bytes) || null,
     updatedBy: (v && v.updatedBy) || null, updatedAt: (v && v.updatedAt) || null }));
@@ -1884,8 +1924,8 @@ function writeAutoReassign(state) {
 function autoReassignHistory(state) {
   return state.history.slice().reverse();
 }
-// 任务 #534：自动改派用量守门——读 usage.json，返回本周用量已到警戒线
-// （week_pct ≥ alert_at_pct，缺省 80）的成员名集合，自动改派挑目标时
+// 任务 #534：自动改派用量守门——读 usage.json，返回本周用量已到停派线
+// （week_pct ≥ pause_at_pct，缺省 95）的成员名集合，自动改派挑目标时
 // 排除，与 fleet_send.py 派活守门同一口径。usage.json 读失败（缺失、
 // 解析失败或形状不对）时按原有行为放行：返回 null（不排除任何成员）
 // 并记一条 console.error 可见日志，不阻断改派。成员无用量记录或
@@ -1893,8 +1933,8 @@ function autoReassignHistory(state) {
 // 返回 null 的口径一致）。这里不用 readUsage：它吞掉读失败并返回空
 // 成员表，分不清“文件坏了”与“没人超线”，守门需要读失败时留日志。
 // 任务 #536：抽共用读用量函数——自动改派（#534）、模板派发与手动
-// 改派三处共用同一口径读 usage.json：返回 {excluded, alertAt, weekPct}
-// （excluded 为本周用量 ≥ alert_at_pct 的成员名集合，weekPct 为各成员
+// 改派三处共用同一口径读 usage.json：返回 {excluded, pauseAt, weekPct}
+// （excluded 为本周用量 ≥ pause_at_pct 的成员名集合，weekPct 为各成员
 // 本周用量，供拒绝原因写明数值）；读失败返回 null 并记一条
 // console.error 可见日志（label 标明是哪处守门），调用方按原有行为
 // 放行，不阻断派发/改派。
@@ -1910,36 +1950,36 @@ function readUsageGate(label) {
     console.error(`${label} usage gate: usage.json 形状不对（members 不是数组），按原有行为放行（不排除任何成员）`);
     return null;
   }
-  const alertAt = typeof usage.alert_at_pct === "number" && usage.alert_at_pct > 0
-    ? usage.alert_at_pct : 80;
+  const pauseAt = typeof usage.pause_at_pct === "number" && usage.pause_at_pct > 0
+    ? usage.pause_at_pct : 95;
   const excluded = new Set();
   const weekPct = new Map();
   for (const m of usage.members) {
     if (m && typeof m.name === "string" && typeof m.week_pct === "number") {
       weekPct.set(m.name, m.week_pct);
-      if (m.week_pct >= alertAt) excluded.add(m.name);
+      if (m.week_pct >= pauseAt) excluded.add(m.name);
     }
   }
-  return { excluded, alertAt, weekPct };
+  return { excluded, pauseAt, weekPct };
 }
 function autoReassignUsageExcluded() {
   const gate = readUsageGate("auto-reassign");
   return gate ? gate.excluded : null;
 }
-// 任务 #536：模板派发/手动改派用量守门——目标成员本周用量已到警戒线
-// 时返回 {agent, week_pct, alert_at_pct}，否则（未超线、无用量记录或
+// 任务 #536：模板派发/手动改派用量守门——目标成员本周用量已到停派线
+// 时返回 {agent, week_pct, pause_at_pct}，否则（未超线、无用量记录或
 // usage.json 读失败放行）返回 null。与 #534 共用 readUsageGate，同一
 // 口径，不另起一套。
 function dispatchUsageOverLimit(agent, label) {
   const gate = readUsageGate(label);
   if (!gate || !gate.excluded.has(agent)) return null;
-  return { agent, week_pct: gate.weekPct.get(agent), alert_at_pct: gate.alertAt };
+  return { agent, week_pct: gate.weekPct.get(agent), pause_at_pct: gate.pauseAt };
 }
 // 在岗 worker：lastSeen 10 分钟内、未归档、不是原成员；按进行中任务数升序、
 // 同数按名字排序（确定性选择）。console 服务号按名字排除（任务 #275）：
 // 它只发心跳、永远不会领取任务，不能当改派目标；测试桩成员同样排除
 // （任务 #348：stub-bot-341 只答算术题，误派后任务卡死）；停派成员同样排除
-// （任务 #363：已暂停派活的成员不接自动改派）；本周用量到警戒线的成员
+// （任务 #363：已暂停派活的成员不接自动改派）；本周用量到停派线的成员
 // 同样排除（任务 #534：见 autoReassignUsageExcluded）；候选只剩它
 // 们时视为无在岗成员。
 function onDutyWorkers(d, now, exclude) {
@@ -3345,19 +3385,19 @@ const server = http.createServer((req, res) => {
             reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
             lastSeenAt: gate.lastSeenAt }));
         }
-        // 任务 #536：用量守门——目标本周用量 ≥ alert_at_pct 时回 409
-        // （原因写明用量与警戒线），不建任务、不写审计成功记录，只记
+        // 任务 #536：用量守门——目标本周用量 ≥ pause_at_pct 时回 409
+        // （原因写明用量与停派线），不建任务、不写审计成功记录，只记
         // 一条拒绝审计（与停派/在岗预检拒绝同一 action）；usage.json
         // 读失败时 dispatchUsageOverLimit 返回 null，按原有行为放行。
         const overLimit = dispatchUsageOverLimit(agent, "template dispatch");
         if (overLimit) {
           appendAudit("task.dispatch-refused", `template:${tpl.id}`,
-            `拒绝派发给 ${agent}：本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%；未建任务`, auditActor(input));
+            `拒绝派发给 ${agent}：本周用量 ${overLimit.week_pct}% 已达停派线 ${overLimit.pause_at_pct}%；未建任务`, auditActor(input));
           res.writeHead(409);
           return res.end(JSON.stringify({ error: "member-usage-over-limit",
-            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%，拒绝派发`,
+            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达停派线 ${overLimit.pause_at_pct}%，拒绝派发`,
             agent, week_pct: overLimit.week_pct,
-            alert_at_pct: overLimit.alert_at_pct }));
+            pause_at_pct: overLimit.pause_at_pct }));
         }
         let created;
         try {
@@ -3462,17 +3502,17 @@ const server = http.createServer((req, res) => {
             reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
             lastSeenAt: gate.lastSeenAt }));
         }
-        // 任务 #536：用量守门——目标本周用量 ≥ alert_at_pct 时回 400
-        // （与 console/桩号目标同类拒绝口径，原因写明用量与警戒线），
+        // 任务 #536：用量守门——目标本周用量 ≥ pause_at_pct 时回 400
+        // （与 console/桩号目标同类拒绝口径，原因写明用量与停派线），
         // 不留言、不取消原任务、不建新任务；usage.json 读失败时
         // dispatchUsageOverLimit 返回 null，按原有行为放行。
         const overLimit = dispatchUsageOverLimit(agent, "manual reassign");
         if (overLimit) {
           res.writeHead(400);
           return res.end(JSON.stringify({ error: "member-usage-over-limit",
-            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达警戒线 ${overLimit.alert_at_pct}%，不得当改派目标`,
+            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达停派线 ${overLimit.pause_at_pct}%，不得当改派目标`,
             agent, week_pct: overLimit.week_pct,
-            alert_at_pct: overLimit.alert_at_pct }));
+            pause_at_pct: overLimit.pause_at_pct }));
         }
         const by = auditActor(input);
         const at = new Date().toISOString();
@@ -3664,6 +3704,9 @@ export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, u
   soulDispatchBody, soulView, wsSearch,
   sampleUptime, appendHeartbeatSamples, memberUptime, memberHeartbeatTimeline,
   memberDiagnosisSnapshots };
+// 任务 #554：导出 buildState 供 tests/test_console_state_slim.mjs 导入断言，
+// 以及缓存统计/清理；其余导出与 v59 相同。
+export { buildState, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
