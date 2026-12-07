@@ -16,7 +16,16 @@
   任务 #579：读回确认失败时睡几秒重试一次（与 #484 同法），
   重试成功找到已建出任务同样正常退出不重复建任务；两次读回
   都失败才报错退出，报错里写明需人工核对中转任务表。只动读回
-  确认相关处，不动五道守门。"""
+  确认相关处，不动五道守门。
+  任务 #590：每次 task 派发调用的全量记录追加写进本地
+  dispatch-transcript.jsonl（仓库根，不入库，.gitignore 补一
+  行忽略规则）：一条记录含 at（UTC ISO）、命令与参数（不含令
+  牌值）、调用结果（建出的任务号或失败原因）、bus_create_task
+  原始响应或超时详情、读回确认各次尝试的结果与耗时、以及调用
+  前后中转 headSeq（调用前读一次、调用后读一次，读不到记
+  null 不阻塞派发）。只写本地文件，不发中转；不改派发行为、
+  不改现有退出码口径。只动派发调用与日志记录相关处，不动五
+  道守门、查重与标题截断。"""
 import json
 import os
 import re
@@ -432,7 +441,7 @@ def confirm_created_task(title, assignee, since, now=None):
     return matches[-1]
 
 
-def create_task(title, body, assignee, since=None):
+def create_task(title, body, assignee, since=None, transcript=None):
     """建任务，超时/响应丢失时自动读回确认（任务 #573，#579 加一次重试）。
 
     成功返回 bus_create_task 的结果 dict；调用抛异常时读回确认：
@@ -442,30 +451,75 @@ def create_task(title, body, assignee, since=None):
     （任务 #579，与 #484 同法），重试成功同样按已建出处理，
     两次读回都失败才打印 JSON 错误（含“请人工核对”提示）并
     SystemExit(1)。不重复调用建任务。
+
+    transcript（任务 #590）：可选 dict，调用经过会填进去，供
+    调用方写派发日志：create_response（成功时的原始响应）、
+    dispatch_error（调用异常文本）、confirm_attempts（每次读回
+    尝试的 {attempt, ok, found_task_id, found_status, error,
+    duration_s}）、outcome（created | timeout_confirmed |
+    not_created | confirm_failed）、task_id、status，
+    manual_check_hint（两次读回都失败时的人工核对提示）。
+    不传则不记录，旧调用方式不受影响。
     """
     started = since or datetime.now(timezone.utc)
+    if transcript is not None:
+        transcript.setdefault("confirm_attempts", [])
+        transcript.setdefault("create_response", None)
+        transcript.setdefault("dispatch_error", None)
+        transcript.setdefault("outcome", None)
+        transcript.setdefault("task_id", None)
+        transcript.setdefault("status", None)
     try:
-        return mcp("bus_create_task", {"agent": "chovy", "token": TOK,
-                                       "title": title, "body": body,
-                                       "assignee": assignee})
+        result = mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+                                         "title": title, "body": body,
+                                         "assignee": assignee})
+        if transcript is not None:
+            transcript["create_response"] = result
+            transcript["outcome"] = "created"
+            transcript["task_id"] = result.get("id")
+            transcript["status"] = result.get("status")
+        return result
     except Exception as ex:
+        if transcript is not None:
+            transcript["dispatch_error"] = str(ex)
         print(f"派发调用超时或响应丢失：{ex}，正在读回确认…",
               file=sys.stderr)
         found = None
         confirm_error = None
         for attempt in range(2):
+            attempt_started = datetime.now(timezone.utc)
             try:
                 found = confirm_created_task(title, assignee, started)
                 confirm_error = None
+                if transcript is not None:
+                    transcript["confirm_attempts"].append({
+                        "attempt": attempt + 1, "ok": True,
+                        "found_task_id": found.get("id") if found else None,
+                        "found_status": found.get("status") if found else None,
+                        "duration_s": round(
+                            (datetime.now(timezone.utc) - attempt_started
+                             ).total_seconds(), 3)})
                 break
             except Exception as rex:
                 confirm_error = rex
+                if transcript is not None:
+                    transcript["confirm_attempts"].append({
+                        "attempt": attempt + 1, "ok": False,
+                        "error": str(rex),
+                        "duration_s": round(
+                            (datetime.now(timezone.utc) - attempt_started
+                             ).total_seconds(), 3)})
                 if attempt == 0:
                     print(f"读回确认失败（{rex}），"
                           f"{CREATE_CONFIRM_RETRY_DELAY_S} 秒后重试一次…",
                           file=sys.stderr)
                     time.sleep(CREATE_CONFIRM_RETRY_DELAY_S)
         if confirm_error is not None:
+            if transcript is not None:
+                transcript["outcome"] = "confirm_failed"
+                transcript["manual_check_hint"] = (
+                    "请人工核对中转任务表，确认任务是否已建出，"
+                    "避免重复派发")
             print(json.dumps(
                 {"error": f"派发调用超时/响应丢失后读回失败两次（{confirm_error}），"
                           "请人工核对中转任务表，确认任务是否已建出，"
@@ -475,6 +529,8 @@ def create_task(title, body, assignee, since=None):
                 ensure_ascii=False))
             raise SystemExit(1)
         if found is None:
+            if transcript is not None:
+                transcript["outcome"] = "not_created"
             print(json.dumps(
                 {"error": "派发调用超时/响应丢失，读回未发现同标题任务，"
                           "任务未建出",
@@ -485,6 +541,10 @@ def create_task(title, body, assignee, since=None):
         print(f"已确认任务已建出：#{found.get('id')}（"
               f"{found.get('status')}），未重复建任务",
               file=sys.stderr)
+        if transcript is not None:
+            transcript["outcome"] = "timeout_confirmed"
+            transcript["task_id"] = found.get("id")
+            transcript["status"] = found.get("status")
         return {**found, "timeout_confirmed": True,
                 "dispatch_error": str(ex)}
 
@@ -505,6 +565,108 @@ def mcp(name, args, timeout=30):
     with OPENER.open(req, timeout=30) as r:
         d = json.loads(r.read().decode())
     return json.loads(d["result"]["content"][0]["text"])
+
+
+# ---- 派发调用全量日志留存（任务 #590）----
+# 每条 task 派发调用追加一条记录进仓库根的 dispatch-transcript.jsonl
+# （不入库，.gitignore 补一行忽略规则）。只写本地文件，不发中转；
+# 日志写失败或 headSeq 读不到时不阻塞派发、不改退出码。
+TRANSCRIPT_FILENAME = "dispatch-transcript.jsonl"
+TRANSCRIPT_GITIGNORE_LINE = "dispatch-transcript.jsonl"
+HEADSEQ_TIMEOUT_S = 5
+_SENSITIVE_KEY_RE = re.compile(
+    r"token|secret|passwd|password|api[-_]?key|auth|credential",
+    re.IGNORECASE)
+
+
+def transcript_path():
+    """日志文件路径：缺省为脚本所在目录（仓库根）的
+    dispatch-transcript.jsonl；测试可用 FLEET_TRANSCRIPT_FILE
+    环境变量指到临时文件（与 FLEET_USAGE_FILE 同法）。"""
+    return os.environ.get("FLEET_TRANSCRIPT_FILE") or os.path.join(
+        HERE, TRANSCRIPT_FILENAME)
+
+
+def _redact_text(text):
+    """把文本里出现的令牌原文替换掉。令牌只来自密钥文件、从不进
+    命令参数；这里是纵深防御：万一正文/参数里夹带了令牌原文，
+    也不让它落进日志。"""
+    if not isinstance(text, str):
+        return text
+    for secret in (KEY, TOK):
+        if secret and secret in text:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def sanitize_for_transcript(value):
+    """递归清洗一条记录：键名含 token/secret/password/api-key/
+    auth/credential 的值记为 [REDACTED]；字符串里的令牌原文同
+    样替换。只处理 dict/list/str/数值等 JSON 友好类型。"""
+    if isinstance(value, dict):
+        return {k: ("[REDACTED]" if _SENSITIVE_KEY_RE.search(str(k))
+                    else sanitize_for_transcript(v))
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_for_transcript(v) for v in value]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
+
+
+def read_head_seq():
+    """读一次中转 headSeq：GET /api/events?limit=1（任务 #378 起
+    该接口返回 headSeq）。读不到（网络/解析失败）返回 None，
+    不抛异常、不阻塞派发。"""
+    try:
+        req = urllib.request.Request(
+            BASE + "/api/events?limit=1&agent=chovy",
+            headers={"x-bus-key": KEY, "x-agent-token": TOK})
+        with OPENER.open(req, timeout=HEADSEQ_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode())
+        head = data.get("headSeq")
+        return int(head) if head is not None else None
+    except Exception:
+        return None
+
+
+def ensure_transcript_ignored(path):
+    """保证日志文件不入库：与日志文件同目录的 .gitignore 里补
+    一行 dispatch-transcript.jsonl（已有则不动）。尽力而为，
+    失败返回 False，不抛异常。"""
+    try:
+        gitignore = os.path.join(os.path.dirname(os.path.abspath(path)),
+                                 ".gitignore")
+        line = TRANSCRIPT_GITIGNORE_LINE
+        if os.path.exists(gitignore):
+            content = open(gitignore, encoding="utf-8",
+                           errors="ignore").read()
+            if any(l.strip() == line for l in content.splitlines()):
+                return True
+            sep = "" if (not content or content.endswith("\n")) else "\n"
+            with open(gitignore, "a", encoding="utf-8") as f:
+                f.write(sep + line + "\n")
+        else:
+            with open(gitignore, "w", encoding="utf-8") as f:
+                f.write(line + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def append_transcript(record):
+    """追加一条记录进日志文件（先清洗令牌，再补 .gitignore）。
+    任何失败都只返回 False，不抛异常、不阻塞派发。"""
+    try:
+        clean = sanitize_for_transcript(record)
+        line = json.dumps(clean, ensure_ascii=False)
+        path = transcript_path()
+        ensure_transcript_ignored(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        return True
+    except Exception:
+        return False
 
 
 def main(argv):
@@ -630,9 +792,42 @@ def main(argv):
         # 任务 #573：派发调用经 create_task，超时/响应丢失时自动
         # 读回确认（已建出则正常退出不重复建，未建出/读回失败则
         # exit 1）。守门与标题截断均在上方、保持不变。
+        # 任务 #590：派发调用全量日志留存——调用前读一次 headSeq、
+        # 调用后读一次，调用经过（含超时读回确认）追加进本地
+        # dispatch-transcript.jsonl；读不到 headSeq 记 null、
+        # 日志写失败都不阻塞派发、不改退出码与输出。
         dispatch_started = datetime.now(timezone.utc)
-        created = create_task(title, body, assignee,
-                              since=dispatch_started)
+        head_before = read_head_seq()
+        transcript = {"confirm_attempts": []}
+        create_exit = None
+        try:
+            created = create_task(title, body, assignee,
+                                  since=dispatch_started,
+                                  transcript=transcript)
+        except SystemExit as ex:
+            create_exit = ex
+            created = None
+        head_after = read_head_seq()
+        append_transcript({
+            "at": dispatch_started.isoformat().replace("+00:00", "Z"),
+            "command": "task",
+            "args": {"assignee": assignee, "title": title,
+                     "title_truncated": title_truncated,
+                     "body": body, "deliverables": deliverables,
+                     "forced": force},
+            "outcome": transcript.get("outcome") or (
+                "error" if create_exit is not None else "created"),
+            "task_id": transcript.get("task_id"),
+            "status": transcript.get("status"),
+            "create_response": transcript.get("create_response"),
+            "dispatch_error": transcript.get("dispatch_error"),
+            "confirm_attempts": transcript.get("confirm_attempts", []),
+            "manual_check_hint": transcript.get("manual_check_hint"),
+            "head_seq_before": head_before,
+            "head_seq_after": head_after,
+        })
+        if create_exit is not None:
+            raise create_exit
         print(json.dumps({"guard": info, "liveness": live_info,
                           "pause_guard": pause_info, "forced": force,
                           "deliverables_checked": deliverables,
