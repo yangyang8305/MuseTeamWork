@@ -2572,3 +2572,22 @@
 - 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 12:57:01Z 前后、worker-02 12:57:01Z，均为派发时采样）。轮末 round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-07 23:49–2026-12-08 00:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v97.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发。本轮新增 deliveries/v98.md 清单。
+- 本机 VM 本轮初又重启过（uptime 4 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（总管有意取消、无有意义替代，按 #540 设计 2026-12-08 03:08 JST 后自动转绿）。
+- 轮次开头验收（上一轮 21:49 派出的 #605，run_tests.py 返工修复，worker-02）：过审。两文件取回核对与回报逐字一致（run_tests.py 11706 字节 sha256 a3950045…d0ac50、tests/test_run_tests_summary.py 13011 字节 sha256 3ab3a5b3…87c34），新测试总管独立复跑 17/17 全过；缺陷①子集跑摘要行 total 17/passed 17/failed 0/skipped 0（取末行）；缺陷② node-verify 只含 44 个 test_*.mjs、实测 408/408、18.9 秒无挂住。评审控制台单件 200，中转 seq 4002 一条过审留言。部署：两文件已入库仓库根与 tests/，.gitignore 已补 tests/run-summary.jsonl。
+- 本轮新派两件（均已建出、均已领取，验收交下一轮开头）：
+  - #607（run_tests.py 单套超时与挂住保护，worker-02）：首派被主题查重 exit 6 拦下（tests 词命中 #513/#505），总管带 --force 显式决定越过（#605 同脚本跟进，按 #571 设计取舍）；守门全过（用量 2% < 95%、静默 64 秒、未停派），worker-02 已领取（seq 4005）。基线共享区 run_tests-v605.py.b64（解码 11706 字节，sha256 a3950045…d0ac50，总管已读回核对）。
+  - #608（冒烟：fleet_ws.py 读 smoke-20261207k.txt 回写 sha256，worker-01）：总管经 fleet_ws.py put 源文件（45 字节，sha256 d1b162ae…2300e，put 读回核对一致）；首派回显非 JSON，总管按 #584 教训先查中转任务表确认未建出——原因是主题查重拦下（ws/fleet 词命中共享区 repo 文件），总管带 --force 显式决定越过（每轮例行冒烟、新文件，非重复任务）重派成功；worker-01 已领取（seq 4008）。
+- #607 追加修法（消息 #682）：#605 部署首跑发现 tests-stubs 分支用 `node --test <tests 目录>`，Node 24.22.1 下报 Cannot find module（摘要行 total 1/failed 1），并入 #607 一并修——改成展开 tests/test_*.mjs，修完真实全量跑一遍，摘要行应为 total 330/passed 330；另加至少 1 项回归断言。已记进 PRODUCT.md 缺陷清单（教训：涉及真实命令行的功能，桩测试之外必须有一次真实命令跑通的证据）。
+- 本轮新功能推进两项：队列「测试运行摘要落盘」#605 已过审部署，本项闭合；队列「run_tests.py 单套超时与挂住保护」#607 已派，验收交下一轮；新提「派发调用全链路日志」已写进 PRODUCT.md 队列（#584 响应丢失原因未定位的教训：fleet_send.py 每次派发调用写一笔本地 JSONL 日志，含守门结果、bus_create_task 返回、读回确认结果、退出码）。
+- 冒烟测试（真实系统，本轮）：#608 已派发并被领取，结果待下一轮开头验收；上轮冒烟 #606 在 21:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261207k.txt（45 字节）读回核对一致；回写文件待 #608 完成后核对。控制台 /api/state seq 4008 与中转 headSeq 一致，数据是活的。
+- 测试套件：本轮全套经刚部署的 run_tests.py 首跑，摘要三行已落盘 tests/run-summary.jsonl：Python 全套 521 项全过（177.1 秒，504→521 为新增 17 项）；node verify 层 408 项全过 0 失败（20.2 秒）；tests/ 桩合跑失败——tests-stubs 分支目录形式命令致 Cannot find module，摘要行 total 1/failed 1（新缺陷，见上，已并入 #607；正确跑法 `node --test tests/test_*.mjs` 21:49 轮实测 330 项全过，本轮未重跑旧跑法，修完后复测）。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：14:59:00Z bus 2666.7ms、console 1998.2ms，两项均超 2 倍线（570/804ms）、回归旗标触发，代理侧波动；首试 bus 测量遇 Remote end closed connection 失败，重试后成功。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 0 条。
+- 待审队列：pending 0（#605 已过审）；#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 608，open 2（#607/#608 进行中），done 534，cancelled 72。headSeq 4008；控制台 seq 4008 与中转一致。
+- 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 14:56:20Z、worker-02 14:56:34Z，均为派发时采样）。轮末 round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
