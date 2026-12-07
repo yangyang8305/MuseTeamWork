@@ -161,6 +161,16 @@
 // 任务 #558：订正 #556——守门阈值改线：readUsageGate 从 alert_at_pct
 //   （缺省 80）改为 pause_at_pct（缺省 95），reason 与 info 键同步改成
 //   停派线口径；三处守门与模板派发 409、手动改派 400 两处调用点原样保留。
+// 任务 #599：自动改派前先发进度问询（见 AUTO_REASSIGN_INQUIRY_WAIT_MS、
+//   buildInquiryMessage、findAutoReassignProgress 与 autoReassignInquiryGate）：
+//   claimed 任务到 stuck 阈值（领取后 30 分钟无完成）时，控制台先经 bus_send
+//   给被指派成员发一条进度问询消息（不是任务），再等 10 分钟；问询后成员回了
+//   进度（问询发出后、成员名下的 message.send 或 file.put 中转事件）就不改派、
+//   只把 stuck 阈值顺延（从最近一次进度起再算 30 分钟）；10 分钟内仍无任何
+//   动静才改派；问询发出、等到回复、等满无回应、问询发送失败都记进审计
+//   auto-reassign.inquiry；问询失败不阻塞改派（直接走原改派流程）。只动
+//   task-stuck 候选：member-silent 排队任务、SOUL 专属任务、租约到期路径与
+//   用量守门、停派/桩号排除、同一 lineage 只改派一次等现有行为一律不动。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -1927,6 +1937,10 @@ const AUTO_REASSIGN_QUEUED_MS = QUEUED_MS;
 const AUTO_REASSIGN_STUCK_MS = STUCK_MS;
 const AUTO_REASSIGN_PRESENT_MS = PRESENT_MS;
 const AUTO_REASSIGN_INTERVAL_MS = Number(process.env.AUTO_REASSIGN_INTERVAL_MS || HEARTBEAT_MS);
+// 任务 #599：自动改派前进度问询等待时长 10 分钟；进度事件只认这两类
+// 中转事件（message.send 发消息、file.put 写文件），问询发出后的才算。
+const AUTO_REASSIGN_INQUIRY_WAIT_MS = 10 * 60 * 1000;
+const AUTO_REASSIGN_PROGRESS_EVENT_TYPES = new Set(["message.send", "file.put"]);
 // 任务 #449：租约到期自动改派常量与 lineage 计数。
 // LEASE_EXPIRY_WINDOW_MS：租约到期前 15 分钟进入改派窗口（到期后仍在
 // 窗口内：now >= expiry - window 含已过期情形）；窗口外的卡住改派产物
@@ -1964,10 +1978,12 @@ function readAutoReassign() {
         autoCreated: Array.isArray(v.autoCreated) ? v.autoCreated : [],
         alerted: v.alerted && typeof v.alerted === "object" ? v.alerted : {},
         history: Array.isArray(v.history) ? v.history : [],
+        inquiries: v.inquiries && typeof v.inquiries === "object" ? v.inquiries : {},
+        progress: v.progress && typeof v.progress === "object" ? v.progress : {},
       };
     }
   } catch {}
-  return { enabled: true, reassigned: {}, autoCreated: [], alerted: {}, history: [] };
+  return { enabled: true, reassigned: {}, autoCreated: [], alerted: {}, history: [], inquiries: {}, progress: {} };
 }
 function writeAutoReassign(state) {
   fs.writeFileSync(AUTO_REASSIGN_FILE, JSON.stringify(state, null, 2));
@@ -2229,6 +2245,82 @@ async function notifyReassign({ taskId, reason, to, from }) {
   return { ok: true };
 }
 
+// 任务 #599：改派前进度问询。
+// buildInquiryMessage：问询正文，含任务号、stuck 原因、10 分钟等待期与
+// 回复方式（回消息或写文件都算进度），并写明不回复将自动改派。
+function buildInquiryMessage({ taskId, reason, waitMinutes }) {
+  return `任务 #${taskId} 进度问询：${reason}。\n请在 ${waitMinutes} 分钟内回复一下进度（回消息或写文件都算），否则将自动改派给其他成员；不用完成任务，只需说明进展。`;
+}
+// findAutoReassignProgress：在问询发出之后，找该成员名下最新的一条
+// 进度事件（message.send 或 file.put）；没有返回 null。只认问询发出后
+// 的事件：问询前的动静不算本次回复。
+function findAutoReassignProgress(d, holder, sinceMs) {
+  if (!holder || !Number.isFinite(sinceMs)) return null;
+  let latest = null;
+  for (const e of d.events || []) {
+    if (!e || e.actor !== holder || !AUTO_REASSIGN_PROGRESS_EVENT_TYPES.has(e.type)) continue;
+    const at = Date.parse(e.at || "");
+    if (!Number.isFinite(at) || at <= sinceMs) continue;
+    if (!latest || at > latest.ms) latest = { ms: at, type: e.type, at: e.at };
+  }
+  return latest ? { type: latest.type, at: latest.at } : null;
+}
+// autoReassignInquiryGate：task-stuck 候选进改派流程前的问询关卡。
+// 返回 { decision: "wait" | "proceed", changed, result }：
+// - 未问询：发问询（bus_send），记 inquiries 与审计，decision "wait"；
+// - 问询发送失败：记审计，不记 inquiries，decision "proceed"（不阻塞改派）；
+// - 已问询且在 10 分钟等待期内、无进度：decision "wait"，不重复发问询；
+// - 已问询且等到进度：清 inquiries、记 progress（阈值顺延）、记审计，"wait"；
+// - 已问询且等满 10 分钟无进度：清 inquiries、记审计，decision "proceed"。
+// 只拦 task-stuck 候选；SOUL、member-silent、租约到期路径不在此处理。
+async function autoReassignInquiryGate(state, d, t, condition, reason, now) {
+  const key = String(t.id);
+  const holder = t.claimedBy || t.assignee;
+  const rec = (state.inquiries || {})[key];
+  if (rec) {
+    const sinceMs = Date.parse(rec.at);
+    const prog = findAutoReassignProgress(d, holder, sinceMs);
+    if (prog) {
+      delete state.inquiries[key];
+      state.progress = state.progress || {};
+      state.progress[key] = { at: prog.at, via: prog.type };
+      appendAudit("auto-reassign.inquiry", `task:${t.id}`,
+        `任务 #${t.id} 改派前问询后成员 ${holder} 回了进度（${prog.type}，${prog.at}）：不改派，stuck 阈值从该进度起顺延`, "系统");
+      return { decision: "wait", changed: true,
+        result: { taskId: t.id, outcome: "inquiry-answered", condition,
+          reason: `问询后成员回了进度（${prog.type}），不改派、阈值顺延` } };
+    }
+    if (now < Date.parse(rec.waitUntil)) {
+      return { decision: "wait", changed: false,
+        result: { taskId: t.id, outcome: "inquiry-waiting", condition,
+          reason: "已发进度问询，等待成员回复中" } };
+    }
+    delete state.inquiries[key];
+    appendAudit("auto-reassign.inquiry", `task:${t.id}`,
+      `任务 #${t.id} 改派前问询后 10 分钟内成员 ${holder} 无任何动静，继续改派`, "系统");
+    return { decision: "proceed", changed: true, result: null };
+  }
+  const waitUntil = new Date(now + AUTO_REASSIGN_INQUIRY_WAIT_MS).toISOString();
+  try {
+    await busCall("bus_send", { agent: CONSOLE_AGENT, to: holder,
+      body: buildInquiryMessage({ taskId: t.id, reason,
+        waitMinutes: Math.round(AUTO_REASSIGN_INQUIRY_WAIT_MS / 60000) }) });
+  } catch (e) {
+    console.error("auto-reassign inquiry failed:", e.message);
+    appendAudit("auto-reassign.inquiry", `task:${t.id}`,
+      `任务 #${t.id} 改派前问询发送给 ${holder} 失败：${e.message}；问询失败不阻塞改派`, "系统");
+    return { decision: "proceed", changed: false, result: null };
+  }
+  state.inquiries = state.inquiries || {};
+  state.inquiries[key] = { at: new Date(now).toISOString(), waitUntil,
+    condition, reason, from: holder || null };
+  appendAudit("auto-reassign.inquiry", `task:${t.id}`,
+    `任务 #${t.id} 到 stuck 阈值，先给成员 ${holder} 发进度问询（bus_send），等 10 分钟后再决定是否改派：${reason}`, "系统");
+  return { decision: "wait", changed: true,
+    result: { taskId: t.id, outcome: "inquiry-sent", condition,
+      reason: "已发进度问询，等 10 分钟" } };
+}
+
 let autoReassignRunning = false;
 async function runAutoReassign() {
   if (autoReassignRunning)
@@ -2260,7 +2352,11 @@ async function runAutoReassign() {
         }
       } else if (t.status === "claimed") {
         const cAt = claimAt[t.id] || t.updatedAt;
-        if (now - Date.parse(cAt) > AUTO_REASSIGN_STUCK_MS) {
+        // 任务 #599：问询后回过进度的任务，stuck 阈值从最近一次进度起算。
+        const progRec = (state.progress || {})[key];
+        const baseMs = Math.max(Date.parse(cAt) || 0,
+          progRec ? Date.parse(progRec.at) || 0 : 0);
+        if (now - baseMs > AUTO_REASSIGN_STUCK_MS) {
           condition = "task-stuck";
           reason = `任务 #${t.id} 领取后超 ${Math.round(AUTO_REASSIGN_STUCK_MS / 60000)} 分钟无完成`;
         }
@@ -2341,6 +2437,13 @@ async function runAutoReassign() {
           results.push({ taskId: t.id, outcome: "alert-only", condition, reason: alertReason });
         }
         continue;
+      }
+      // 任务 #599：task-stuck 候选先过问询关卡（问询中/已回进度时本轮不改派）。
+      if (condition === "task-stuck") {
+        const gate = await autoReassignInquiryGate(state, d, t, condition, reason, now);
+        if (gate.changed) changed = true;
+        if (gate.result) results.push(gate.result);
+        if (gate.decision === "wait") continue;
       }
       candidates.push({ t, condition, reason });
     }
@@ -2563,6 +2666,10 @@ function memberWeekPct(name) {
 // 触发；现取开头的 YYYY-MM-DD HH:MM 按 Asia/Tokyo 计（与 usage_freshness.py
 // 的 parse_asof 同法），带时区标记的 ISO 仍走 Date.parse，解析不到才跳过
 // no-asof；其余守门一律不动。
+// 任务 #600：总管行不走自动催报——runUsageAutoNudge 内跳过 role 为
+// coordinator（台账行 role 为 coordinator 或“总管”、或中转成员表 role
+// 为 coordinator、或名单 chovy）的行；总管用量改由轮次人工刷新。
+// 成员行行为不变，其余守门一律不动。
 const USAGE_AUTO_NUDGE_FILE = path.join(DIR, "usage-auto-nudge.json");
 const USAGE_AUTO_NUDGE_STALE_MS = 24 * 60 * 60 * 1000;
 const USAGE_AUTO_NUDGE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -2614,6 +2721,16 @@ async function runUsageAutoNudge(nowMs) {
     for (const m of usage.members || []) {
       const member = m && m.name;
       if (!member) continue;
+      // 任务 #600：总管行不走自动催报——总管用量由轮次人工刷新。
+      // 判定口径与 applyUsageAutoPause 的总管排除一致（名单 chovy 或
+      // 台账行 role“总管”），另认中转成员表 role coordinator 与台账行
+      // role coordinator；记 skipped:"coordinator"，不建任务、不记限流。
+      const agent = (d.agents || []).find((a) => a.name === member) || null;
+      if (member === "chovy" || m.role === "coordinator" || m.role === "总管"
+        || (agent && agent.role === "coordinator")) {
+        results.push({ member, skipped: "coordinator" });
+        continue;
+      }
       const asofMs = parseUsageAsof(m.asof);
       if (!Number.isFinite(asofMs) || asofMs <= 0) {
         results.push({ member, skipped: "no-asof" });
