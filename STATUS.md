@@ -2631,3 +2631,28 @@
 - 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 18:55:48Z、worker-02 18:54:23Z 领取 #612）。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-08 05:49–06:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v100.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发。本轮新增 deliveries/v101.md 清单。
+- 本机 VM 本轮初又重启过（uptime 14 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。round_check2（#544 版）9/9 全过。
+- 轮次开头验收（上一轮 03:49 派出的 #612，共享区 tests/ 镜像同步脚本，worker-02）：过审。两文件取回核对与回报逐字一致（mirror_sync.py 22792 字节 sha256 4356ab03…、tests/test_mirror_sync.py 29200 字节 sha256 a2af0c03…）；总管独立复跑新测试 20/20 全过；真实快照 dry-run 计数与报告一致（新增141/修改8/缺失30/未核实31/相同28/冲突3），--verify-fetch 独立复核修改14/相同53/未核实0 与报告一致；两文件已部署进仓库。评审控制台单件 200，中转一条过审留言。
+- 总管亲自跑同步（#612 任务设计：同步由总管验收后亲自跑）：
+  - --apply（约 15 分钟，155 个文件，经本轮很慢的代理）：写了 96 个新增文本文件（相同 28→121），46 个 __pycache__ .pyc 被脚本按设计跳过（非 UTF-8 文本，workspace_put_file 只收文本，未写入——成员提醒的 pyc 污染实际没发生）；但 8 个修改文件一个没写上。根因已定位：中转 workspace_put_file 拒異内容覆盖、返回空响应（非 JSON），与 #521 的 --force 同款；总管单文件探针证实（同名异内容 put 空响应、文件未变），删旧再传则成功。已手工删后重写 7 件非易变修改文件并逐个 sha 核对通过（test_420 78d39365…等），剩 4 个易变文件（README.md、probe_410_after.json、run-summary.jsonl、test_406_results.json，每轮都变，不追）。教训：长脚本输出不要经 tail 截断——首轮 --apply 的汇总行被 tail -15 吃掉了，错误清单是事后从 dry-run 计数反推的。
+  - --apply --prune --yes（exit 1）：只删掉 6 个过期文件（3 个 flaky 日志、test_a7a_put.sh 等），24 个删失败。根因已定位并抓到原始响应：剪枝循环删的是归一化路径（如 tests/test_console_position.mjs），但这 24 个在共享区的实际存储路径带 .b64 后缀，中转原样返回 Error: file not found: tests/test_console_position.mjs。归一化表 normalized 里本来就存着原始路径（path 字段），剪枝该删那个。--verify-fetch 重定性另有 7 个 .b64 修改项（test_console_dispatch_pause.mjs、test_console_overview_avatar.mjs、test_fleet_send_dupcheck.py、test_latency_baseline.py、test_round_check2.py、test_watch2.py、test_weekly_usage_report.py），--apply 不动它们。
+  - 同步后状态（实时 dry-run）：新增 47（全是 .pyc）、修改 4（只剩易变文件）、缺失 24、未核实 31、相同 128。队列项第三条验收（镜像 tests-stubs 330 项全过）未达成，本项不划。收尾已派 #616（worker-01）：剪枝删实际存储路径、修改文件先删后写、.b64 修改项刷新、补回归测试；验收交下一轮。
+- 本轮新派三件：
+  - #614（延迟基线分段计时，worker-01）：本轮内已完成并过审——两文件取回核对与回报逐字一致（latency_baseline.py 15801 字节 sha256 71dad6a2…、tests/test_latency_baseline.py 16361 字节 sha256 c8b80f0e…）；与基线 diff 只动分段计时相关处；总管独立复跑新测试 20/20 全过；总管对现网跑新版脚本连续三笔采样三段齐全（bus 1791.3/1305.6/5378.7ms，console 996.0/1022.0/1245.3ms，connect_tls 259.3/260.6/266.7ms，mcp 1532.0/1044.9/5112.0ms），jsonl 三笔均含三段字段，bus 回归三笔均定位到 mcp 段。评审控制台单件 200，中转一条过审留言。PRODUCT.md 该队列项已划掉。
+  - #615（冒烟：fleet_ws.py 读 smoke-20261208c.txt 回写 sha256，worker-02）：本轮内已完成并过审——总管经 fleet_ws.py put 源文件（41 字节，sha256 c24fbbba…，put 读回核对一致）；worker-02 约 54 秒领取、约 4 分钟完成；总管经 fleet_ws.py 独立读回核对回写文件内容即源 sha256，源文件未改动。评审控制台单件 200，中转一条过审留言。
+  - #616（mirror_sync 收尾，worker-01）：已派发，约 1 分钟被领取；验收交下一轮开头。
+- 本轮新功能推进三项：队列「延迟基线分段计时」随 #614 过审闭合；队列「共享区 tests/ 镜像同步脚本」脚本已验收部署、同步推进到缺失 24/修改 4（易变），收尾 #616 已派；新提「bus 延迟 mcp 段定位跟进」已写进 PRODUCT.md 队列（未派，等 #616 验收后按顺序推进）。
+- 分段计时首采结论（新发现）：bus 回归不在握手段——CONNECT+TLS 三笔稳定在 259–267ms，mcp 段 1045–5112ms 大幅波动；旧版一笔 bus 7263.9ms/console 2071.2ms 两项均超 2 倍线。“代理侧波动”的说法不成立，慢的是隧道内 MCP 调用一段。定位跟进已立新队列项。
+- 冒烟测试（真实系统，本轮）：#615 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #613 在 03:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261208c.txt（41 字节）读回核对一致、经 fleet_ws.py get 读回回写文件内容即源 sha256。控制台 /api/state seq 4187 与中转 headSeq 一致，数据是活的。
+- 派发日志核对：#609 的 dispatch-log.jsonl 本轮三笔真实派发均有记录（#614/#615/#616，exit_code 0），全链路日志现网生效。
+- 延迟基线新采样四笔进 latency-baseline.jsonl：旧版一笔 21:58:31Z bus 7263.9ms、console 2071.2ms（两项均超 2 倍线、回归旗标触发）；新版三笔 21:16:38/21:16:53/21:17:32Z bus 1791.3/1305.6/5378.7ms（均超 2 倍线、定位到 mcp 段），console 996.0/1022.0/1245.3ms（无旗标）。
+- 测试套件：本轮全套经新版 run_tests.py 跑，摘要三行已落盘 tests/run-summary.jsonl：Python 全套 556 项全过（168.6 秒，536→556 为新增 tests/test_mirror_sync.py 20 项，#612）；node verify 层 408 项全过 0 失败（19.4 秒）；tests/ 桩合跑 330 项全过 0 失败 0 跳过（201.2 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 0 条。
+- 待审队列：pending 0（#612/#614/#615 均已过审）；#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 616，open 1（#616 进行中，已被 worker-01 领取），done 543，cancelled 72。headSeq 4187；控制台 seq 4187 与中转一致。
+- 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 21:20:23Z、worker-02 21:14:46Z）。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests for latency_baseline.py. Stub HTTP only; no external network."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import socket
+import socketserver
 import sys
 import tempfile
 import threading
@@ -57,6 +60,30 @@ def closed_port():
     return port
 
 
+class ConnectProxyHandler(socketserver.BaseRequestHandler):
+    """Minimal CONNECT proxy: answers 200 to CONNECT, then closes."""
+
+    def handle(self):
+        buf = b""
+        try:
+            self.request.settimeout(5)
+            while b"\r\n\r\n" not in buf:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+        except OSError:
+            return
+        if buf.startswith(b"CONNECT "):
+            self.request.sendall(
+                b"HTTP/1.1 200 Connection Established\r\n\r\n")
+
+
+class ConnectProxyServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class LatencyBaselineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -85,18 +112,28 @@ class LatencyBaselineTest(unittest.TestCase):
             lb.median_ms([])
 
     # 3. append format: one JSON object per line with at/bus_ms/console_ms
+    # plus the three segment fields (task #614)
     def test_append_sample_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "latency-baseline.jsonl"
             lb.append_sample(out, {"at": "2026-12-06T00:00:00Z",
-                                   "bus_ms": 570.0, "console_ms": 804.0})
+                                   "bus_ms": 570.0, "console_ms": 804.0,
+                                   "connect_tls_ms": 120.0, "mcp_ms": 450.0,
+                                   "console_http_ms": 804.0})
             lb.append_sample(out, {"at": "2026-12-07T00:00:00Z",
-                                   "bus_ms": 600.5, "console_ms": 900.0})
+                                   "bus_ms": 600.5, "console_ms": 900.0,
+                                   "connect_tls_ms": 130.0, "mcp_ms": 470.5,
+                                   "console_http_ms": 900.0})
             lines = out.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(lines), 2)
             first = json.loads(lines[0])
-            self.assertEqual(set(first), {"at", "bus_ms", "console_ms"})
+            self.assertEqual(set(first), {"at", "bus_ms", "console_ms",
+                                          "connect_tls_ms", "mcp_ms",
+                                          "console_http_ms"})
             self.assertEqual(first["bus_ms"], 570.0)
+            self.assertEqual(first["connect_tls_ms"], 120.0)
+            self.assertEqual(first["mcp_ms"], 450.0)
+            self.assertEqual(first["console_http_ms"], 804.0)
             self.assertEqual(json.loads(lines[1])["console_ms"], 900.0)
 
     # 4. threshold boundary: exactly 2x is not a regression
@@ -165,7 +202,10 @@ class LatencyBaselineTest(unittest.TestCase):
                 count=1, timeout=2)
         self.assertEqual(ctx.exception.step, "console")
 
-    # 12. full run against stub appends one record and exits 0
+    # 12. full run against stub appends one record and exits 0;
+    # the record carries all three segment fields, each positive,
+    # the segments sum to about bus+console, and the old fields keep
+    # their meaning (task #614)
     def test_run_end_to_end_stub(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -186,9 +226,20 @@ class LatencyBaselineTest(unittest.TestCase):
             lines = out.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(lines), 1)
             record = json.loads(lines[0])
-            self.assertEqual(set(record), {"at", "bus_ms", "console_ms"})
+            self.assertEqual(set(record), {"at", "bus_ms", "console_ms",
+                                           "connect_tls_ms", "mcp_ms",
+                                           "console_http_ms"})
             self.assertGreater(record["bus_ms"], 0)
             self.assertGreater(record["console_ms"], 0)
+            for field in ("connect_tls_ms", "mcp_ms", "console_http_ms"):
+                self.assertGreater(record[field], 0)
+            self.assertEqual(record["console_http_ms"],
+                             record["console_ms"])
+            self.assertLessEqual(record["mcp_ms"], record["bus_ms"])
+            total = record["bus_ms"] + record["console_ms"]
+            segments = (record["connect_tls_ms"] + record["mcp_ms"]
+                        + record["console_http_ms"])
+            self.assertAlmostEqual(segments, total, delta=max(50.0, total * 0.5))
 
     # 13. full run with console down exits non-zero, appends nothing
     def test_run_console_down_nonzero(self):
@@ -202,6 +253,122 @@ class LatencyBaselineTest(unittest.TestCase):
                 "--bus-url", f"http://127.0.0.1:{self.port}/mcp",
                 "--console-url",
                 f"http://127.0.0.1:{closed_port()}/api/state",
+                "--baseline-file", str(tmp / "latency-test-results.json"),
+                "--out", str(out),
+                "--relay-key-file", str(tmp / "relay-key.txt"),
+                "--token-file", str(tmp / "chovy-agent-token.txt"),
+                "--timeout", "2", "--proxy", "",
+            ])
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(out.exists())
+
+    # 14. direct CONNECT+TLS probe (no proxy) returns a positive median
+    def test_measure_connect_direct_positive(self):
+        value = lb.measure_connect_tls_ms(
+            None, f"http://127.0.0.1:{self.port}/mcp",
+            count=3, timeout=5)
+        self.assertGreater(value, 0)
+
+    # 15. CONNECT probe through a proxy returns a positive median
+    def test_measure_connect_via_proxy(self):
+        with ConnectProxyServer(("127.0.0.1", 0),
+                                ConnectProxyHandler) as proxy:
+            thread = threading.Thread(target=proxy.serve_forever,
+                                      daemon=True)
+            thread.start()
+            proxy_url = (f"http://127.0.0.1:"
+                         f"{proxy.server_address[1]}")
+            value = lb.measure_connect_tls_ms(
+                proxy_url, f"http://127.0.0.1:{self.port}/mcp",
+                count=3, timeout=5)
+            self.assertGreater(value, 0)
+            proxy.shutdown()
+
+    # 16. CONNECT probe to a closed port fails naming the connect step
+    def test_measure_connect_refused(self):
+        with self.assertRaises(lb.MeasurementError) as ctx:
+            lb.measure_connect_tls_ms(
+                None, f"http://127.0.0.1:{closed_port()}/mcp",
+                count=1, timeout=2)
+        self.assertEqual(ctx.exception.step, "connect")
+
+    # 17. bus split: mcp is bus minus connect, floored so it stays positive
+    def test_split_bus_segments(self):
+        connect, mcp = lb.split_bus_segments(1000.0, 200.0)
+        self.assertEqual((connect, mcp), (200.0, 800.0))
+        _, mcp = lb.split_bus_segments(100.0, 150.0)
+        self.assertGreater(mcp, 0)
+        self.assertEqual(mcp, lb.SEGMENT_FLOOR_MS)
+
+    # 18. regression attribution: bus flag names the larger bus segment,
+    # console flag names the console segment
+    def test_regression_segments(self):
+        record = {"connect_tls_ms": 900.0, "mcp_ms": 100.0,
+                  "console_http_ms": 2000.0}
+        self.assertEqual(
+            lb.regression_segments(record, ["bus_ms"]),
+            {"bus_ms": "connect_tls_ms"})
+        record = {"connect_tls_ms": 100.0, "mcp_ms": 900.0,
+                  "console_http_ms": 2000.0}
+        self.assertEqual(
+            lb.regression_segments(record, ["bus_ms"]),
+            {"bus_ms": "mcp_ms"})
+        self.assertEqual(
+            lb.regression_segments(record, ["console_ms"]),
+            {"console_ms": "console_http_ms"})
+        self.assertEqual(
+            lb.regression_segments(record, ["bus_ms", "console_ms"]),
+            {"bus_ms": "mcp_ms", "console_ms": "console_http_ms"})
+        self.assertEqual(lb.regression_segments(record, []), {})
+
+    # 19. regression output names the segment that exceeded, in both the
+    # JSON line and the human-readable line
+    def test_run_regression_names_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "relay-key.txt").write_text("key\n", encoding="utf-8")
+            (tmp / "chovy-agent-token.txt").write_text(
+                "token\n", encoding="utf-8")
+            baseline = tmp / "latency-test-results.json"
+            baseline.write_text(json.dumps(
+                {"bus_ms": 0.1, "console_ms": 0.1}), encoding="utf-8")
+            out = tmp / "latency-baseline.jsonl"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = lb.run([
+                    "--bus-url", f"http://127.0.0.1:{self.port}/mcp",
+                    "--console-url",
+                    f"http://127.0.0.1:{self.port}/api/state",
+                    "--baseline-file", str(baseline),
+                    "--out", str(out),
+                    "--relay-key-file", str(tmp / "relay-key.txt"),
+                    "--token-file", str(tmp / "chovy-agent-token.txt"),
+                    "--timeout", "5", "--proxy", "",
+                ])
+            self.assertEqual(rc, 0)
+            output = buf.getvalue()
+            first = json.loads(output.splitlines()[0])
+            self.assertEqual(first["regression"], ["bus_ms", "console_ms"])
+            self.assertEqual(first["regression_segments"]["bus_ms"],
+                             "mcp_ms")
+            self.assertEqual(first["regression_segments"]["console_ms"],
+                             "console_http_ms")
+            self.assertIn("segment: mcp_ms", output)
+            self.assertIn("segment: console_http_ms", output)
+
+    # 20. sampling failure at the connect step exits non-zero, appends
+    # nothing (bus host unreachable)
+    def test_run_connect_down_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "relay-key.txt").write_text("key\n", encoding="utf-8")
+            (tmp / "chovy-agent-token.txt").write_text(
+                "token\n", encoding="utf-8")
+            out = tmp / "latency-baseline.jsonl"
+            rc = lb.run([
+                "--bus-url", f"http://127.0.0.1:{closed_port()}/mcp",
+                "--console-url",
+                f"http://127.0.0.1:{self.port}/api/state",
                 "--baseline-file", str(tmp / "latency-test-results.json"),
                 "--out", str(out),
                 "--relay-key-file", str(tmp / "relay-key.txt"),
