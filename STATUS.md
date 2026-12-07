@@ -2529,3 +2529,23 @@
 - 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 08:52:12Z、worker-02 08:52:36Z，均为派发时采样）。轮末 round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）；任务总数 601，open 0，done 529，cancelled 72；headSeq 3970，控制台 seq 3970 与中转一致。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-07 19:49–20:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v95.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定。本轮新增 deliveries/v96.md 清单。
+- 本机 VM 本轮初又重启过（uptime 16 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。
+- 轮次开头核对：round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（总管有意取消、无有意义替代，按 #540 设计 2026-12-08 03:08 JST 后自动转绿）。
+- 轮次开头验收：上一轮 17:49 派出的 #599/#600/#601 均已在 17:49 轮内过审；本轮开头 open 0，无遗留待验收任务。
+- 本轮新派任务（三件，守门均通过；#602/#604 带 --force，见下）：
+  - #602（派发主题查重通用词「自动」误拦，worker-01）：本轮内完成并过审——两文件取回核对与回报逐字一致（fleet_send.py 40849 字节 sha256 920b4d09…、tests/test_fleet_send_topic_auto_stopword.py 9370 字节 sha256 e4076cba…）；与 #590 基线 diff 12 行只动停用词两处（「自动」进 TOPIC_STOPWORDS、「automatic」进 TOPIC_GENERIC_EN，附未选多词相交的理由）；总管独立复跑新测试 9/9、旧套件 82/82（超时确认 11、超时重试 8、主题查重 17、旧查重 26、标题截断 8、日志测试 9、隔离 3）；直验标题「自动改派前先发进度问询」主题词现为 {进度问询， 派前先}，不再含「自动」。评审控制台单件 200，中转一条过审留言。附带：成员回报称旧套件 80 项（主题查重 15 项），总管实测 82 项（主题查重 17 项）——成员跑的是共享区 15 项旧拷贝，仓库现行版为 17 项，见 #590 同款备注；成员称 diff 15 行，总管数 12 行改动（另 3 行为 diff 头），口径一致；file.put 事件称 fleet_send.py 33527 字符、取回文件 40849 字节，事件计数口径与字节数不一致，记一笔（diff 本身干净，不拦验收）。新版 fleet_send.py 已部署进仓库（sha 920b4d09…），新测试已入库 tests/test_fleet_send_topic_auto_stopword.py。
+  - #603（冒烟：fleet_ws.py 读 smoke-20261207i.txt 回写 sha256，worker-02）：本轮内已完成并当场验收过审——总管经 fleet_ws.py put 源文件（42 字节，sha256 4443b996…，put 读回核对一致）；worker-02 回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（65 字节），源文件未改动；评审控制台单件 200，中转一条过审留言。附带：总管首试 fleet_ws.py put 时参数顺序写反（先本地文件后远程路径），按 --help 用法纠正后通过。
+  - #604（测试运行摘要落盘，worker-02，本轮新提的新功能）：已领取，进行中；验收交下一轮开头。首派被主题查重 exit 6 拦下（单主题词「落盘」命中 verify/test_archive.mjs，主题不同，误拦），总管带 --force 显式决定越过重派成功；这是 #602 修法之外的又一单主题词误拦实例。
+- 本轮新功能推进两项：队列「派发主题查重通用词「自动」误拦」随 #602 过审与部署闭合；新提「测试运行摘要落盘」已写进 PRODUCT.md 队列并派 #604 推进（worker-02 进行中）。新提根因：15:49 与 17:49 两轮 Python 全套首跑摘要都没抓到（tail 截断、进程中途被回收），只能重跑取数。
+- 冒烟测试（真实系统，本轮）：#603 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #601 在 17:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261207i.txt（42 字节）读回核对一致、经 fleet_ws.py GET 读回回写文件内容即源 sha256。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。另：#604 派发调用响应丢失一例（首派 #604 时输出非 JSON，总管按 #495 教训先读中转确认未建出、再读原始输出定位为主题查重 exit 6 拦截，未盲目重派；dispatch-transcript.jsonl 里无该次记录，与 #584 的响应丢失不同——本例是守门拦截、无建出）。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：11:00:58Z bus 1188.7ms（超基线 2 倍线 570ms、回归旗标触发，代理侧波动）、console 962.5ms（无旗标，2 倍线 1608ms）。
+- 测试套件：Python 全套首跑 495 项全过（144.5 秒，本轮初无新增 Python 测试）；#602 入库后重跑 504 项全过（144.5 秒；495→504 为新增 tests/test_fleet_send_topic_auto_stopword.py 9 项）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（18.4 秒）；tests/ 桩测试合跑单次全量 330 项全过 0 失败 0 跳过（196.1 秒；310→330 为新增 #599/#600 两份测试各 10 项）。tests/README.md 对应表新增 #602 一行、chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。另：本轮三套全跑与 82 项旧套件复跑后，dispatch-transcript.jsonl 仍只有 10 条真实记录，grep 777 唯一命中是 #598 任务正文里的文字提及，不是打桩记录——#598 隔离有效。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 0 条。
+- 待审队列：pending 1（#604 进行中，验收交下一轮）；#602/#603 已过审（各一条中转留言，无重复）；待主人决定列仍只有 #460 一件，另有周报邮件待主人确认发（主 agent 已问）。任务总数 604，open 1（#604 claimed by worker-02），done 531，cancelled 72。headSeq 3983；控制台 seq 3983 与中转一致。
+- 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 11:04:03Z、worker-02 10:55:11Z，online=false 为 120 秒阈值所致，#604 进行中）。轮末 round_check2（#544 版）8/9，FAIL 仅⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
