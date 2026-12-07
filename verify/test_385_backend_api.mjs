@@ -346,24 +346,50 @@ test("C5 /api/tasks：agent 精确匹配，q 大小写不敏感搜标题正文�
 });
 
 // ---------- C6. 报表 ----------
+// 本周口径按 ISO 周（周一 00:00 UTC 起）动态算期望：固定装置用相对时间，
+// #1/#2/#3/#4/#6 建于数小时内，#5 建于 9 天前。平时 5 件都在本周；但周一
+// 00:00–03:00 UTC 之间跑，2–3 小时前的 #3/#4/#6 仍在上个 ISO 周，硬编码 5
+// 就会误红（2026-12-07 周一 01:0x UTC 实测 actual 2）。服务端按 ISO 周计数
+// 是对的，错的是测试的硬编码：期望值改按同一规则从固定装置现算。
+function isoWeekStartMs(nowMs) {
+  const d = new Date(nowMs);
+  const day = (d.getUTCDay() + 6) % 7; // 周一为 0
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - day * 86400000;
+}
 test("C6 /api/report：本周统计口径；CSV 表头与行；非法 week/format 回 400", async () => {
   const r = await req("GET", "/api/report");
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.tasks.total, 6);
-  assert.equal(r.json.tasks.week.created, 5); // #5 建于 9 天前，不在本周
-  assert.equal(r.json.tasks.week.claimed, 2); // #3、#4 的领取事件在本周
-  assert.equal(r.json.tasks.week.completed, 1); // #4
-  assert.equal(r.json.tasks.week.cancelled, 1); // #6
-  assert.equal(r.json.tasks.week.reassigned, 1); // #2 上一条“改派”留言
+  const ws = isoWeekStartMs(NOW);
+  const we = ws + 7 * 86400000;
+  const inWeek = (s) => { const ms = Date.parse(s); return ms >= ws && ms < we; };
+  const claimAtOf = (id) => { const e = DATA.events.find((x) => x.type === "task.claim" && x.summary.includes(`task #${id}`)); return e ? e.at : null; };
+  assert.equal(r.json.tasks.week.created, DATA.tasks.filter((t) => inWeek(t.createdAt)).length); // #5 建于 9 天前，不在本周
+  assert.equal(r.json.tasks.week.claimed, DATA.tasks.filter((t) => claimAtOf(t.id) && inWeek(claimAtOf(t.id))).length); // #3、#4 的领取事件在本周
+  assert.equal(r.json.tasks.week.completed, DATA.tasks.filter((t) => t.status === "done" && inWeek(t.updatedAt)).length); // #4
+  assert.equal(r.json.tasks.week.cancelled, DATA.tasks.filter((t) => t.status === "cancelled" && inWeek(t.updatedAt)).length); // #6
+  assert.equal(r.json.tasks.week.reassigned, DATA.tasks.flatMap((t) => t.comments || []).filter((c) => typeof c.body === "string" && c.body.startsWith("改派") && inWeek(c.at)).length); // #2 上一条“改派”留言
   const w1 = r.json.tasks.byMember.find((m) => m.member === "worker-01");
-  assert.equal(w1.completed, 1);
+  // 成员分项同样按本周口径现算：周一凌晨 #4 的领取事件（2 小时前）落在上周，
+  // avgClaimSecs 只剩 #3 的 4800；updatedAt（1 小时前）仍在本周，completed 仍为 1。
+  const mine1 = (t) => (t.claimedBy || t.assignee) === "worker-01";
+  const avg = (arr) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+  const claimSecs1 = DATA.tasks.filter((t) => mine1(t) && claimAtOf(t.id) && inWeek(claimAtOf(t.id)))
+    .map((t) => (Date.parse(claimAtOf(t.id)) - Date.parse(t.createdAt)) / 1000)
+    .filter((s) => Number.isFinite(s) && s >= 0);
+  const completed1 = DATA.tasks.filter((t) => t.status === "done" && mine1(t) && inWeek(t.updatedAt));
+  const workSecs1 = completed1.filter((t) => claimAtOf(t.id))
+    .map((t) => (Date.parse(t.updatedAt) - Date.parse(claimAtOf(t.id))) / 1000)
+    .filter((s) => Number.isFinite(s) && s >= 0);
+  assert.equal(w1.completed, completed1.length);
   // 领取耗时：#3 为 4800 秒（2h-40min），#4 为 3600 秒，平均 4200；完成耗时只有 #4 的 3600
-  assert.equal(w1.avgClaimSecs, 4200);
-  assert.equal(w1.avgWorkSecs, 3600);
-  assert.equal(w1.reassigned, 1);
+  assert.equal(w1.avgClaimSecs, avg(claimSecs1));
+  assert.equal(w1.avgWorkSecs, avg(workSecs1));
+  assert.equal(w1.reassigned, DATA.tasks.filter((t) => t.assignee === "worker-01").flatMap((t) => t.comments || []).filter((c) => typeof c.body === "string" && c.body.startsWith("改派") && inWeek(c.at)).length);
   const w2 = r.json.tasks.byMember.find((m) => m.member === "worker-02");
-  assert.equal(w2.cancelled, 1);
-  assert.equal(w2.avgClaimSecs, null);
+  const mine2 = (t) => (t.claimedBy || t.assignee) === "worker-02";
+  assert.equal(w2.cancelled, DATA.tasks.filter((t) => t.status === "cancelled" && mine2(t) && inWeek(t.updatedAt)).length);
+  assert.equal(w2.avgClaimSecs, avg(DATA.tasks.filter((t) => mine2(t) && claimAtOf(t.id) && inWeek(claimAtOf(t.id))).map((t) => (Date.parse(claimAtOf(t.id)) - Date.parse(t.createdAt)) / 1000).filter((s) => Number.isFinite(s) && s >= 0)));
   assert.equal(r.json.usage.members.length, 2);
   const csv = await req("GET", "/api/report?format=csv");
   assert.equal(csv.status, 200);

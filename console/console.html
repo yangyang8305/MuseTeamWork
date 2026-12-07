@@ -1571,10 +1571,33 @@ function preview(relPath, name){
 /* ---------- 用量 ---------- */
 /* #428 390 下用量台账：窄屏显示去年份/去秒的短时间（12-07 00:45），与完整时间同值不同形。 */
 function shortTs(s){ return String(s || '').replace(/^\d{4}[-/]/, '').replace(/:\d{2}$/, '').replace(/\s*JST$/, '').trim() || '—'; }
+/* #585 用量页台账新鲜度徽标：与 usage_freshness.py 同法判定——取 asof 开头
+   的 YYYY-MM-DD HH:MM（可带秒，后跟自由文本），按 Asia/Tokyo（UTC+9，无夏令时）
+   计；超 24 小时为过期，恰好 24 小时不算过期；解析不到为未知。徽标由前端按
+   用量数据里的 asof 现算，不动服务端。过期醒目（badge--bad），新鲜不喧宾
+   （默认 badge），未知用 badge--warn。 */
+const USAGE_STALE_MS = 24 * 60 * 60 * 1000;
+function usageFreshness(asof, nowMs){
+  const m = String(asof == null ? '' : asof).match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return 'unknown';
+  const y = +m[1], mo = +m[2], d = +m[3], h = +m[4], mi = +m[5], s = +(m[6] || 0);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return 'unknown';
+  const t = Date.UTC(y, mo - 1, d, h, mi, s) - 9 * 60 * 60 * 1000;
+  const dt = new Date(t + 9 * 60 * 60 * 1000); // 加回 9 小时，按东京墙钟时间验算（如 2 月 30 日这类非法日期会进位，验出后记未知）
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d || dt.getUTCHours() !== h || dt.getUTCMinutes() !== mi || dt.getUTCSeconds() !== s) return 'unknown';
+  const now = nowMs == null ? Date.now() : nowMs;
+  return (now - t) > USAGE_STALE_MS ? 'stale' : 'fresh';
+}
+function usageFreshnessBadge(asof){
+  const f = usageFreshness(asof);
+  return f === 'stale' ? '<span class="badge badge--bad">过期</span>'
+    : f === 'fresh' ? '<span class="badge">新鲜</span>'
+    : '<span class="badge badge--warn">未知</span>';
+}
 function renderUsage(){
   const u = state.usage;
   $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th><th>催报</th></tr>` +
-    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
+    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:6px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
   document.querySelectorAll('#usage [data-nudge]').forEach(b => { b.onclick = () => nudgeUsage(b.dataset.nudge); });
 }
 /* #430 用量页催报：每成员一行「催报」按钮，点后 POST /api/usage/nudge {member}；
