@@ -28,7 +28,17 @@
   前后中转 headSeq（调用前读一次、调用后读一次，读不到记
   null 不阻塞派发）。只写本地文件，不发中转；不改派发行为、
   不改现有退出码口径。只动派发调用与日志记录相关处，不动五
-  道守门、查重与标题截断。"""
+  道守门、查重与标题截断。
+  任务 #609：#590 的记录只差「守门结果」与「退出码」两字段，
+  故复用同一条写入路径补齐这两字段，不另起重复的日志逻辑；
+  新日志文件为 dispatch-log.jsonl，与 dispatch-transcript.jsonl
+  并行写同一条记录（旧文件保留，现有 transcript 测试与读
+  取方不受影响；不改名是为避免破坏 #590 测试对旧文件名的
+  .gitignore 断言）。记录新增 guards（三道守门返回信息）与
+  exit_code（派发调用最终退出码，成功 0、建任务失败 1）。
+  守门拦截的调用仍不写日志（沿用 #590 行为，标题截断套件
+  有此断言）：日志行覆盖的是走到建任务一步的调用，其 guards
+  为放行三道守门的返回信息。"""
 import json
 import os
 import re
@@ -585,6 +595,9 @@ def mcp(name, args, timeout=30):
 # 日志写失败或 headSeq 读不到时不阻塞派发、不改退出码。
 TRANSCRIPT_FILENAME = "dispatch-transcript.jsonl"
 TRANSCRIPT_GITIGNORE_LINE = "dispatch-transcript.jsonl"
+# 任务 #609：派发调用全链路日志的新文件名，与 transcript 并行。
+DISPATCH_LOG_FILENAME = "dispatch-log.jsonl"
+DISPATCH_LOG_GITIGNORE_LINE = "dispatch-log.jsonl"
 HEADSEQ_TIMEOUT_S = 5
 _SENSITIVE_KEY_RE = re.compile(
     r"token|secret|passwd|password|api[-_]?key|auth|credential",
@@ -597,6 +610,14 @@ def transcript_path():
     环境变量指到临时文件（与 FLEET_USAGE_FILE 同法）。"""
     return os.environ.get("FLEET_TRANSCRIPT_FILE") or os.path.join(
         HERE, TRANSCRIPT_FILENAME)
+
+
+def dispatch_log_path():
+    """任务 #609：新日志文件路径，缺省为脚本所在目录（仓库根）
+    的 dispatch-log.jsonl；测试可用 FLEET_DISPATCH_LOG_FILE
+    环境变量指到临时文件（与 FLEET_TRANSCRIPT_FILE 同法）。"""
+    return os.environ.get("FLEET_DISPATCH_LOG_FILE") or os.path.join(
+        HERE, DISPATCH_LOG_FILENAME)
 
 
 def _redact_text(text):
@@ -642,14 +663,13 @@ def read_head_seq():
         return None
 
 
-def ensure_transcript_ignored(path):
+def ensure_log_ignored(path, line):
     """保证日志文件不入库：与日志文件同目录的 .gitignore 里补
-    一行 dispatch-transcript.jsonl（已有则不动）。尽力而为，
-    失败返回 False，不抛异常。"""
+    一行忽略规则（已有则不动）。尽力而为，失败返回 False，
+    不抛异常。"""
     try:
         gitignore = os.path.join(os.path.dirname(os.path.abspath(path)),
                                  ".gitignore")
-        line = TRANSCRIPT_GITIGNORE_LINE
         if os.path.exists(gitignore):
             content = open(gitignore, encoding="utf-8",
                            errors="ignore").read()
@@ -666,19 +686,43 @@ def ensure_transcript_ignored(path):
         return False
 
 
-def append_transcript(record):
-    """追加一条记录进日志文件（先清洗令牌，再补 .gitignore）。
-    任何失败都只返回 False，不抛异常、不阻塞派发。"""
+def ensure_transcript_ignored(path):
+    """保证日志文件不入库：与日志文件同目录的 .gitignore 里补
+    一行 dispatch-transcript.jsonl（已有则不动）。尽力而为，
+    失败返回 False，不抛异常。"""
+    return ensure_log_ignored(path, TRANSCRIPT_GITIGNORE_LINE)
+
+
+def _append_log_file(path, gitignore_line, record):
+    """把一条已清洗记录追加进指定日志文件（先清洗令牌，再补
+    .gitignore）。任何失败都只返回 False，不抛异常、不阻塞派发。
+    任务 #609：transcript 与 dispatch-log 共用这一条写入路径，
+    不另起重复的日志写入逻辑。"""
     try:
         clean = sanitize_for_transcript(record)
         line = json.dumps(clean, ensure_ascii=False)
-        path = transcript_path()
-        ensure_transcript_ignored(path)
+        ensure_log_ignored(path, gitignore_line)
         with open(path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
         return True
     except Exception:
         return False
+
+
+def append_transcript(record):
+    """追加一条记录进日志文件（先清洗令牌，再补 .gitignore）。
+    任何失败都只返回 False，不抛异常、不阻塞派发。"""
+    return _append_log_file(transcript_path(),
+                            TRANSCRIPT_GITIGNORE_LINE, record)
+
+
+def append_dispatch_log(record):
+    """任务 #609：把同一条记录追加进 dispatch-log.jsonl（先清
+    洗令牌，再补 .gitignore）。与 append_transcript 共用
+    _append_log_file，不另起重复的写入逻辑；任何失败都只返回
+    False，不抛异常、不阻塞派发。"""
+    return _append_log_file(dispatch_log_path(),
+                            DISPATCH_LOG_GITIGNORE_LINE, record)
 
 
 def main(argv):
@@ -808,6 +852,8 @@ def main(argv):
         # 调用后读一次，调用经过（含超时读回确认）追加进本地
         # dispatch-transcript.jsonl；读不到 headSeq 记 null、
         # 日志写失败都不阻塞派发、不改退出码与输出。
+        # 任务 #609：同一条记录补「守门结果」与「退出码」后并行
+        # 追加进 dispatch-log.jsonl（与 transcript 同内容）。
         dispatch_started = datetime.now(timezone.utc)
         head_before = read_head_seq()
         transcript = {"confirm_attempts": []}
@@ -820,13 +866,24 @@ def main(argv):
             create_exit = ex
             created = None
         head_after = read_head_seq()
-        append_transcript({
+        # 任务 #609：补齐「守门结果」与「退出码」两字段后，同一条
+        # 记录并行写进 dispatch-transcript.jsonl 与
+        # dispatch-log.jsonl（共用一条写入路径）。退出码在追加
+        # 时已知：建任务成功（含超时读回确认）为 0，失败为
+        # create_task 抛出的 SystemExit 码（1）。
+        exit_code = 0 if create_exit is None else (
+            create_exit.code if isinstance(create_exit.code, int) else 0)
+        dispatch_record = {
             "at": dispatch_started.isoformat().replace("+00:00", "Z"),
             "command": "task",
             "args": {"assignee": assignee, "title": title,
                      "title_truncated": title_truncated,
                      "body": body, "deliverables": deliverables,
                      "forced": force},
+            "guards": {"usage_guard": info,
+                       "liveness_guard": live_info,
+                       "pause_guard": pause_info},
+            "exit_code": exit_code,
             "outcome": transcript.get("outcome") or (
                 "error" if create_exit is not None else "created"),
             "task_id": transcript.get("task_id"),
@@ -837,7 +894,9 @@ def main(argv):
             "manual_check_hint": transcript.get("manual_check_hint"),
             "head_seq_before": head_before,
             "head_seq_after": head_after,
-        })
+        }
+        append_transcript(dispatch_record)
+        append_dispatch_log(dispatch_record)
         if create_exit is not None:
             raise create_exit
         print(json.dumps({"guard": info, "liveness": live_info,

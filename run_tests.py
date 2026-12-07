@@ -19,8 +19,11 @@
               非测试实现文件不交给 node --test。任务 #605 返工：
               旧版把根目录 test_*.mjs 与 verify/*.mjs 全交给
               node --test，其中 3 个实现文件会挂住进程。）
-  tests-stubs tests/ 桩合跑：node --test tests/
-              （tests/ 内全部 .mjs 桩测试一次合跑；tests/*.py 归 Python
+  tests-stubs tests/ 桩合跑：node --test tests/test_*.mjs
+              （tests/ 内全部 test_*.mjs 展开、排序后逐个传给
+              node --test，与 node-verify 同法；目录不能直接交给
+              node --test，Node 24 会把目录当模块加载而报
+              Cannot find module。tests/*.py 归 Python
               全套，tests/*.sh 按 README 单跑。）
 
 摘要行（JSONL，每行一个对象，追加不覆盖）字段：
@@ -34,10 +37,17 @@ spec 式（"ℹ tests N"）两种格式都认。
 
 用法：
   python3 run_tests.py [--only SUITE ...] [--file NAME]
-                       [--root DIR] [--summary PATH]
+                       [--root DIR] [--summary PATH] [--timeout SECONDS]
   不带 --only 即跑三套。--file NAME 为小规模验证用：只跑文件名等于
   NAME 的测试文件（摘要行带 note 标注子集跑）；--root 默认当前目录；
   --summary 默认 <root>/tests/run-summary.jsonl。
+
+单套超时保护（任务 #607）：每套命令有超时上限，默认 900 秒，可用
+--timeout 秒数或环境变量 RUN_TESTS_TIMEOUT 改（命令行优先）。超时
+时先 terminate，5 秒后仍不退出再 kill；摘要行 exit_code 记 124
+（与 timeout(1) 的超时退出码一致），note 写明 timeout、套件名与
+超时秒数，计数记为未知（total/passed/failed/skipped 保持 0），不
+阻塞后续套件，汇总退出码非 0。无超时时行为与之前完全一致。
 
 摘要文件不入库：部署时在仓库根 .gitignore 补一行 tests/run-summary.jsonl。
 （共享区根目前没有 .gitignore；本次只交付脚本与测试，不部署，部署与
@@ -56,6 +66,13 @@ from datetime import datetime, timezone
 
 SUITES = ("python", "node-verify", "tests-stubs")
 DEFAULT_SUMMARY = os.path.join("tests", "run-summary.jsonl")
+
+# 单套超时保护（任务 #607）：默认上限 900 秒；超时退出码 124 与
+# timeout(1) 一致；terminate 后等 TERMINATE_GRACE_SECONDS 再 kill。
+DEFAULT_TIMEOUT_SECONDS = 900
+TIMEOUT_EXIT_CODE = 124
+TERMINATE_GRACE_SECONDS = 5
+TIMEOUT_ENV_VAR = "RUN_TESTS_TIMEOUT"
 
 REQUIRED_FIELDS = ("suite", "total", "passed", "failed", "skipped",
                    "elapsed_seconds", "timestamp", "exit_code")
@@ -148,6 +165,9 @@ def build_command(suite, root, file_filter=None):
     node-verify commands are relative to suite_cwd(): only the
     test_*.mjs basenames under <root>/verify are passed (never the
     verify/ implementation files, never repo-root test files).
+    tests-stubs commands likewise expand tests/test_*.mjs (sorted,
+    full paths) instead of passing the tests/ directory (Node 24
+    loads a directory argument as a module and fails).
     """
     if suite == "python":
         cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
@@ -173,29 +193,111 @@ def build_command(suite, root, file_filter=None):
             if not os.path.isfile(target):
                 return None
             return ["node", "--test", target]
-        return ["node", "--test", os.path.join(root, "tests")]
+        files = sorted(glob.glob(
+            os.path.join(root, "tests", "test_*.mjs")))
+        if not files:
+            return None
+        return ["node", "--test"] + files
     raise ValueError("unknown suite: %r" % (suite,))
 
 
-def run_command(cmd, cwd):
-    """Run one suite command; return (exit_code, combined_output, elapsed)."""
-    start = datetime.now(timezone.utc)
+def resolve_timeout(cli_value=None):
+    """Resolve the per-suite timeout in seconds.
+
+    Precedence: --timeout value > RUN_TESTS_TIMEOUT env var >
+    DEFAULT_TIMEOUT_SECONDS (900). An unset or unparseable env var
+    falls back to the default (with a stderr warning when unparseable).
+    """
+    if cli_value is not None:
+        return cli_value
+    raw = os.environ.get(TIMEOUT_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_TIMEOUT_SECONDS
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
-        output = (proc.stdout or "") + (proc.stderr or "")
-        code = proc.returncode
+        return float(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (TIMEOUT_ENV_VAR, raw, DEFAULT_TIMEOUT_SECONDS),
+              file=sys.stderr)
+        return DEFAULT_TIMEOUT_SECONDS
+
+
+def _format_timeout(timeout):
+    """Format a timeout value for notes ('900' not '900.0')."""
+    return "%g" % (timeout,)
+
+
+def _terminate_process(proc, grace_seconds=TERMINATE_GRACE_SECONDS):
+    """Terminate a hung process; kill it if still alive after the grace.
+
+    SIGTERM first so the suite can clean up; SIGKILL only when it
+    does not exit within `grace_seconds`.
+    """
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _run_command(cmd, cwd, timeout=None):
+    """Run one suite command; return (code, output, elapsed, timed_out).
+
+    timeout=None means no limit (the pre-#607 behaviour: wait forever).
+    On timeout the process is terminated (then killed after the grace
+    period), code is TIMEOUT_EXIT_CODE (124) and timed_out is True.
+    """
+    start = datetime.now(timezone.utc)
+    timed_out = False
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
     except FileNotFoundError as exc:
         output = "run_tests: cannot start %s: %s\n" % (cmd[0], exc)
         code = 127
     except OSError as exc:
         output = "run_tests: cannot start %s: %s\n" % (cmd[0], exc)
         code = 127
+    else:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _terminate_process(proc)
+            stdout, stderr = proc.communicate()
+            output = (stdout or "") + (stderr or "")
+            output += ("run_tests: timed out after %s seconds; "
+                       "process terminated\n" % _format_timeout(timeout))
+            code = TIMEOUT_EXIT_CODE
+        else:
+            output = (stdout or "") + (stderr or "")
+            code = proc.returncode
     elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+    return code, output, elapsed, timed_out
+
+
+def run_command(cmd, cwd, timeout=None):
+    """Run one suite command; return (exit_code, combined_output, elapsed).
+
+    timeout=None means no limit. On timeout exit_code is
+    TIMEOUT_EXIT_CODE (124); see _run_command for the kill sequence.
+    """
+    code, output, elapsed, _timed_out = _run_command(cmd, cwd, timeout)
     return code, output, elapsed
 
 
-def run_suite(suite, root, file_filter=None, runner=run_command):
-    """Run one suite and return its summary record (not yet written)."""
+def run_suite(suite, root, file_filter=None, runner=run_command,
+              timeout=None):
+    """Run one suite and return its summary record (not yet written).
+
+    timeout is the per-suite limit in seconds (None = no limit). When
+    the default runner is used and the suite times out, the record's
+    exit_code is TIMEOUT_EXIT_CODE (124) and its note says timeout with
+    the suite name and the timeout seconds; counts stay 0 (unknown).
+    Stub runners keep the two-argument runner(cmd, cwd) protocol from
+    task #605 and are never passed a timeout.
+    """
     record = {"suite": suite, "total": 0, "passed": 0, "failed": 0,
               "skipped": 0, "elapsed_seconds": 0.0,
               "timestamp": datetime.now(timezone.utc).isoformat(
@@ -209,9 +311,19 @@ def run_suite(suite, root, file_filter=None, runner=run_command):
         record["note"] = (record.get("note", "") + " | " if file_filter
                           else "") + "no matching test files; suite skipped"
         return record, None
-    code, output, elapsed = runner(cmd, suite_cwd(suite, root))
+    if runner is run_command:
+        code, output, elapsed, timed_out = _run_command(
+            cmd, suite_cwd(suite, root), timeout)
+    else:
+        code, output, elapsed = runner(cmd, suite_cwd(suite, root))
+        timed_out = False
     record["elapsed_seconds"] = round(elapsed, 3)
     record["exit_code"] = code
+    if timed_out:
+        timeout_note = ("timeout after %s seconds (suite %s)"
+                        % (_format_timeout(timeout), suite))
+        record["note"] = ((record.get("note", "") + " | ")
+                          if "note" in record else "") + timeout_note
     parser = parse_unittest_output if suite == "python" else parse_node_output
     counts = parser(output)
     if counts is None:
@@ -232,16 +344,18 @@ def append_summary(summary_path, record):
 
 
 def run_all(selected, root, summary_path, file_filter=None,
-            runner=run_command):
+            runner=run_command, timeout=None):
     """Run the selected suites in order; return the aggregate exit code.
 
     A failing suite never stops the later ones; every suite appends
     exactly one summary line. Aggregate exit code is 0 only when every
     suite exited 0 (a suite that could not start counts as failed).
+    A timed-out suite counts as failed (exit_code 124) and the later
+    suites still run.
     """
     aggregate = 0
     for suite in selected:
-        record, output = run_suite(suite, root, file_filter, runner)
+        record, output = run_suite(suite, root, file_filter, runner, timeout)
         append_summary(summary_path, record)
         if output:
             sys.stdout.write(output)
@@ -268,11 +382,18 @@ def main(argv=None):
     parser.add_argument("--summary", default=None,
                         help="summary JSONL path (default: "
                              "<root>/tests/run-summary.jsonl)")
+    parser.add_argument("--timeout", type=float, default=None,
+                        metavar="SECONDS",
+                        help="per-suite timeout in seconds (default: 900; "
+                             "or set the %s environment variable)"
+                        % TIMEOUT_ENV_VAR)
     args = parser.parse_args(argv)
     root = os.path.abspath(args.root)
     summary_path = (os.path.abspath(args.summary) if args.summary
                     else os.path.join(root, DEFAULT_SUMMARY))
-    return run_all(args.only, root, summary_path, args.file)
+    timeout = resolve_timeout(args.timeout)
+    return run_all(args.only, root, summary_path, args.file,
+                   timeout=timeout)
 
 
 if __name__ == "__main__":
