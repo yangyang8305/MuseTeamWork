@@ -273,17 +273,35 @@ def _check_tests_path(path):
         raise MirrorSyncError(f"拒绝操作 tests/ 之外的路径：{path}")
 
 
+def _stored_path(diff, path):
+    """归一化路径在共享区的实际存储路径（.b64 条目带 .b64 后缀）。
+
+    归一化表 normalized 里本来就存着原始路径（``path`` 字段）：原始文本
+    条目与归一化路径相同，.b64 条目为归一化路径加 ``.b64``。删除与先删
+    后写都必须用这个实际路径，否则中转报 file not found（任务 #616）。
+    """
+    return diff.mirror_entries.get(path, {}).get("path", path)
+
+
 def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
     """执行同步写入。只返回结果对象，不直接碰网络/磁盘以外的东西。
 
-    - 新增与修改：读仓库文件字节，经 put_fn(共享区路径, 字节) 写入；
-      非 UTF-8 文件拒绝写入并记入 skipped（workspace_put_file 只收文本）。
-    - 缺失：默认不动；prune 且 confirm 时才经 delete_fn 删除。
+    - 新增：读仓库文件字节，经 put_fn(共享区路径, 字节) 写入。
+    - 修改：先删后写——先经 delete_fn 删实际存储路径（.b64 条目删
+      ``.b64`` 路径），再 put 写入，绕开 workspace_put_file 拒異内容
+      覆盖的守门（任务 #616）；删失败不中断，仍尝试 put，put 失败才记
+      错误（删失败而 put 成功，说明旧条目本就不存在或已被清掉）。
+      --verify-fetch 重定性为修改的 .b64 条目同样走这条路：删 .b64
+      后以仓库原文写回归一化路径。
+    - 缺失：默认不动；prune 且 confirm 时才经 delete_fn 删实际存储
+      路径（不是归一化路径）。
     - put_fn/delete_fn 由调用方提供（真实模式走 MCP，测试用 mock）。
+    - 非 UTF-8 文件拒绝写入并记入 skipped（workspace_put_file 只收文本）。
     """
     result = ApplyResult()
     if prune and not confirm:
         raise MirrorSyncError("--prune 删除缺失文件须显式确认：请再加 --yes")
+    modified_set = set(diff.modified)
     for path in diff.added + diff.modified:
         _check_tests_path(path)
         try:
@@ -296,6 +314,12 @@ def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
         except UnicodeDecodeError:
             result.skipped.append((path, "非 UTF-8 文本，workspace_put_file 只收文本，未写入"))
             continue
+        if path in modified_set:
+            # 先删后写：删实际存储路径，删失败也不中断（下面 put 会定性）。
+            try:
+                delete_fn(_stored_path(diff, path))
+            except Exception:  # noqa: BLE001 - 删失败仍尝试写
+                pass
         try:
             put_fn(path, text)
         except Exception as e:  # noqa: BLE001 - 单个写失败不中断其余
@@ -305,12 +329,13 @@ def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
     if prune:
         for path in diff.missing:
             _check_tests_path(path)
+            stored = _stored_path(diff, path)
             try:
-                delete_fn(path)
+                delete_fn(stored)
             except Exception as e:  # noqa: BLE001 - 单个删失败不中断其余
                 result.errors.append((path, f"删除失败：{e}"))
                 continue
-            result.deleted.append(path)
+            result.deleted.append(stored)
     return result
 
 

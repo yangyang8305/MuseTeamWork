@@ -199,14 +199,15 @@ class TestApply(unittest.TestCase):
                          ["tests/b.py", "tests/a.py"])
         self.assertEqual(dict(self.puts)["tests/a.py"], "aaa")
         self.assertEqual(dict(self.puts)["tests/b.py"], "bbb")
-        self.assertEqual(self.deletes, [])
+        # 修改文件先删后写（任务 #616）：写 a.py 前先删旧条目。
+        self.assertEqual(self.deletes, ["tests/a.py"])
         self.assertEqual(result.deleted, [])
 
     def test_missing_listed_not_deleted_without_prune(self):
         apply_diff(self.diff, self.repo_root,
                    lambda p, t: self.puts.append((p, t)),
                    lambda p: self.deletes.append(p))
-        self.assertEqual(self.deletes, [])
+        self.assertNotIn("tests/gone.py", self.deletes)
         self.assertIn("tests/gone.py", self.diff.missing)
 
     def test_prune_without_confirm_refused(self):
@@ -223,7 +224,10 @@ class TestApply(unittest.TestCase):
                             lambda p: self.deletes.append(p),
                             prune=True, confirm=True)
         self.assertEqual(result.deleted, ["tests/gone.py"])
-        self.assertEqual(self.deletes, ["tests/gone.py"])
+        # 剪枝只删缺失的 gone.py；修改 a.py 的先删后写另记一笔删（不在
+        # result.deleted 里，那是剪枝计数），顺序在剪枝之前。
+        self.assertEqual(self.deletes,
+                         ["tests/a.py", "tests/gone.py"])
 
     def test_non_utf8_file_skipped_not_written(self):
         with open(os.path.join(self.repo_root, "tests", "bin.dat"), "wb") as f:
@@ -244,6 +248,115 @@ class TestApply(unittest.TestCase):
             apply_diff(bad, self.repo_root,
                        lambda p, t: self.puts.append((p, t)),
                        lambda p: self.deletes.append(p))
+
+
+class TestApplyDeleteThenWrite616(unittest.TestCase):
+    """任务 #616 回归：剪枝删实际路径、修改先删后写、.b64 修改项刷新。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = self.tmp.name
+        os.makedirs(os.path.join(self.repo_root, "tests"))
+        self.calls = []  # ("put"/"delete", path) 按调用顺序记
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_repo(self, name, content):
+        with open(os.path.join(self.repo_root, "tests", name), "wb") as f:
+            f.write(content)
+
+    def _apply(self, diff, prune=False, confirm=False):
+        return apply_diff(
+            diff, self.repo_root,
+            lambda p, t: self.calls.append(("put", p, t)),
+            lambda p: self.calls.append(("delete", p)),
+            prune=prune, confirm=confirm)
+
+    # a) 剪枝删 normalized[path][path] 实际存储路径（.b64 后缀），不是归一化路径。
+    def test_prune_deletes_b64_stored_path(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([]),
+            mirror_map_from_pairs([
+                ("tests/test_console_position.mjs.b64", "s224"),
+                ("tests/old_raw.py", "s9"),
+            ]))
+        self.assertEqual(diff.missing,
+                         ["tests/old_raw.py", "tests/test_console_position.mjs"])
+        result = self._apply(diff, prune=True, confirm=True)
+        deletes = [p for kind, p in self.calls if kind == "delete"]
+        self.assertEqual(deletes, ["tests/old_raw.py",
+                                   "tests/test_console_position.mjs.b64"])
+        self.assertEqual(result.deleted, ["tests/old_raw.py",
+                                          "tests/test_console_position.mjs.b64"])
+
+    # b) 修改文件先删后写：删在写之前，删的是旧条目，写的是归一化路径。
+    def test_modified_delete_before_write_in_order(self):
+        self._write_repo("a.py", b"aaa-new")
+        self._write_repo("b.py", b"bbb")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([
+            ("tests/a.py", "different-sha"),  # 修改
+        ])
+        diff = diff_manifests(repo, mirror)
+        result = self._apply(diff)
+        order = [(kind, p) for kind, p, *_ in self.calls]
+        self.assertEqual(order, [("put", "tests/b.py"),
+                                 ("delete", "tests/a.py"),
+                                 ("put", "tests/a.py")])
+        self.assertEqual([p for p, _ in result.written],
+                         ["tests/b.py", "tests/a.py"])
+        self.assertEqual(result.errors, [])
+
+    # b) 修改文件删失败也不中断：仍尝试 put，写成功就不记错误。
+    def test_modified_delete_failure_still_puts(self):
+        self._write_repo("a.py", b"aaa-new")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([("tests/a.py", "different-sha")])
+        diff = diff_manifests(repo, mirror)
+        puts = []
+        result = apply_diff(
+            diff, self.repo_root,
+            lambda p, t: puts.append((p, t)),
+            lambda p: (_ for _ in ()).throw(RuntimeError("not found")))
+        self.assertEqual(puts, [("tests/a.py", "aaa-new")])
+        self.assertEqual(result.written, [("tests/a.py", 7)])
+        self.assertEqual(result.errors, [])
+
+    # c) --verify-fetch 重定性为修改的 .b64 条目：先删 .b64 再以仓库原文写回。
+    def test_b64_modified_refresh_after_verify_fetch(self):
+        import hashlib
+        self._write_repo("x.mjs", b"new-content")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([("tests/x.mjs.b64", "zzz")])
+        diff = diff_manifests(repo, mirror)
+        self.assertEqual(diff.unverified, ["tests/x.mjs"])
+        unchanged, modified, still, errors = verify_unverified(
+            diff, repo, lambda p: b"old-content")
+        self.assertEqual(modified, ["tests/x.mjs"])
+        self.assertEqual(still, [])
+        self.assertEqual(errors, {})
+        self.assertEqual(diff.modified, ["tests/x.mjs"])
+        result = self._apply(diff)
+        order = [(kind, p) for kind, p, *_ in self.calls]
+        self.assertEqual(order, [("delete", "tests/x.mjs.b64"),
+                                 ("put", "tests/x.mjs")])
+        self.assertEqual({c[1]: c[2] for c in self.calls if c[0] == "put"}
+                         ["tests/x.mjs"], "new-content")
+        self.assertEqual([p for p, _ in result.written], ["tests/x.mjs"])
+        self.assertEqual(result.errors, [])
+
+    # a+b) 剪枝混合路径：原始文本缺失删归一化路径，.b64 缺失删 .b64 路径。
+    def test_prune_mixed_raw_and_b64(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([]),
+            mirror_map_from_pairs([
+                ("tests/a.py", "s1"),
+                ("tests/b.mjs.b64", "s2"),
+            ]))
+        result = self._apply(diff, prune=True, confirm=True)
+        self.assertEqual(result.deleted,
+                         ["tests/a.py", "tests/b.mjs.b64"])
 
 
 class TestListingFailure(unittest.TestCase):
