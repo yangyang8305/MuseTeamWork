@@ -5,6 +5,8 @@
 中文同义词映射到英文），查仓库现有同主题脚本（文件名或首行注释）
 与近 30 天已派任务；命中拒绝建任务 exit 6，--force 越过；查重读
 不到仓库或任务列表时 fail closed。
+任务 #598：派发日志改道临时文件（FLEET_TRANSCRIPT_FILE），打桩派发
+不写真实 dispatch-transcript.jsonl。
 运行：在 task-571 目录下 python3 tests/test_fleet_send_topic_dupcheck.py，
 或 python3 -m unittest discover -s tests -p 'test_fleet_send_topic_dupcheck.py'。
 只用标准库；mcp 与三道守门均打桩，不联网、不读真实令牌（密钥用
@@ -49,6 +51,10 @@ class TopicTestBase(unittest.TestCase):
         self.work.mkdir()
         self._old_cwd = os.getcwd()
         os.chdir(self.work)
+        # 任务 #598：派发日志改道临时文件，打桩派发不写真实日志。
+        self.transcript_file = self.tmp / "dispatch-transcript.jsonl"
+        self._old_transcript_env = os.environ.get("FLEET_TRANSCRIPT_FILE")
+        os.environ["FLEET_TRANSCRIPT_FILE"] = str(self.transcript_file)
         self.created = []
         self._orig = {}
         for name in ("usage_guard", "liveness_guard", "pause_guard",
@@ -64,6 +70,10 @@ class TopicTestBase(unittest.TestCase):
     def tearDown(self):
         for name, fn in self._orig.items():
             setattr(self.fleet_send, name, fn)
+        if self._old_transcript_env is None:
+            os.environ.pop("FLEET_TRANSCRIPT_FILE", None)
+        else:
+            os.environ["FLEET_TRANSCRIPT_FILE"] = self._old_transcript_env
         os.chdir(self._old_cwd)
         shutil.rmtree(self.tmp, ignore_errors=True)
 

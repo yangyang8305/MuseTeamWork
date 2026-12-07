@@ -9,6 +9,10 @@ bus_create_task（经 mcp）与三道守门；另加三项回归：用量守门 
 任务 #556：用量守门改线（80% 只告警，95% 才停派）——TestUsageGuard
 直接测真的 usage_guard：79%/80%/94% 放行、95%/96% 拦截、pause_at_pct
 缺失缺省 95、用量文件缺失/无记录时跳过守门。
+任务 #598：v590 的 main() 在 --deliverables 时做主题查重（#571），
+经 list_recent_tasks 调 bus_list_tasks——两处 _fake_mcp 补该桩；
+main() 层测试把 FLEET_TRANSCRIPT_FILE 指到临时文件，打桩派发
+不写真实日志。
 运行：python3 tests/test_fleet_send_dupcheck.py（在 work-465 目录下）
 或 python3 -m unittest discover -s tests -p 'test_fleet_send_dupcheck.py'。
 只用标准库；mcp、三道守门、list_shared_files 均打桩，不联网、
@@ -113,6 +117,11 @@ class TestMainDupCheck(unittest.TestCase):
         self.calls = []
         self.shared = set()
         self.list_calls = 0
+        self.tasks = []            # bus_list_tasks 返回的任务表
+        # 任务 #598：派发日志改道临时文件，打桩派发不写真实日志。
+        self.transcript_file = self.root / "dispatch-transcript.jsonl"
+        self._old_transcript_env = os.environ.get("FLEET_TRANSCRIPT_FILE")
+        os.environ["FLEET_TRANSCRIPT_FILE"] = str(self.transcript_file)
         self._orig_usage = fleet_send.usage_guard
         self._orig_live = fleet_send.liveness_guard
         self._orig_pause = fleet_send.pause_guard
@@ -130,14 +139,18 @@ class TestMainDupCheck(unittest.TestCase):
         fleet_send.pause_guard = self._orig_pause
         fleet_send.mcp = self._orig_mcp
         fleet_send.list_shared_files = self._orig_list
+        if self._old_transcript_env is None:
+            os.environ.pop("FLEET_TRANSCRIPT_FILE", None)
+        else:
+            os.environ["FLEET_TRANSCRIPT_FILE"] = self._old_transcript_env
         os.chdir(self._old_cwd)
         self._tmp.cleanup()
 
     def _fake_mcp(self, name, args, timeout=30):
-        # 任务 #571：主题查重新增 bus_list_tasks 依赖；打桩返回空任务表，
-        # 即“中转可达、近 30 天无任务”，原断言（exit 码、调用次数）不变。
+        # 任务 #598：v590 的 main() 在 --deliverables 时做主题查重，
+        # 经 list_recent_tasks 调 bus_list_tasks；打桩返回空表。
         if name == "bus_list_tasks":
-            return {"tasks": []}
+            return {"tasks": list(self.tasks)}
         assert name == "bus_create_task", name
         self.calls.append(dict(args))
         return {"id": 888}
@@ -355,6 +368,11 @@ class TestMainTitleStillWorks(unittest.TestCase):
         self._old_cwd = os.getcwd()
         os.chdir(self.root)
         self.calls = []
+        self.tasks = []            # bus_list_tasks 返回的任务表
+        # 任务 #598：派发日志改道临时文件，打桩派发不写真实日志。
+        self.transcript_file = self.root / "dispatch-transcript.jsonl"
+        self._old_transcript_env = os.environ.get("FLEET_TRANSCRIPT_FILE")
+        os.environ["FLEET_TRANSCRIPT_FILE"] = str(self.transcript_file)
         self._orig_usage = fleet_send.usage_guard
         self._orig_live = fleet_send.liveness_guard
         self._orig_pause = fleet_send.pause_guard
@@ -372,13 +390,18 @@ class TestMainTitleStillWorks(unittest.TestCase):
         fleet_send.pause_guard = self._orig_pause
         fleet_send.mcp = self._orig_mcp
         fleet_send.list_shared_files = self._orig_list
+        if self._old_transcript_env is None:
+            os.environ.pop("FLEET_TRANSCRIPT_FILE", None)
+        else:
+            os.environ["FLEET_TRANSCRIPT_FILE"] = self._old_transcript_env
         os.chdir(self._old_cwd)
         self._tmp.cleanup()
 
     def _fake_mcp(self, name, args, timeout=30):
-        # 任务 #571：同上，主题查重的 bus_list_tasks 打桩返回空任务表。
+        # 任务 #598：v590 的 main() 在 --deliverables 时做主题查重，
+        # 经 list_recent_tasks 调 bus_list_tasks；打桩返回空表。
         if name == "bus_list_tasks":
-            return {"tasks": []}
+            return {"tasks": list(self.tasks)}
         assert name == "bus_create_task", name
         self.calls.append(dict(args))
         return {"id": 777}
