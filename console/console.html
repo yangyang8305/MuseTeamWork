@@ -150,6 +150,9 @@ span.avatar{border:1px solid var(--border)}
 .line-item.is-unread{font-weight:500}
 /* #428 #14：收件箱行宽约束——列表项收成可读列，不再通栏拉满成文字墙（390 不受影响）。 */
 #inbox .line-item{max-width:90ch}
+/* #588：折叠组的展开明细缩进，与行内文本区分。 */
+#inbox .group-items{margin:4px 0 2px 18px}
+#inbox .group-item{padding:3px 0;border-top:1px dashed var(--border)}
 .unread-mark{color:var(--bad-ink);font-size:10px;margin-right:4px;vertical-align:2px}
 .show-more-row{padding-top:10px;text-align:center}
 
@@ -1253,12 +1256,40 @@ let inboxPage = 0;
 let inboxEnd = false;
 let inboxLoading = false;
 let inboxText = {};
+let inboxExpandedGroups = new Set(); /* #588：已展开的折叠组，key 为组内最新消息 id（'g' + id） */
 function inboxOrder(a, b){
   const ua = urgencyOf(a), ub = urgencyOf(b);
   if (ua !== ub) return ua === 'urgent' ? -1 : 1;
   const ca = a.createdAt || a.at || '', cb = b.createdAt || b.at || '';
   if (ca !== cb) return ca < cb ? 1 : -1;
   return (b.id || 0) - (a.id || 0);
+}
+/* #588：收件箱重复消息折叠——同一发送人、10 分钟内、正文完全相同的消息
+   折成一行。只折叠已按紧急度、时间倒序排好的相邻连续串；一字之差、不同
+   发送人、间隔超 10 分钟、时间解析不到的都不折叠。组内时间以最新一条为
+   锚点：每条与最新一条间隔 ≤ 10 分钟才并入该组。 */
+const INBOX_DEDUP_WINDOW_MS = 10 * 60 * 1000;
+function inboxMsgTime(m){ const t = Date.parse(m.at || m.createdAt || ''); return Number.isNaN(t) ? null : t; }
+function foldInboxMessages(list){
+  const groups = [];
+  for (const m of list || []) {
+    const last = groups[groups.length - 1];
+    const t = inboxMsgTime(m);
+    if (last && t != null && last.latestTime != null && last.from === m.from
+        && last.body === String(m.body || '')
+        && last.latestTime - t >= 0 && last.latestTime - t <= INBOX_DEDUP_WINDOW_MS) {
+      last.messages.push(m);
+    } else {
+      groups.push({ from: m.from, body: String(m.body || ''), messages: [m], latestTime: t });
+    }
+  }
+  return groups;
+}
+function inboxDedupBadge(n){ return `<span class="badge">重复 ×${n}</span>`; }
+function toggleInboxGroup(key){
+  if (inboxExpandedGroups.has(key)) inboxExpandedGroups.delete(key);
+  else inboxExpandedGroups.add(key);
+  renderInbox();
 }
 function inboxView(){ return inboxWindow.filter(m => !inboxFilter || urgencyOf(m) === 'urgent'); }
 function mergeInbox(msgs){
@@ -1334,7 +1365,12 @@ async function jumpInboxToId(){
       await ensureInboxPage(inboxPage);
       setInboxPageMsg('');
       renderInbox();
-      const el = document.querySelector('#inbox .line-item[data-msg="' + id + '"]');
+      let el = document.querySelector('#inbox .line-item[data-msg="' + id + '"], #inbox .line-item[data-msgs~="' + id + '"]');
+      if (el && el.dataset.group && !inboxExpandedGroups.has(el.dataset.group)) {
+        inboxExpandedGroups.add(el.dataset.group);
+        renderInbox();
+        el = document.querySelector('#inbox .line-item[data-msg="' + id + '"], #inbox .line-item[data-msgs~="' + id + '"]');
+      }
       if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
     }
   } catch (e) { setInboxPageMsg('定位失败：' + e.message); }
@@ -1363,19 +1399,30 @@ function renderInbox(){
   const unreadUrgent = unread.filter(m => urgencyOf(m) === 'urgent');
   $('inbox-counts').textContent = `第 ${inboxPage + 1} 页 · 本页 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}${inboxEnd ? ' · 已到最早' : ''}`;
   inboxText = {};
-  $('inbox').innerHTML = list.length ? list.map((m, i) => {
-    const u = urgencyOf(m), isUnread = !read.has(Number(m.id));
-    const body = String(m.body || '');
+  const groups = foldInboxMessages(list);
+  $('inbox').innerHTML = groups.length ? groups.map((g, i) => {
+    const latest = g.messages[0];
+    const n = g.messages.length;
+    const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
+    const body = g.body;
     const chars = Array.from(body);
     const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
     inboxText['inb-' + i] = {full: body, summary};
-    return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><span class="text-dim">${jst(m.at || m.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(m.from, m.avatarUrl)} <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：</span><span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
+    if (n === 1) {
+      return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}"><span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${latest.to ? ' → ' + esc(latest.to) : ''}${urgencyBadge(latest)}：</span><span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
+    }
+    const key = 'g' + latest.id;
+    const open = inboxExpandedGroups.has(key);
+    const ids = g.messages.map(m => m.id).join(' ');
+    return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}" data-msgs="${ids}" data-group="${key}"><span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${latest.to ? ' → ' + esc(latest.to) : ''}${urgencyBadge(latest)}：</span>${inboxDedupBadge(n)} <span class="body-text" id="inb-${i}">${esc(summary)}</span> <button class="link-button" data-group-toggle="${key}">${open ? '收起' : '展开全部（' + n + ' 条）'}</button>${open ? `<div class="group-items">${g.messages.map(m => `<div class="group-item"><span class="text-dim">${jst(m.at || m.createdAt)}</span> <span class="body-text is-open">${esc(String(m.body || ''))}</span></div>`).join('')}</div>` : ''}</div>`;
   }).join('') : '<span class="text-dim">空</span>';
   document.querySelectorAll('#inbox .line-item[data-msg]').forEach(el => el.onclick = ev => {
-    if (ev.target.dataset.expand) return;
+    if (ev.target.dataset.expand || ev.target.dataset.groupToggle) return;
+    if (el.dataset.group) { toggleInboxGroup(el.dataset.group); return; }
     showMessage(Number(el.dataset.msg));
   });
   bindExpand();
+  document.querySelectorAll('[data-group-toggle]').forEach(a => a.onclick = ev => { ev.stopPropagation(); toggleInboxGroup(a.dataset.groupToggle); });
   const prev = $('inbox-prev'), next = $('inbox-next'), label = $('inbox-page');
   if (prev) prev.disabled = inboxPage <= 0 || inboxLoading;
   if (next) next.disabled = inboxLoading || (inboxEnd && (inboxPage + 1) * INBOX_PAGE_SIZE >= view.length);

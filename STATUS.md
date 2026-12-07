@@ -2440,3 +2440,26 @@
 - 用量：总管 0%（asof 2026-12-06 14:06，20.13 小时，14:06 JST 满 24 小时后控制台自动催报定时器应触发，届时核对）、worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 00:55:20Z、worker-02 00:57:58Z，均为派发时采样）。headSeq 3855 → 3869；控制台 seq 3869 与中转一致。轮末 round_check2（#544 版）9 项：6/9，FAIL 为①②⑧——①②是组网代理瞬断（/api/events 超时、bus_list_tasks RemoteDisconnected），⑥ 同轮回 seq 3869 与中转一致、证明中转可达，非真实失败；⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-07 11:49–12:2x JST，fleet-build-watch 轮，每两小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v91.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定。本轮新增 deliveries/v92.md 清单。
+- 本机 VM 本轮初又重启过（uptime 12 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。
+- 轮次开头核对：round_check2（#544 版）8/9，FAIL 仅⑧ alert-only 无替代 1 条（#575@2026-12-06T18:08:31Z，总管有意取消、无有意义替代，按 #540 设计 2026-12-08 03:08 JST 后自动转绿）。
+- 轮次开头验收（上一轮 09:49 派出的 #588，收件箱重复消息折叠，worker-02）过审并随控制台 v66 部署上线：
+  - 两文件取回核对：console-inbox-dedup.html 177117 字节 sha256 a1b6e99a…、tests/test_console_inbox_dedup.mjs 16815 字节 sha256 3bb0252d…，与任务结果回报的字节数一致（回报未给 sha，总管按取回文件自算）；与 v65 基线 diff 59 行只动收件箱折叠相关处（折叠函数、徽标、展开明细样式、renderInbox 改按组渲染、点击展开逻辑）；总管独立复跑新测试 10/10 全过（含 CDP 实测收件箱页高度 900px）。
+  - 部署前现网 console.html 与 v65 基线一致无漂移（md5 b4ec9d58…），备份 .bak-v66，a7a-put.sh 传完 sha 核对一致（a1b6e99a…），fleet-console 重启后 active；console-v66.html.b64 已放共享区并读回核对。
+  - 现网验收：首页 200（177117 字节）、/api/state seq 3869 与中转 headSeq 一致、/api/alerts 0 条；CDP 探针（work-588/probe_inbox_dedup_live.py，复用 console_height_check.py 的浏览器发现、转发代理与 CDP 驱动）实测收件箱 45 行，#650/#651/#652 折成一行（data-msgs "652 651 650"、group g652、徽标“重复 ×3”），收件箱页 scrollHeight 900px、不超 1350px。评审控制台单件 200，deduped=false，中转一条过审留言。PRODUCT.md 该队列项已划；新测试已入库 tests/test_console_inbox_dedup.mjs（仓库根夹具 console-inbox-dedup.html 同入），console/console.html 已同步为 v66。
+- 本轮新派任务（三件，守门均通过，用量与在岗预检均放行）：
+  - #589（冒烟：fleet_ws.py 读 smoke-20261207e.txt 回写 sha256，worker-01）：本轮内已完成并当场验收过审——总管经 fleet_ws.py put 源文件（41 字节，sha256 54e0a536…）；worker-01 回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（65 字节），源文件未改动；评审控制台单件 200，中转一条过审留言。
+  - #590（派发调用全量日志留存，worker-01，本轮新提的新功能）：基线共享区 fleet_send-v579.py.b64（30791 字节，sha256 20badd67…，取回核对一致）；已领取，进行中；验收交下一轮开头。
+  - #591（tests/ 桩测试合跑计数 +5 溯源，worker-02）：已领取，进行中；验收交下一轮开头。
+- 本轮新功能推进两项：队列「收件箱重复消息折叠」随 #588 过审与 v66 上线闭合；新提「派发调用全量日志留存」已写进 PRODUCT.md 队列并派 #590 推进（worker-01 进行中）。新提根因：#584/#579 派发响应丢失未定位，派发调用的全量记录（任务号、原始响应或超时详情、读回确认各次结果、调用前后 headSeq）现无处可查。
+- 冒烟测试（真实系统，本轮）：#589 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #587 在 09:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261207e.txt（41 字节）读回核对一致、经 fleet_ws.py GET 读回回写文件内容即源 sha256。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：03:04:53Z bus 1609.2ms（超基线 2 倍线 1140ms、回归旗标触发，代理侧波动）、console 1095.3ms（无旗标，2 倍线 1608ms）。
+- 测试套件：Python 全套 483 项全过（122.0 秒，本轮无新增 Python 测试）；node 层 `cd verify && node --test test_*.mjs` 408 个顶层测试全过 0 失败（21.7 秒）；tests/ 桩测试合跑单次全量 310 项全过 0 失败 0 跳过（196.3 秒；300→310 为新增 tests/test_console_inbox_dedup.mjs 10 项，#588）。tests/README.md 对应表新增一行、chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 0 条。
+- 待审队列：pending 0；#588/#589 已过审（各一条中转留言，无重复）；#590/#591 进行中（两号均已领取），验收交下一轮；待主人决定列仍只有 #460 一件，另有周报邮件待主人确认发（主 agent 已问）。
+- 用量：总管 0%（asof 2026-12-06 14:06，22.0 小时，14:06 JST 满 24 小时）；worker-01 2%（asof 2026-12-07 08:08 任务 582 回报）、worker-02 2%（asof 2026-12-07 08:13 任务 583 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。注意：控制台自动催报循环遍历 usage.members 全部三行、不排除总管——总管行 14:06 JST 满 24 小时后，4 分钟定时器可能给总管本人建一个用量自报任务（总管不跑守听，不会自动领取；且在岗预检看总管 lastSeen，轮次间隙可能判 silent 跳过）。下轮核对 14:06 JST 前后是否建出该任务、若建出是否应把总管排除在自动催报之外。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 02:51:08Z、worker-02 02:52:22Z，均为派发时采样）。headSeq 3869 → 3881；控制台 seq 3881 与中转一致。轮末 round_check2（#544 版）9 项：8/9，FAIL 仅⑧ #575 alert-only（见上，2026-12-08 03:08 JST 后自动转绿）。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
