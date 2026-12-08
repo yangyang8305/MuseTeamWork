@@ -1171,8 +1171,8 @@ function mergeJournalMessages(baseMessages, journalAdds) {
 // 用 console 号令牌必定抛 AGENT_AUTH（core _inbox 812 行调 _requireAgent，
 // 令牌须与被读 agent 匹配），等于每次都回落快照、lastSeen 照样冻结。
 // 新策略：agents / tasks / sync 三者仍是必需的——三者任一失败或形状不对，
-// 整体回落快照；bus_inbox 单独失败（抛错或形状不对）时，只把 messages
-// 回落到快照的 base.messages，agents / tasks / seq 仍用实时数据。
+// 整体回落快照。任务 #675 起 bus_inbox 不再调用（其单独失败回落 messages
+// 的旧口径随之作废），messages 改读 journal 合并，见下。
 // 绝不把 chovy 的令牌给 console，也绝不把 bus_inbox 的 agent 改成 console
 //（v67 第 50 行注释：初版用 console 号 bus_inbox 曾把 /api/state 的全量收件箱改坏过）。
 // 任务 #675：bus_inbox 一路彻底拿掉，messages 改读 journal 合并（见上
