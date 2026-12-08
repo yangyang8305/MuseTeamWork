@@ -991,8 +991,16 @@ function taskOutputs(t, allFiles) {
   }
   return out;
 }
-function buildReview() {
-  const d = readData();
+// 任务 #664：评审列表读实时数据（buildReview 快照滞后）。#662/#663 完成于
+// 13:01/13:05Z、评审记录已进 reviews.json，但 GET /api/review 的 buildReview
+// 用 readData() 直接读快照（快照只在压实时重写），counts.approved 仍为旧数，
+// 刚完成的任务在下次压实前不进待审列、计数也滞后。修法（只改评审列表
+// 相关处）：buildReview 抽成 buildReviewFromData(d)（纯函数，pending/
+// decided/counts 形状不变）；同步 buildReview() 保持原行为（读快照）；
+// 新增 buildReviewLive()（await readDataLive()，与 /api/state 同一实时
+// 分支；实时失败 readDataLive 已回落快照并记可见日志），供 GET /api/review
+// 走实时分支。applyReview、自动改派、告警、用量代码不动。
+function buildReviewFromData(d) {
   const reviews = readReviews();
   const allFiles = wsWalk("") || [];
   const done = (d.tasks || []).filter((t) => t.status === "done")
@@ -1024,6 +1032,12 @@ function buildReview() {
       rejected: done.filter((t) => reviewOf(reviews, t.id) === "rejected").length,
       approvedCancelled: cancelledApproved.length,
       ownerDecision: ownerDecision.length } };
+}
+function buildReview() {
+  return buildReviewFromData(readData());
+}
+async function buildReviewLive() {
+  return buildReviewFromData(await readDataLive());
 }
 
 const PRESENT_MS = 10 * 60 * 1000; // 10 分钟内有心跳/活动算在岗
@@ -3399,8 +3413,17 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === "/api/review") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(buildReview()));
+    // 任务 #664：journal 比快照新时 buildReviewLive 走实时分支覆盖任务表；
+    // 实时失败时 readDataLive 已回落快照，此处再兜底一次同步 buildReview，
+    // /api/review 返回形状不变。
+    buildReviewLive().then((rv) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(rv));
+    }).catch(() => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(buildReview()));
+    });
+    return;
   }
   if (url.pathname === "/api/state") {
     const uf = url.searchParams.get("urgency");
@@ -4465,6 +4488,8 @@ export { buildState, buildStateFromData, buildStateLive, readDataLive, journalIs
 export { runUsageAutoNudge };
 // 任务 #647：导出 runAutoReassign 供 tests/test_console_auto_reassign_live.mjs 导入断言。
 export { runAutoReassign };
+// 任务 #664：导出评审列表实时分支供 tests/test_console_review_live.mjs 断言。
+export { buildReview, buildReviewFromData, buildReviewLive };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
