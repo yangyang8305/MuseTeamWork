@@ -86,7 +86,17 @@
   的基线；多个候选、无一与基线一致时，核对按滞后处理（exit 7，
   info 里列出候选），重放则直接拒绝（fail closed，绝不把仓
   库根旧夹具重放进版本化基线）。--local-path 须与 --baseline
-  同用，只接受仓库内相对路径。"""
+  同用，只接受仓库内相对路径。
+  任务 #673：pause_guard 读控制台超时即跳过（15:53 #670 派发时
+  出现过一次，58 次派发里 1 次），停派守门失效。修法：读失败
+  （超时或连接错）时睡 2 秒重试一次，仍失败才按现有口径跳过
+  并记 warning；重试成功时按正常路径判定停派与否；重试只做
+  一次，不改超时值（10 秒）、不改跳过口径、不改其他守门。
+  顺手：TOPIC_GENERIC_EN 里 bus/bus_list_tasks 两项在集合字
+  面量里重复列出两次（#645 闭合时成员自报），本轮一并去重，
+  只删重复行——核对基线后两词在字面量里各只出现一次，无重
+  复行可删，集合内容不变。只动 pause_guard 相关处与该一处
+  去重。"""
 import base64
 import hashlib
 import json
@@ -171,13 +181,24 @@ def liveness_guard(assignee):
 def pause_guard(assignee):
     """停派守门（任务 #363）：读控制台 /api/state，目标成员 dispatchPaused
     为真就停派。控制台读不到或成员不在列表时只告警、不拦截（与用量、
-    在岗两道守门的失败口径一致）。返回 (blocked, info)。"""
-    try:
-        req = urllib.request.Request(CONSOLE + "/api/state", method="GET")
-        with OPENER.open(req, timeout=10) as r:
-            state = json.loads(r.read().decode())
-    except Exception as ex:
-        return False, {"warning": f"console state unreadable ({ex}), pause guard skipped"}
+    在岗两道守门的失败口径一致）。返回 (blocked, info)。
+    任务 #673：读失败（超时或连接错）时睡 2 秒重试一次，仍失败才按
+    现有口径跳过并记 warning；重试成功时按正常路径判定停派与否；
+    重试只做一次，不改超时值（10 秒）、不改跳过口径。"""
+    state = None
+    last_ex = None
+    for attempt in (0, 1):
+        try:
+            req = urllib.request.Request(CONSOLE + "/api/state", method="GET")
+            with OPENER.open(req, timeout=10) as r:
+                state = json.loads(r.read().decode())
+            break
+        except Exception as ex:
+            last_ex = ex
+            if attempt == 0:
+                time.sleep(2)
+    if state is None:
+        return False, {"warning": f"console state unreadable ({last_ex}), pause guard skipped"}
     for a in state.get("agents", []):
         if a.get("name") == assignee:
             if a.get("dispatchPaused") is True:

@@ -56,3 +56,4 @@
 {"at": "2026-12-08T14:01:59Z", "bus_ms": 460.6, "console_ms": 963.4, "connect_tls_ms": 246.2, "mcp_ms": 214.5, "console_http_ms": 963.4}
 {"at": "2026-12-08T15:14:14Z", "bus_ms": 540.4, "console_ms": 1110.4, "connect_tls_ms": 274.8, "mcp_ms": 265.6, "console_http_ms": 1110.4}
 {"at": "2026-12-08T15:58:00Z", "bus_ms": 663.4, "console_ms": 1367.0, "connect_tls_ms": 303.9, "mcp_ms": 359.5, "console_http_ms": 1367.0}
+{"at": "2026-12-08T17:00:45Z", "bus_ms": 395.2, "console_ms": 823.5, "connect_tls_ms": 206.6, "mcp_ms": 188.6, "console_http_ms": 823.5}

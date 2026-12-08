@@ -236,3 +236,5 @@ Python 全套 202 项全过（`python3 -m unittest discover -s tests`，OK，本
 2026-12-08 23:49 轮：全套经 run_tests.py 跑（tests/run-summary.jsonl 三行落盘）：Python 全套 711/711 全过（89.2 秒；上一轮 693→711 为 #665 新测试 18 项首次计入），node verify 层 408 项全过（24.1 秒），tests/ 桩合跑 429/429 全过（152.6 秒）。另：#665 派活基线本地路径解析与 #666 #659 口径调查均已过审；#669 冒烟已过审；#668 mirror_sync 合并空行分隔符已派 worker-02，进行中。本轮总管补位：#664 的两个夹具（server-review-live.mjs、server-v72.mjs）未入库致套件预检拦停，已按仓库根夹具约定补放并入库。合跑快照照例还原，不入库。
 
 2026-12-09 00:49 轮：全套经 run_tests.py 跑（tests/run-summary.jsonl 三行落盘）：Python 全套首跑 720 项、719 过 1 失败（test_timeout_does_not_block_later_suites，全套负载下时序偶发；单跑通过、重跑 Python 全套 720/720 全过，84.8 秒），node verify 层 408 项全过（24.4 秒），tests/ 桩合跑 429/429 全过（153.8 秒）。另：#671 fleet_file.py get 落盘去 .b64 后缀已过审并部署为仓库现行版（新测试 8/8、旧 get 三套 27/27、raw 套件 11/11 与基线一致）；#670 冒烟已过审；新提队列项即 #671 本身。合跑快照照例还原，不入库。
+
+2026-12-09 01:49 轮：全套经 run_tests.py 跑（tests/run-summary.jsonl 三行落盘）：Python 全套 728/728 全过（89.2 秒；上一轮 720→728 为 #671 新测试 8 项首次计入），node verify 层 408 项全过（23.8 秒），tests/ 桩合跑 429/429 全过（149.4 秒）。另：#673 pause_guard 重试部署后 Python 全套重跑 736/736 全过（85.8 秒，+8 为 #673 新测试）。#672 冒烟与 #673 新功能均已过审。合跑快照照例还原，不入库。
