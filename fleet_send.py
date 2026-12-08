@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
-  fleet_send.py task [--force] [--deliverables <path[,path...]>] <assignee> <title> <body...>
+  fleet_send.py task [--force] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] <assignee> <title> <body...>
   选项（--force、--deliverables）必须写在成员名之前；成员名之后
   出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
   （任务 #628：#623 事故——位置参数之后的 --title/--body 被静默
@@ -63,7 +63,19 @@
   ASCII token，分词时下划线已切分，实际命中项是 bus；TOPIC_STOPWORDS
   只供中文分词查，两词不在其列；与 #602 的「自动」/automatic 同款，
   只动停用词、不改多词相交）；具体词（分页、limit、offset 等）仍可
-  定位主题，真重复照样拦。"""
+  定位主题，真重复照样拦。
+  任务 #659：派发基线新鲜度核对——#654 派发时基线是 #651 版
+  run_tests.py，总管在 18:49 轮直接修的 Python 180 秒默认值不
+  在基线里，成员交付原样部署会把修回退，总管集成时才发现并
+  合并。本层只加在 task 派发流程：带 --baseline <共享区 .b64
+  文件名> 时，先读共享区基线 .b64 解码后 sha256，与仓库当前
+  同名文件比对；不一致拒绝建任务（exit 7），提示写明两边
+  sha256；--refresh-baseline 先把仓库最新版重放进共享区再派。
+  基线文件名里的 -v<数字> 版本标记（如 fleet_send-v659.py）
+  不参与同名映射。--force 不越过本层（本层防的正是滞后基线
+  被原样部署；--force 对既有五道守门的语义不动）。"""
+import base64
+import hashlib
 import json
 import os
 import re
@@ -203,6 +215,101 @@ def list_shared_files():
     失败时抛异常，由调用方按 fail closed 处理（不建任务）。"""
     data = mcp("workspace_list_files", {"token": TOK})
     return {f["path"] for f in data.get("files", [])}
+
+
+# ---- 派发基线新鲜度核对（任务 #659）----
+# 背景：#654 派发时基线是 #651 版 run_tests.py，总管在 18:49 轮
+# 直接修的 Python 180 秒默认值不在基线里，成员交付原样部署会
+# 把修回退，总管集成时才发现并合并。本层只加在 task 派发流程，
+# 位置在三道守门之后、建任务之前；不改用量、在岗、停派、查重
+# 四道守门与标题截断，不改 --force 对既有守门的语义（--force
+# 不越过本层：本层防的正是滞后基线被原样部署）。
+_BASELINE_VERSION_RE = re.compile(r"-v\d+(?=\.[^./]+$)")
+
+
+def sha256_hex(data):
+    """bytes 的 sha256 十六进制摘要。"""
+    return hashlib.sha256(data).hexdigest()
+
+
+def baseline_local_name(baseline_name):
+    """共享区基线 .b64 文件名 → 仓库同名文件相对路径：去掉 .b64
+    后缀，再去掉文件名里的 -v<数字> 版本标记（fleet_send-v659.py
+    → fleet_send.py；无版本标记时原样，如 fleet_send.py.b64 →
+    fleet_send.py）。"""
+    name = baseline_name
+    if name.endswith(".b64"):
+        name = name[:-4]
+    return _BASELINE_VERSION_RE.sub("", name, count=1)
+
+
+def decode_baseline_b64(text):
+    """解码共享区基线 .b64 文本，返回 bytes；非法 base64 抛
+    ValueError（调用方 fail closed）。空白符忽略。"""
+    return base64.b64decode("".join(str(text).split()), validate=True)
+
+
+def check_baseline_freshness(baseline_name, work_root, read_shared_b64):
+    """基线新鲜度核对（纯逻辑，共享区读取由注入的 read_shared_b64
+    提供，便于测试桩化）：读共享区基线 .b64 解码后 sha256，与仓
+    库当前同名文件比对。
+
+    返回 (fresh, info)：info 含 baseline_name、local_name、
+    baseline_sha256、local_sha256、baseline_bytes、local_bytes。
+    共享区读不到、解码失败或本地文件不存在时抛异常，由调用方
+    按 fail closed 处理（拒绝建任务）。"""
+    baseline_bytes = decode_baseline_b64(read_shared_b64(baseline_name))
+    local_name = baseline_local_name(baseline_name)
+    with open(os.path.join(work_root, local_name), "rb") as f:
+        local_bytes = f.read()
+    baseline_sha = sha256_hex(baseline_bytes)
+    local_sha = sha256_hex(local_bytes)
+    info = {"baseline_name": baseline_name, "local_name": local_name,
+            "baseline_sha256": baseline_sha, "local_sha256": local_sha,
+            "baseline_bytes": len(baseline_bytes),
+            "local_bytes": len(local_bytes)}
+    return baseline_sha == local_sha, info
+
+
+def refresh_baseline(baseline_name, work_root, put_shared_b64,
+                     read_shared_b64=None):
+    """重放最新版基线进共享区：读仓库当前同名文件，base64 编码后
+    写回共享区同名 .b64 文件；写回后若提供 read_shared_b64 则立
+    即读回核对 sha256，不一致抛异常。
+
+    返回 info dict（含 local_name、local_sha256、replayed_sha256、
+    bytes）。失败抛异常，由调用方拒绝建任务。"""
+    local_name = baseline_local_name(baseline_name)
+    with open(os.path.join(work_root, local_name), "rb") as f:
+        local_bytes = f.read()
+    b64_text = base64.b64encode(local_bytes).decode("ascii")
+    put_shared_b64(baseline_name, b64_text)
+    info = {"baseline_name": baseline_name, "local_name": local_name,
+            "local_sha256": sha256_hex(local_bytes),
+            "replayed_sha256": sha256_hex(local_bytes),
+            "bytes": len(local_bytes)}
+    if read_shared_b64 is not None:
+        back = decode_baseline_b64(read_shared_b64(baseline_name))
+        back_sha = sha256_hex(back)
+        info["readback_sha256"] = back_sha
+        if back_sha != info["local_sha256"]:
+            raise ValueError(
+                f"重放后读回 sha256 不一致：共享区 {back_sha}，"
+                f"仓库 {info['local_sha256']}")
+    return info
+
+
+def read_shared_baseline(baseline_name):
+    """读共享区基线 .b64 文件原文（base64 文本）。失败抛异常。"""
+    data = mcp("workspace_get_file", {"token": TOK, "path": baseline_name})
+    return data["text"]
+
+
+def put_shared_baseline(baseline_name, b64_text):
+    """把 base64 文本写进共享区同名 .b64 文件。失败抛异常。"""
+    return mcp("workspace_put_file",
+               {"agent": "chovy", "token": TOK, "path": baseline_name,
+                "text": b64_text})
 
 
 # ---- 标题/主题查重（任务 #571）----
@@ -769,26 +876,35 @@ USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
   fleet_send.py task [--force] [--deliverables <路径,...>] <成员> <标题> <正文>
   fleet_send.py --help
-选项（--force、--deliverables）必须写在成员名之前；成员名之后
-出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。"""
+选项（--force、--deliverables、--baseline、--refresh-baseline）必须写在成员名之前；成员名之后
+出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
+--baseline <共享区 .b64 文件名>：派发前核对基线新鲜度，共享区基线 .b64 解码后 sha256 与仓库当前
+同名文件不一致时拒绝建任务（exit 7）；--refresh-baseline 先把仓库最新版重放进共享区再派（须与
+--baseline 同用）。"""
 TASK_USAGE = (
     "用法：fleet_send.py task [--force] "
     "[--deliverables <路径,...>] <成员> <标题> <正文>\n"
-    "选项（--force、--deliverables）必须写在成员名之前；"
+    "选项（--force、--deliverables、--baseline、--refresh-baseline）必须写在成员名之前；"
     "成员名之后出现的 --flag 不会被当作选项，"
-    "标题或正文以 -- 开头时拒绝建任务。")
+    "标题或正文以 -- 开头时拒绝建任务；"
+    "--baseline 滞后时拒绝建任务（exit 7），"
+    "--refresh-baseline 须与 --baseline 同用。")
 
 
 def parse_task_args(args):
-    """解析 task 子命令参数，返回
-    (force, deliverables, assignee, title, body)。
+    """解析 task 子命令参数，返回 TaskArgs（5 元组，与旧调用兼容：
+    (force, deliverables, assignee, title, body)，另带 .baseline
+    与 .refresh_baseline 属性，任务 #659）。
 
     用法错误时 raise SystemExit（exit 非零），并打印正确用法；
     其中标题或正文以 -- 开头时直接拒绝，绝不继续建任务。
     --help 在成员名之前出现时打印用法并 exit 0。
+    --refresh-baseline 未配 --baseline 时同样用法错误。
     """
     force = False
     deliverables = []
+    baseline = None
+    refresh_baseline = False
     while args and args[0].startswith("--"):
         flag = args[0]
         if flag == "--force":
@@ -804,11 +920,30 @@ def parse_task_args(args):
             deliverables.extend(
                 p for p in flag.split("=", 1)[1].split(",") if p)
             args = args[1:]
+        elif flag == "--baseline":
+            if len(args) < 2:
+                raise SystemExit(
+                    "usage: --baseline 需要一个共享区 .b64 文件名")
+            baseline = args[1]
+            args = args[2:]
+        elif flag.startswith("--baseline="):
+            baseline = flag.split("=", 1)[1]
+            if not baseline:
+                raise SystemExit(
+                    "usage: --baseline 需要一个共享区 .b64 文件名")
+            args = args[1:]
+        elif flag == "--refresh-baseline":
+            refresh_baseline = True
+            args = args[1:]
         elif flag == "--help":
             print(USAGE)
             raise SystemExit(0)
         else:
             raise SystemExit(f"未知选项：{flag}\n{TASK_USAGE}")
+    if refresh_baseline and not baseline:
+        raise SystemExit(
+            "usage: --refresh-baseline 须与 --baseline 同用\n"
+            f"{TASK_USAGE}")
     if len(args) < 3:
         raise SystemExit(TASK_USAGE)
     assignee, title, body = args[0], args[1], " ".join(args[2:])
@@ -817,7 +952,23 @@ def parse_task_args(args):
             "错误：选项（--force、--deliverables）必须写在成员名之前；"
             f"标题或正文以 -- 开头（标题={title!r}），拒绝建任务。\n"
             f"{TASK_USAGE}")
-    return force, deliverables, assignee, title, body
+    return TaskArgs(force, deliverables, assignee, title, body,
+                    baseline=baseline, refresh_baseline=refresh_baseline)
+
+
+class TaskArgs(tuple):
+    """parse_task_args 的返回值（任务 #659）：5 元组
+    (force, deliverables, assignee, title, body)，保持旧测试的
+    5 元组解包兼容，另带 .baseline（共享区 .b64 文件名或 None）
+    与 .refresh_baseline（bool）两个属性。"""
+
+    def __new__(cls, force, deliverables, assignee, title, body,
+                baseline=None, refresh_baseline=False):
+        self = super().__new__(
+            cls, (force, deliverables, assignee, title, body))
+        self.baseline = baseline
+        self.refresh_baseline = refresh_baseline
+        return self
 
 
 def main(argv):
@@ -832,7 +983,10 @@ def main(argv):
     elif cmd == "task":
         # 任务 #628：参数解析（含防串位）抽到 parse_task_args，
         # 标题/正文以 -- 开头时在解析阶段即拒绝，不走到守门与建任务。
-        force, deliverables, assignee, title, body = parse_task_args(argv[2:])
+        parsed = parse_task_args(argv[2:])
+        force, deliverables, assignee, title, body = parsed
+        baseline = parsed.baseline
+        refresh_baseline_flag = parsed.refresh_baseline
         blocked, info = usage_guard(assignee)
         if blocked and not force:
             print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
@@ -848,6 +1002,46 @@ def main(argv):
                               "liveness_guard": live_info,
                               "pause_guard": pause_info}, ensure_ascii=False))
             raise SystemExit(5)
+        # 任务 #659：基线新鲜度核对（--baseline 指定时）。位置在三道
+        # 守门之后、建任务之前；--force 不越过本层。--refresh-baseline
+        # 先把仓库最新版重放进共享区再核对。基线滞后拒绝建任务
+        # （exit 7），提示写明两边 sha256；读不到基线或本地文件时
+        # fail closed（exit 1）。
+        baseline_info = None
+        if baseline:
+            try:
+                if refresh_baseline_flag:
+                    replay_info = refresh_baseline(
+                        baseline, os.getcwd(), put_shared_baseline,
+                        read_shared_b64=read_shared_baseline)
+                    print(f"基线已重放：{baseline}（仓库 "
+                          f"{replay_info['local_sha256']}）",
+                          file=sys.stderr)
+                fresh, baseline_info = check_baseline_freshness(
+                    baseline, os.getcwd(), read_shared_baseline)
+            except Exception as ex:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "error": f"无法完成基线新鲜度核对（{ex}），"
+                                           "拒绝建任务"},
+                                 ensure_ascii=False))
+                raise SystemExit(1)
+            if not fresh:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "reason": "baseline stale, "
+                                            "dispatch blocked",
+                                  "baseline": baseline_info},
+                                 ensure_ascii=False))
+                print(f"基线滞后，拒绝派发：共享区基线 {baseline} "
+                      f"sha256={baseline_info['baseline_sha256']}，"
+                      f"仓库当前 {baseline_info['local_name']} "
+                      f"sha256={baseline_info['local_sha256']}；"
+                      f"用 --refresh-baseline 重放最新版后再派。",
+                      file=sys.stderr)
+                raise SystemExit(7)
         if deliverables and not force:
             try:
                 shared = list_shared_files()
@@ -954,6 +1148,9 @@ def main(argv):
             "args": {"assignee": assignee, "title": title,
                      "title_truncated": title_truncated,
                      "body": body, "deliverables": deliverables,
+                     "baseline": baseline,
+                     "baseline_info": baseline_info,
+                     "refresh_baseline": refresh_baseline_flag,
                      "forced": force},
             "guards": {"usage_guard": info,
                        "liveness_guard": live_info,
@@ -977,6 +1174,7 @@ def main(argv):
         print(json.dumps({"guard": info, "liveness": live_info,
                           "pause_guard": pause_info, "forced": force,
                           "deliverables_checked": deliverables,
+                          "baseline_checked": baseline_info,
                           **title_info} | created, ensure_ascii=False))
     else:
         raise SystemExit(f"未知子命令：{cmd}\n{USAGE}")

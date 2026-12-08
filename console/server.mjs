@@ -171,6 +171,25 @@
 //   auto-reassign.inquiry；问询失败不阻塞改派（直接走原改派流程）。只动
 //   task-stuck 候选：member-silent 排队任务、SOUL 专属任务、租约到期路径与
 //   用量守门、停派/桩号排除、同一 lineage 只改派一次等现有行为一律不动。
+// 任务 #661：自动改派前核对原成员近期进度（见 AUTO_REASSIGN_RECENT_PROGRESS_MS、
+//   AUTO_REASSIGN_RECENT_PROGRESS_EVENT_TYPES、findRecentProgress 与
+//   autoReassignProgressDeferral）：背景是 #656——worker-01 已在改派前把实现传上
+//   共享区、只是完成回报晚了约 3 分钟，却仍被自动改派，造成一轮重复劳动。修法是在
+//   runAutoReassign 的候选处理循环里、留言→取消→建任务三步之前，对 task-stuck 与
+//   lease-expiry（均为已领取任务的改派）再查一次原成员最近 10 分钟内的事件
+//   （file.put、message.send、task.claim、task.complete 任一；#599 问询关卡只认前两类，
+//   本核查另认 task.claim/task.complete，且不依赖问询是否发出、是否过期）；有近期进度
+//   时不取消、不建新任务，只给原成员发一条问询消息并记一次改派暂缓（审计
+//   auto-reassign.deferred，含任务号与最近事件时间），本轮结果 outcome 为 deferred，
+//   下一次定时器再判（暂缓不写 state.inquiries、不写 state.progress：不延长 30 分钟
+//   stuck 阈值、也不让 #599 关卡直接进入等待，下一轮用新的 10 分钟窗口重新核对；
+//   进度事件老出窗口后照常改派）。无近期进度时照常走原改派流程。member-silent 排队
+//   任务不在此核查内：持有人尚未领取，单条 file.put 不能证明是在做这件任务。
+//   事件源：readDataLive 本就调 bus_sync 取 headSeq，返回的 events 是快照 seq 之后的
+//   缺口事件，此前被丢弃（#656 很可能因此漏看刚发生的 file.put）；#661 把这批事件
+//   按 seq 去重合并进 live.events，供 #599 关卡与本次核查共用同一份 d。问询发送失败
+//   时仍暂缓（不因通知失败就取消一个刚有进度的任务），审计里写明发送失败；进度事件
+//   老出 10 分钟窗口后照常改派，暂缓不会无限续。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
 // 本机只经 Tailscale 组网可达，不再额外做鉴权。
 // 任务 #310：成员头像服务端（见 POST/GET /api/avatar，头像存控制台目录
@@ -983,18 +1002,27 @@ function buildReview() {
     return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
       completedAt: t.updatedAt, result: (t.result || "").slice(0, 300),
       status: r ? r.status : "pending", by: r ? r.by : null, at: r ? r.at : null,
-      note: r ? r.note : null, history: r ? (r.history || []) : [],
+      note: r ? r.note : null, verifiedBy: r ? (r.verifiedBy || null) : null,
+      evidence: r ? (r.evidence || null) : null, history: r ? (r.history || []) : [],
       outputs: taskOutputs(t, allFiles) };
   };
   const pending = done.filter((t) => reviewOf(reviews, t.id) === "pending").map(item);
   // 任务 #467：待主人决定列与待审列分开——status 为 owner-decision 的任务
   // 只进 ownerDecision，不进 pending 也不进 decided（decided 只留已过审/已驳回）。
   const ownerDecision = done.filter((t) => reviewOf(reviews, t.id) === "owner-decision").map(item);
-  const decided = done.filter((t) => reviewOf(reviews, t.id) === "approved"
-    || reviewOf(reviews, t.id) === "rejected").map(item).slice(0, 20);
+  // 任务 #663 订正：已取消过审任务也进 decided（outcome approved-cancelled，
+  // 与 approved 区分开），按完成时间与 done 的已决任务合排；counts 新增
+  // approvedCancelled，approved 计数仍只算 done 任务。
+  const cancelledApproved = (d.tasks || []).filter((t) => t.status === "cancelled"
+    && reviewOf(reviews, t.id) === "approved-cancelled")
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).map(item);
+  const decided = [...done.filter((t) => reviewOf(reviews, t.id) === "approved"
+    || reviewOf(reviews, t.id) === "rejected").map(item), ...cancelledApproved]
+    .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt)).slice(0, 20);
   return { pending, ownerDecision, decided,
     counts: { pending: pending.length, approved: done.filter((t) => reviewOf(reviews, t.id) === "approved").length,
       rejected: done.filter((t) => reviewOf(reviews, t.id) === "rejected").length,
+      approvedCancelled: cancelledApproved.length,
       ownerDecision: ownerDecision.length } };
 }
 
@@ -1133,10 +1161,28 @@ async function readDataLive() {
       console.error("console live inbox failed, messages fall back to snapshot:",
         inboxR.reason?.message || "bad shape");
     }
+    // 任务 #661：bus_sync 返回的 events 是快照 seq 之后的缺口事件（自 base.seq 起，
+    // 限 25 条），此前被丢弃，只取 headSeq。快照事件滞后时，#599 问询关卡与本次预取消
+    // 核查都会漏看刚发生的 file.put/message.send——#656 很可能就是这么漏的。现把
+    // 缺口事件按 seq 去重合并进 live.events（快照事件在前、按 seq 排序；sync 截断
+    // 时合并只是尽力而为，仍比只用快照新）。relayFiles（files / workspace）仍用快照。
+    const syncEvents = (syncR.value && Array.isArray(syncR.value.events))
+      ? syncR.value.events : [];
+    const seenSeq = new Set();
+    const mergedEvents = [];
+    for (const e of [...(base.events || []), ...syncEvents]) {
+      if (!e || typeof e !== "object") continue;
+      const seq = typeof e.seq === "number" ? e.seq : null;
+      if (seq !== null) {
+        if (seenSeq.has(seq)) continue;
+        seenSeq.add(seq);
+      }
+      mergedEvents.push(e);
+    }
+    mergedEvents.sort((a, b) => (typeof a.seq === "number" && typeof b.seq === "number")
+      ? a.seq - b.seq : Date.parse(a.at || 0) - Date.parse(b.at || 0));
     const live = { ...base, agents: agentsR.value.agents, tasks: tasksR.value.tasks,
-      messages, seq: syncR.value.headSeq };
-    // events 列表与 relayFiles（files / workspace）仍用快照：滞后可接受，
-    // 代码注释写明；热字段（agents / tasks / messages / seq）才用实时数据覆盖。
+      messages, seq: syncR.value.headSeq, events: mergedEvents };
     _liveCache.headSeq = syncR.value.headSeq;
     _liveCache.journalMtimeMs = jst.mtimeMs; _liveCache.journalSize = jst.size;
     _liveCache.data = live;
@@ -1865,13 +1911,19 @@ function taskTimelineFromData(d, id) {
     .map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary }));
   const messages = (d.messages || []).filter((m) => re.test(m.body || m.text || ""))
     .map((m) => ({ id: m.id, from: m.from, to: m.to || null, at: m.createdAt, body: (m.body || m.text || "").slice(0, 500), urgency: urgencyOf(m) }));
+  // 任务 #663 订正：轨迹页显示评审——附本地 reviews.json 里该任务的评审记录
+  //（含 approved-cancelled 与总管核对证据）；无评审时为 null。
+  const rv = readReviews()[String(id)] || null;
+  const review = rv ? { status: rv.status, by: rv.by, at: rv.at, note: rv.note || null,
+    verifiedBy: rv.verifiedBy || null, evidence: rv.evidence || null,
+    history: rv.history || [] } : null;
   return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
     status: t.status, createdAt: t.createdAt, claimedAt, updatedAt: t.updatedAt,
     completedAt: t.status === "done" ? t.updatedAt : null,
     claimExpiresAt: t.claimExpiresAt || null, result: t.result || null,
     claimSecs: claimedAt ? Math.round((Date.parse(claimedAt) - Date.parse(t.createdAt)) / 1000) : null,
     workSecs: (claimedAt && t.status === "done") ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimedAt)) / 1000) : null,
-    events, messages,
+    events, messages, review,
     comments: (t.comments || []).map((c) => ({ by: c.by ?? null, body: c.body ?? "", at: c.at ?? null })) };
 }
 function taskTimeline(id) {
@@ -2161,6 +2213,10 @@ const AUTO_REASSIGN_INTERVAL_MS = Number(process.env.AUTO_REASSIGN_INTERVAL_MS |
 // 中转事件（message.send 发消息、file.put 写文件），问询发出后的才算。
 const AUTO_REASSIGN_INQUIRY_WAIT_MS = 10 * 60 * 1000;
 const AUTO_REASSIGN_PROGRESS_EVENT_TYPES = new Set(["message.send", "file.put"]);
+// 任务 #661：预取消核查的近期窗口 10 分钟；比 #599 问询关卡多认 task.claim
+// 与 task.complete（领取/完成本身也是进度，问询关卡只认 message.send/file.put）。
+const AUTO_REASSIGN_RECENT_PROGRESS_MS = 10 * 60 * 1000;
+const AUTO_REASSIGN_RECENT_PROGRESS_EVENT_TYPES = new Set(["file.put", "message.send", "task.claim", "task.complete"]);
 // 任务 #449：租约到期自动改派常量与 lineage 计数。
 // LEASE_EXPIRY_WINDOW_MS：租约到期前 15 分钟进入改派窗口（到期后仍在
 // 窗口内：now >= expiry - window 含已过期情形）；窗口外的卡住改派产物
@@ -2541,6 +2597,68 @@ async function autoReassignInquiryGate(state, d, t, condition, reason, now) {
       reason: "已发进度问询，等 10 分钟" } };
 }
 
+// 任务 #661：预取消核查——在 runAutoReassign 的候选处理循环里、留言→取消→建任务
+// 之前，对 task-stuck / lease-expiry 候选再查一次原成员最近 10 分钟内的事件。
+// findRecentProgress：在 d.events（快照事件 + readDataLive 合并的 bus_sync 缺口事件）
+// 里找该成员名下最近一条进度事件（file.put、message.send、task.claim、task.complete
+// 任一）；事件时间须在 (now - window, now] 内，未来时间戳与非法时间不算；没有返回 null。
+// 与 #599 的 findAutoReassignProgress 的区别：不要求问询已发出、不要求事件在问询之后，
+// 且多认 task.claim/task.complete；只认“最近 10 分钟”，与问询等待期无关。
+function findRecentProgress(d, holder, nowMs,
+  windowMs = AUTO_REASSIGN_RECENT_PROGRESS_MS) {
+  if (!holder || !Number.isFinite(nowMs) || !Number.isFinite(windowMs)) return null;
+  let latest = null;
+  for (const e of d.events || []) {
+    if (!e || e.actor !== holder
+      || !AUTO_REASSIGN_RECENT_PROGRESS_EVENT_TYPES.has(e.type)) continue;
+    const at = Date.parse(e.at || "");
+    if (!Number.isFinite(at) || at > nowMs || nowMs - at > windowMs) continue;
+    if (!latest || at > latest.ms) latest = { ms: at, type: e.type, at: e.at };
+  }
+  return latest ? { type: latest.type, at: latest.at } : null;
+}
+// buildDeferralMessage：暂缓问询正文，含任务号、最近进度事件类型与时间，并写明
+// 本轮暂缓改派、下一次检查时若仍无新动静将自动改派；只问进度，不要求完成任务。
+function buildDeferralMessage({ taskId, progressType, progressAt }) {
+  return `任务 #${taskId} 进度问询：刚才看到你有新动静（${progressType}，${progressAt}），本轮暂缓自动改派。\n请回复一下进度（回消息或写文件都算），下一次检查时若仍无新动静将自动改派给其他成员；不用完成任务，只需说明进展。`;
+}
+// autoReassignProgressDeferral：预取消核查的暂缓分支。返回
+// { decision: "defer" | "proceed", changed, result }：
+// - 无近期进度：decision "proceed"，不发消息、不记审计，调用方照常改派；
+// - 有近期进度：给原成员发一条问询消息（bus_send），记审计 auto-reassign.deferred
+//   （含任务号与最近事件时间），history 里同任务同条件连续暂缓合并计数，decision
+//   "defer"，result outcome 为 "deferred"，调用方本轮不取消、不建新任务；
+// - 问询发送失败：仍暂缓（不因通知失败就取消一个刚有进度的任务），审计里写明发送
+//   失败，result 带 sendFailed: true。
+// 暂缓不写 state.inquiries、不写 state.progress：下一轮定时器用新的 10 分钟窗口
+// 重新核对，而不是把 stuck 阈值顺延 30 分钟或让 #599 关卡直接进入等待。
+async function autoReassignProgressDeferral(state, d, t, condition, reason, now) {
+  const holder = t.claimedBy || t.assignee;
+  const prog = findRecentProgress(d, holder, now);
+  if (!prog) return { decision: "proceed", changed: false, result: null };
+  let sendFailed = null;
+  try {
+    await busCall("bus_send", { agent: CONSOLE_AGENT, to: holder,
+      body: buildDeferralMessage({ taskId: t.id, progressType: prog.type, progressAt: prog.at }) });
+  } catch (e) {
+    sendFailed = e.message;
+    console.error("auto-reassign deferral inquiry failed:", e.message);
+  }
+  const at = new Date(now).toISOString();
+  const detail = `任务 #${t.id} 改派前核对：成员 ${holder} 最近 10 分钟内有进度（${prog.type}，${prog.at}），暂缓自动改派，本轮不取消、不建新任务，下一次定时器再判`
+    + (sendFailed ? `；暂缓问询发送给 ${holder} 失败：${sendFailed}` : "");
+  appendAudit("auto-reassign.deferred", `task:${t.id}`, detail, "系统");
+  const prev = [...state.history].reverse()
+    .find((h) => h.taskId === t.id && h.outcome === "deferred" && h.condition === condition);
+  if (prev) { prev.count = (prev.count || 1) + 1; prev.at = at; prev.reason = detail; }
+  else state.history.push({ at, taskId: t.id, from: holder || null, to: null,
+    newTaskId: null, reason: detail, condition, outcome: "deferred", count: 1 });
+  return { decision: "defer", changed: true,
+    result: { taskId: t.id, outcome: "deferred", condition,
+      reason: detail, progressType: prog.type, progressAt: prog.at,
+      ...(sendFailed ? { sendFailed } : {}) } };
+}
+
 // 任务 #647：定时器专用的实时读数。readDataLive 成功时返回新对象，
 // 回落快照时返回 readDataCached() 的同一对象；journal 比快照新且
 // 返回的是快照对象时，说明实时调用失败已回落，记一条定时器级可见
@@ -2557,12 +2675,12 @@ async function readDataForAutoReassign() {
 let autoReassignRunning = false;
 async function runAutoReassign() {
   if (autoReassignRunning)
-    return { ok: true, skipped: "already-running", reassigned: 0, alerted: 0, failed: 0, results: [] };
+    return { ok: true, skipped: "already-running", reassigned: 0, alerted: 0, failed: 0, deferred: 0, results: [] };
   autoReassignRunning = true;
   try {
     const state = readAutoReassign();
     if (!state.enabled)
-      return { ok: true, enabled: false, reassigned: 0, alerted: 0, failed: 0, results: [] };
+      return { ok: true, enabled: false, reassigned: 0, alerted: 0, failed: 0, deferred: 0, results: [] };
     // 任务 #647：定时器读实时数据——任务与成员状态改走 readDataLive
     // （与 #639 同一实时分支）：journal 新时读实时数据，问询关卡与
     // onDutyWorkers 用同一份 d；实时调用失败时 readDataLive 回落快照，
@@ -2688,6 +2806,17 @@ async function runAutoReassign() {
     }
     for (const { t, condition, reason } of candidates) {
       const from = t.claimedBy || t.assignee;
+      // 任务 #661：预取消核查——留言→取消→建任务之前，对 task-stuck /
+      // lease-expiry（已领取任务的改派）再查一次原成员最近 10 分钟内的进度
+      // 事件；有近期进度时本轮不取消、不建新任务，只发问询、记暂缓审计，
+      // 下一次定时器再判。放在选目标之前：暂缓时不需要挑目标，也不做任何
+      // 改派写操作。member-silent 排队任务不在此核查内（见文件头 #661）。
+      if (condition === "task-stuck" || condition === "lease-expiry") {
+        const deferral = await autoReassignProgressDeferral(state, d, t, condition, reason, now);
+        if (deferral.changed) changed = true;
+        if (deferral.result) results.push(deferral.result);
+        if (deferral.decision === "defer") continue;
+      }
       const exclude = new Set([t.assignee, t.claimedBy].filter(Boolean));
       const targets = onDutyWorkers(d, now, exclude);
       const at = new Date().toISOString();
@@ -2824,7 +2953,9 @@ async function runAutoReassign() {
     const reassigned = results.filter((r) => r.outcome === "reassigned").length;
     const alerted = results.filter((r) => r.outcome === "alert-only").length;
     const failed = results.filter((r) => r.outcome === "failed").length;
-    return { ok: true, enabled: true, reassigned, alerted, failed, results };
+    // 任务 #661：暂缓计数（outcome "deferred"）；其余字段口径不变。
+    const deferred = results.filter((r) => r.outcome === "deferred").length;
+    return { ok: true, enabled: true, reassigned, alerted, failed, deferred, results };
   } finally {
     autoReassignRunning = false;
   }
@@ -3038,8 +3169,15 @@ async function runUsageAutoNudge(nowMs) {
 // 任务 #484：写回未确认时另带 unconfirmed:true 与 status:"写回未确认"
 // （error 为 "review write-back unconfirmed"，不是写回失败）。
 // 批量上限 50 项（REVIEW_BULK_MAX_IDS），逐项结果不中断整批。
+// 任务 #663：已取消任务的总管核对评审——POST /api/review 对 cancelled 状态
+// 的任务放行过审（decision 须为 approved），请求须附总管核对证据
+// （opts.verifiedBy 与 opts.evidence 文本，如交付 sha256 与测试结果）；
+// 本地 reviews.json 记 outcome approved-cancelled（与 approved 区分开），
+// 写回仍走同一路「评审：过审」留言（首行不变，去重口径不变），另附总管核对
+// 与证据两行；审计记 review.approved-cancelled。无证据回 400，驳回已取消
+// 任务仍按旧口径回 "task not done"；done 任务路径不变。
 const REVIEW_BULK_MAX_IDS = 50;
-async function applyReview(id, decision, by, note) {
+async function applyReview(id, decision, by, note, opts) {
   const numId = Number(id);
   const outId = Number.isFinite(numId) ? numId : id;
   if (!numId || (decision !== "approved" && decision !== "rejected")) {
@@ -3052,24 +3190,47 @@ async function applyReview(id, decision, by, note) {
   // 实时失败时 readDataLive 已回落快照，核对退回快照值。
   const d = await readDataLive();
   const t = (d.tasks || []).find((x) => x.id === numId);
-  if (!t || t.status !== "done") {
+  // 任务 #663：cancelled 任务只放行总管核对过审，其余状态仍按旧口径拒绝。
+  const isCancelled = !!t && t.status === "cancelled";
+  if (!t || (t.status !== "done" && !isCancelled)) {
     return { id: outId, ok: false, deduped: false, error: "task not done", rec: null };
+  }
+  let verifiedBy = "";
+  let evidence = "";
+  if (isCancelled) {
+    if (decision !== "approved") {
+      return { id: outId, ok: false, deduped: false, error: "task not done", rec: null };
+    }
+    verifiedBy = String((opts && opts.verifiedBy) || "").trim();
+    evidence = String((opts && opts.evidence) || "").trim();
+    if (!verifiedBy || !evidence) {
+      return { id: outId, ok: false, deduped: false,
+        error: "cancelled review needs verifiedBy and evidence", rec: null };
+    }
   }
   // 先把 verdict 写回中转任务记录，再写本地 reviews.json。
   const at = new Date().toISOString();
   const verdictLine = decision === "approved" ? "评审：过审" : "评审：驳回";
   let comment = `${verdictLine}\n${by} ${at}`;
   if (decision === "rejected") comment += `\n原因：${note}`;
+  // 任务 #663 订正：已取消任务的过审留言另附总管核对与证据（首行仍为
+  // 「评审：过审」，与现有过审写回格式一致，去重只看首行）。
+  if (isCancelled) comment += `\n总管核对：${verifiedBy}\n证据：${evidence}`;
   // 写本地 reviews.json（去重命中时 deduped 为 true，只写本地）。
   const finishReview = (deduped) => {
     const reviews = readReviews();
     const prev = reviews[String(numId)];
-    const rec = { status: decision, by, at, note,
+    const rec = { status: isCancelled ? "approved-cancelled" : decision, by, at, note,
+      ...(isCancelled ? { verifiedBy, evidence } : {}),
       history: prev ? [...(prev.history || []), { status: prev.status, by: prev.by, at: prev.at, note: prev.note || "" }] : [] };
     reviews[String(numId)] = rec;
     writeReviews(reviews);
-    appendAudit(decision === "approved" ? "review.approved" : "review.rejected",
-      `task:${numId}`, decision === "approved" ? "评审过审" : `评审驳回：${note}`, by);
+    // 任务 #663 订正：已取消任务过审记 review.approved-cancelled 审计，与
+    // review.approved 区分开；done 任务审计动作不变。
+    appendAudit(isCancelled ? "review.approved-cancelled"
+      : (decision === "approved" ? "review.approved" : "review.rejected"),
+      `task:${numId}`, isCancelled ? `评审过审（已取消任务，总管核对：${verifiedBy}）`
+      : (decision === "approved" ? "评审过审" : `评审驳回：${note}`), by);
     return { id: outId, ok: true, deduped: !!deduped, error: null, rec };
   };
   // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
@@ -3146,8 +3307,12 @@ const server = http.createServer((req, res) => {
       if (decision === "rejected" && !note.trim()) {
         res.writeHead(400); return res.end('{"error":"rejected needs a reason"}');
       }
+      // 任务 #663 订正：已取消任务的总管核对评审附 verifiedBy 与 evidence
+      //（applyReview 内校验缺失回 400；done 任务忽略这两字段）。
+      const verifiedBy = String(input.verifiedBy || "").slice(0, 50);
+      const evidence = String(input.evidence || "").slice(0, 1000);
       // 任务 #436：单条评审走共用流程 applyReview
-      const r = await applyReview(id, decision, by, note);
+      const r = await applyReview(id, decision, by, note, { verifiedBy, evidence });
       if (!r.ok) {
         // 任务 #484：写回未确认不是失败，仍回 502 提示调用方核查，但正文
         // 以 unconfirmed 与 status 加以区分，不与写回失败混同。
