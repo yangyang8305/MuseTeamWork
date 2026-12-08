@@ -74,6 +74,13 @@ put 双层编码防护（任务 #570）：
   （普通源码、非 .b64 名的 base64 内容等）不受影响。get 与
   check_put_conflict 的既有行为不动。
 
+get 写盘去 .b64 后缀（任务 #671）：
+  get 写盘前，若本次实际写的是解码后字节（非 raw-text fallback），且
+  out 以 .b64 结尾，把 out 去掉 .b64 后缀再写；输出 JSON 的 written
+  字段写实际落盘名，另附一行 stderr 提示原名与改后名。显式
+  --keep-b64-name 可越过（保留原名）。raw-text fallback 与非 .b64
+  共享名行为不变；三参数显式 sha 的默认输出名本来就已去后缀，不变。
+
 sha256 prefix get (task #515):
   get <shared> <prefix> <out> accepts a short hex prefix (< 64 chars)
   instead of a full sha256. Resolution order:
@@ -359,7 +366,20 @@ def _prefix_content_hit(shared, text, needle):
     return None
 
 
-def do_get(shared, sha_expect, out):
+def do_get(shared, sha_expect, out, keep_b64_name=False):
+    # 任务 #671：解码后字节写盘时的实际落盘名。out 以 .b64 结尾时去后缀
+    # 再写（raw-text fallback 不走这里）；--keep-b64-name 保留原名。
+    # 只在真的改名时打印一行 stderr 提示（原名与改后名）。
+    def _decoded_out_name(name):
+        if keep_b64_name or len(name) <= 4 or not name.endswith(".b64"):
+            return name
+        renamed = name[:-4]
+        print(f"NOTE: get out {name!r} ends with .b64; writing decoded "
+              f"bytes to {renamed!r} instead "
+              f"(use --keep-b64-name to keep the original name)",
+              file=sys.stderr)
+        return renamed
+
     # 任务 #518：完整 64 位 sha 按十六进制值比对，大小写不敏感。
     if (sha_expect is not None and len(sha_expect) == 64
             and all(c in "0123456789abcdefABCDEF" for c in sha_expect)):
@@ -413,7 +433,7 @@ def do_get(shared, sha_expect, out):
                       f"starting with it", file=sys.stderr)
                 return 1
             # 以解析出的完整 sha 重走显式取回（行为与传完整 sha 一致）。
-            return do_get(shared, hit, out)
+            return do_get(shared, hit, out, keep_b64_name=keep_b64_name)
     if lookup:
         # 不传 sha 时先查 workspace_list_files 取该文件的 sha256（任务 #394）。
         # 注意口径：列表的 sha256 是中转所存文本（.b64 文件即 base64 文本本身）
@@ -497,9 +517,10 @@ def do_get(shared, sha_expect, out):
         if inner is not None and roundtrip and inner_sha == sha_expect:
             print(f"WARNING: {shared} is double-encoded base64; "
                   f"decoded twice", file=sys.stderr)
-            with open(out, "wb") as f:
+            actual_out = _decoded_out_name(out)
+            with open(actual_out, "wb") as f:
                 f.write(inner)
-            print(json.dumps({"written": out, "size": len(inner),
+            print(json.dumps({"written": actual_out, "size": len(inner),
                               "sha256": inner_sha,
                               "double_encoded": True}, ensure_ascii=False))
             return 0
@@ -519,18 +540,21 @@ def do_get(shared, sha_expect, out):
             return 0
         print(f"MISMATCH sha256: got {sha}, expected {sha_expect}", file=sys.stderr)
         return 1
-    with open(out, "wb") as f:
+    actual_out = _decoded_out_name(out)
+    with open(actual_out, "wb") as f:
         f.write(data)
-    print(json.dumps({"written": out, "size": len(data), "sha256": sha}, ensure_ascii=False))
+    print(json.dumps({"written": actual_out, "size": len(data), "sha256": sha}, ensure_ascii=False))
     return 0
 
 
 def _main(argv):
     if not argv:
         print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
-              "get <shared> [sha256] <out>\n"
+              "get [--keep-b64-name] <shared> [sha256] <out>\n"
               "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
-              "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
+              "取回，输出默认为共享名去掉 .b64 后缀的文件名\n"
+              "       get 写盘：解码后字节写盘且 out 以 .b64 结尾时去掉后缀，"
+              "--keep-b64-name 保留原名；raw-text 回退不改名", file=sys.stderr)
         return 2
     if argv[0] == "put":
         args = [a for a in argv[1:]
@@ -544,25 +568,37 @@ def _main(argv):
         return do_put(args[0], force=force,
                       allow_double_b64=allow_double_b64)
     elif argv[0] == "get":
-        if len(argv) == 4:
-            return do_get(argv[1], argv[2], argv[3])
-        elif len(argv) == 3:
-            if _is_full_sha(argv[2]):
+        # 任务 #671：--keep-b64-name 可出现在 get 参数的任意位置。
+        keep_b64_name = "--keep-b64-name" in argv[1:]
+        args = [a for a in argv[1:] if a != "--keep-b64-name"]
+        if len(args) == 3:
+            return do_get(args[0], args[1], args[2],
+                          keep_b64_name=keep_b64_name)
+        elif len(args) == 2:
+            if _is_full_sha(args[1]):
                 # 任务 #518：三参数 + 64 位十六进制 = 显式 sha，输出默认名。
-                return do_get(argv[1], argv[2], _default_out(argv[1]))
+                return do_get(args[0], args[1], _default_out(args[0]),
+                              keep_b64_name=keep_b64_name)
             # get <shared> <out>: sha256 from workspace_list_files (#394)
-            return do_get(argv[1], None, argv[2])
+            return do_get(args[0], None, args[1],
+                          keep_b64_name=keep_b64_name)
         else:
-            print("usage: fleet_file.py get <shared> [sha256] <out>\n"
+            print("usage: fleet_file.py get [--keep-b64-name] "
+                  "<shared> [sha256] <out>\n"
                   "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 "
-                  "sha 取回，输出默认为共享名去掉 .b64 后缀的文件名",
+                  "sha 取回，输出默认为共享名去掉 .b64 后缀的文件名\n"
+                  "       get 写盘：解码后字节写盘且 out 以 .b64 结尾时去掉后缀，"
+                  "--keep-b64-name 保留原名；raw-text 回退不改名",
                   file=sys.stderr)
             return 2
     else:
-        print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
-              "get <shared> [sha256] <out>\n"
+        print("usage: fleet_file.py put [--force] [--allow-double-b64] "
+              "<file> | "
+              "get [--keep-b64-name] <shared> [sha256] <out>\n"
               "       get <shared> <sha256>: 三参数，64 位十六进制时按显式 sha "
-              "取回，输出默认为共享名去掉 .b64 后缀的文件名", file=sys.stderr)
+              "取回，输出默认为共享名去掉 .b64 后缀的文件名\n"
+              "       get 写盘：解码后字节写盘且 out 以 .b64 结尾时去掉后缀，"
+              "--keep-b64-name 保留原名；raw-text 回退不改名", file=sys.stderr)
         return 2
 
 

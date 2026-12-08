@@ -3021,3 +3021,21 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 00:49–01:1x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v117.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v118.md 清单。
+- 本机 VM 本轮初又重启过（uptime 10 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 4755，任务 669（open 0、done 593、cancelled 76），控制台 seq 4755 与中转一致，告警 2 条 warning、0 critical，待审 pending 0。
+- 轮次开头无遗留验收：23:49 轮结束时 open 0，无进行中任务。
+- 本轮新派两件（守门均通过；#670 约 1 分钟内被领取并完成，#671 约 5 秒被领取、约 6 分钟内完成；两件均已过审）：
+  - #670（冒烟，worker-02）：源文件 smoke-20261209a.txt（24 字节，sha256 d2837746…，总管经 fleet_ws.py put 并读回核对一致）；worker-02 回写 smoke-20261209a.txt.sha256（65 字节），总管经 fleet_ws.py 独立读回内容即源 sha256，源文件未改动；控制台评审 200 过审。注：评审首试 POST 遇组网代理瞬断（Remote end closed connection without response），重试后回 200、deduped=false，只一条评审记录。
+  - #671（fleet_file.py get 取 .b64 文件时落盘名不带 .b64 后缀，worker-01）：基线共享区 fleet_file-v671.py.b64（28593 字节，sha256 4348cddc…，即仓库现行版，总管读回核对一致；派发时基线新鲜度核对通过）。交付两件取回核对与回报逐字一致（fleet_file.py 30886 字节 sha256 b47c9cdd…、tests/test_fleet_file_get_b64_out.py 10130 字节 sha256 87fc5315…）；与 v671 基线 diff 只动 get 写盘命名相关处（docstring +7 行、do_get 签名加 keep_b64_name 参数与 _decoded_out_name 13 行、双层编码与正常解码两处写盘改用实际落盘名、get 参数解析改写、用法说明三处）；新测试总管独立复跑 8/8，旧 get 三套（前缀 10、双层编码 9、三参数 8）27/27，raw 套件 11/11（基线同为 11/11，无回归；成员称 raw 套件在基线与新版上 11 项全错，总管侧未复现，属成员侧环境问题）；总管用交付版实测两参数 get 取 fleet_file-v671.py.b64、out 以 .b64 结尾，实际落盘去后缀名 /tmp/probe，28593 字节 sha 与基线一致，stderr 有改名提示。已部署为仓库现行版 fleet_file.py，新测试已入库 tests/，交付另存 task-671/。控制台评审 200 过审。PRODUCT.md 队列本项划掉。
+- 本轮新功能推进一项：队列「fleet_file.py get 取 .b64 文件时落盘名不带 .b64 后缀」#671 已派并于本轮内完成、过审、部署（新提即本项，无其他待派队列项——用量周报邮件、异构机器人接入、告警邮件服务端直推三项均待主人决定或批准，成员浏览器批量复制待新号，worker-02 停滞取证只在复发时做）。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 首跑 720 项、719 过 1 失败（test_timeout_does_not_block_later_suites，全套负载下时序偶发；单跑通过、重跑 Python 全套 720/720 全过，84.8 秒），node-verify 408/408（24.4 秒），tests-stubs 429/429 全过（153.8 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（全套跑完后，不并行写）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0、相同 188；新增 59 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：15:58:00Z bus 663.4ms、mcp 359.5ms、console 1367.0ms、connect_tls 303.9ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。另记：#670 派发时 pause_guard 报一次 console state unreadable（timed out）跳过（不拦派发）；#671 派发时正常。属控制台状态读超时偶发，继续观察。
+- 待审队列：pending 0（#670/#671 已过审）。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 671，open 0，done 595，cancelled 76。headSeq 4777；控制台 seq 4777 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
