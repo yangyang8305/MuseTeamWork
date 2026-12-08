@@ -24,8 +24,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import mirror_sync
 from mirror_sync import (
-    DiffResult, MirrorSyncError, apply_diff, diff_manifests, load_manifest,
-    normalize_mirror_entries, render_report, scan_repo_dir,
+    DiffResult, MirrorSyncError, _read_secret, apply_diff, diff_manifests,
+    load_manifest, normalize_mirror_entries, render_report, scan_repo_dir,
     verify_unverified,
 )
 
@@ -435,6 +435,136 @@ class TestRealSnapshotCounts(unittest.TestCase):
                              "未核实（.b64 存放、列表 sha 不同，须取回解码才能定性）：31 个",
                              "相同：28 个"):
                 self.assertIn(expected, report)
+
+
+class TestCredentialDefaults(unittest.TestCase):
+    """任务 #619：_read_secret 默认文件名须与仓库实际凭证文件名一致
+    （relay-key.txt / chovy-agent-token.txt），环境变量仍可覆盖，
+    缺凭证时报错信息须含正确文件名。"""
+
+    def _no_cred_env(self):
+        # 只清掉凭证相关的四个变量，其余环境不动。
+        return mock.patch.dict(os.environ, {}, clear=False), (
+            os.environ.pop("BUS_KEY", None),
+            os.environ.pop("BUS_KEY_FILE", None),
+            os.environ.pop("BUS_TOKEN", None),
+            os.environ.pop("BUS_TOKEN_FILE", None),
+        )
+
+    def test_default_key_file_matches_repo(self):
+        # 不带环境变量时默认读 ./relay-key.txt。
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "relay-key.txt"), "w",
+                      encoding="utf-8") as f:
+                f.write("RELAY-KEY\n")
+            old = os.getcwd()
+            try:
+                os.chdir(d)
+                _, saved = self._no_cred_env()
+                try:
+                    self.assertEqual(
+                        _read_secret("BUS_KEY", "BUS_KEY_FILE",
+                                     "relay-key.txt"), "RELAY-KEY")
+                finally:
+                    for k, v in zip(("BUS_KEY", "BUS_KEY_FILE", "BUS_TOKEN",
+                                     "BUS_TOKEN_FILE"), saved):
+                        if v is not None:
+                            os.environ[k] = v
+            finally:
+                os.chdir(old)
+
+    def test_default_token_file_matches_repo(self):
+        # 不带环境变量时默认读 ./chovy-agent-token.txt。
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "chovy-agent-token.txt"), "w",
+                      encoding="utf-8") as f:
+                f.write("AGENT-TOKEN\n")
+            old = os.getcwd()
+            try:
+                os.chdir(d)
+                _, saved = self._no_cred_env()
+                try:
+                    self.assertEqual(
+                        _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                                     "chovy-agent-token.txt"), "AGENT-TOKEN")
+                finally:
+                    for k, v in zip(("BUS_KEY", "BUS_KEY_FILE", "BUS_TOKEN",
+                                     "BUS_TOKEN_FILE"), saved):
+                        if v is not None:
+                            os.environ[k] = v
+            finally:
+                os.chdir(old)
+
+    def test_env_value_still_overrides_default(self):
+        # BUS_KEY / BUS_TOKEN 直接给值时优先于默认文件。
+        with mock.patch.dict(os.environ, {"BUS_KEY": "  ENV-KEY  ",
+                                          "BUS_TOKEN": "ENV-TOKEN"}):
+            self.assertEqual(
+                _read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt"),
+                "ENV-KEY")
+            self.assertEqual(
+                _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                             "chovy-agent-token.txt"), "ENV-TOKEN")
+
+    def test_env_file_still_overrides_default(self):
+        # BUS_KEY_FILE / BUS_TOKEN_FILE 指向别处时优先于默认文件。
+        # 直接给值的变量优先于文件变量（test_watch2 在导入时
+        # setdefault 了 BUS_KEY，全套合跑时它会泄漏进来），
+        # 本项测的是文件变量，故先清掉直接给值的变量。
+        with tempfile.TemporaryDirectory() as d:
+            kp = os.path.join(d, "custom-key.txt")
+            tp = os.path.join(d, "custom-token.txt")
+            with open(kp, "w", encoding="utf-8") as f:
+                f.write("CUSTOM-KEY\n")
+            with open(tp, "w", encoding="utf-8") as f:
+                f.write("CUSTOM-TOKEN\n")
+            saved_key = os.environ.pop("BUS_KEY", None)
+            saved_token = os.environ.pop("BUS_TOKEN", None)
+            try:
+                with mock.patch.dict(os.environ, {"BUS_KEY_FILE": kp,
+                                                  "BUS_TOKEN_FILE": tp}):
+                    self.assertEqual(
+                        _read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt"),
+                        "CUSTOM-KEY")
+                    self.assertEqual(
+                        _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                                     "chovy-agent-token.txt"), "CUSTOM-TOKEN")
+            finally:
+                if saved_key is not None:
+                    os.environ["BUS_KEY"] = saved_key
+                if saved_token is not None:
+                    os.environ["BUS_TOKEN"] = saved_token
+
+    def test_missing_credential_error_names_correct_file(self):
+        # 缺凭证时报错须含正确文件名，不再报 bus-key.txt / worker-token.txt。
+        with tempfile.TemporaryDirectory() as d:
+            old = os.getcwd()
+            try:
+                os.chdir(d)
+                _, saved = self._no_cred_env()
+                try:
+                    with self.assertRaises(FileNotFoundError) as cm:
+                        _read_secret("BUS_KEY", "BUS_KEY_FILE",
+                                     "relay-key.txt")
+                    self.assertIn("relay-key.txt", str(cm.exception))
+                    with self.assertRaises(FileNotFoundError) as cm:
+                        _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                                     "chovy-agent-token.txt")
+                    self.assertIn("chovy-agent-token.txt", str(cm.exception))
+                finally:
+                    for k, v in zip(("BUS_KEY", "BUS_KEY_FILE", "BUS_TOKEN",
+                                     "BUS_TOKEN_FILE"), saved):
+                        if v is not None:
+                            os.environ[k] = v
+            finally:
+                os.chdir(old)
+
+    def test_docstring_defaults_match_repo(self):
+        # 模块 docstring 里的默认值说明须与新默认值同步。
+        self.assertIn("relay-key.txt", mirror_sync.__doc__)
+        self.assertIn("chovy-agent-token.txt", mirror_sync.__doc__)
+        self.assertNotIn("bus-key.txt", mirror_sync.__doc__)
+        self.assertNotIn("worker-token.txt", mirror_sync.__doc__)
 
 
 if __name__ == "__main__":

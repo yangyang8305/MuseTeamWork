@@ -1,0 +1,339 @@
+--- core.mjs
++++ core.mjs
+@@ -54,6 +54,13 @@
+   return 400;
+ }
+ const envInt = (name, def) => { const n = Number(process.env[name]); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : def; };
++// Server-side per-call timing log (v0.7.1): every MCP tool call records one
++// entry { tool, ms, at } into an in-memory ring buffer (see _recordTiming /
++// slowCalls). In-memory only, by design: no disk I/O on the hot path (a
++// _save() already serializes the 99.6MB state file — a log file would add a
++// second write per call), no change to the persisted state format, bounded
++// memory (oldest entries drop off), and the query entry is read-only.
++const MAX_CALL_TIMINGS = envInt('GHOSTBUS_TIMING_MAX_ENTRIES', 200);
+ // Per-workspace quotas (v0.6.0). Operator knobs via env; `opts.limits` overrides per bus.
+ export const defaultLimits = () => ({
+   maxTasks: envInt('GHOSTBUS_MAX_TASKS', 5000),
+@@ -550,6 +557,9 @@
+     // instead of deadlocking on their own queue.
+     this._chain = Promise.resolve();
+     this._als = new AsyncLocalStorage();
++    // In-memory ring buffer of per-MCP-call timings (v0.7.1). Process-local
++    // only: never persisted, never part of the state/snapshot format.
++    this._callTimings = [];
+   }
+ 
+   /**
+@@ -559,20 +569,51 @@
+    * process — it cannot span processes sharing one store file (each op there
+    * is still a single atomic read-modify-write) nor serverless invocations.
+    */
+-  async _serialized(fn) {
++  async _serialized(fn, tool = null) {
++    // Reentrant call (a public method calling another public method, e.g.
++    // updateCapsule -> getCapsule): runs inline, untimed — the outermost
++    // timed call already covers the whole operation, so nested calls are
++    // never double-counted.
+     if (this._als.getStore() === this) return fn();
+     const prev = this._chain;
+     let release;
+     const gate = new Promise((resolve) => { release = resolve; });
+     this._chain = prev.then(() => gate);
+     await prev;
++    const start = tool ? performance.now() : 0;
+     try {
+       return await this._als.run(this, fn);
+     } finally {
++      if (tool) this._recordTiming(tool, performance.now() - start);
+       release();
+     }
+   }
+ 
++  /** Append one timing entry; drop the oldest once the buffer is full. */
++  _recordTiming(tool, ms) {
++    this._callTimings.push({ tool, ms: Math.round(ms * 1000) / 1000, at: new Date().toISOString() });
++    if (this._callTimings.length > MAX_CALL_TIMINGS) {
++      this._callTimings.splice(0, this._callTimings.length - MAX_CALL_TIMINGS);
++    }
++  }
++
++  /** Read-only query: the slowest recent MCP calls, slowest first.
++   *  Pure in-memory read — deliberately NOT run through _serialized and
++   *  never timed itself, so it stays available (and adds no entries) even
++   *  while the bus is busy with slow calls. Returns copies; mutating the
++   *  result cannot corrupt the buffer. `minMs` filters to slow calls only.
++   *  Wire as an MCP tool with one line in the server's callTool switch
++   *  (e.g. case 'bus_slow_calls': return { calls: bus.slowCalls(args) }). */
++  slowCalls({ limit = 10, minMs = 0 } = {}) {
++    const lim = clampLimit(limit, 10, 100);
++    const floor = Number.isFinite(Number(minMs)) ? Math.max(0, Number(minMs)) : 0;
++    return this._callTimings
++      .filter((e) => e.ms >= floor)
++      .sort((a, b) => b.ms - a.ms)
++      .slice(0, lim)
++      .map((e) => ({ ...e }));
++  }
++
+   /** Subscribe to provenance events as they happen. Returns an unsubscribe fn. */
+   onEvent(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+ 
+@@ -672,7 +713,7 @@
+   }
+ 
+   // ---------- agents ----------
+-  async registerAgent(...args) { return this._serialized(() => this._registerAgent(...args)); }
++  async registerAgent(...args) { return this._serialized(() => this._registerAgent(...args), 'bus_register'); }
+   async _registerAgent({ name, role = '', capabilities = [], token = null }) {
+     await this.init();
+     if (!name || typeof name !== 'string') throw new Error('agent name required');
+@@ -703,7 +744,7 @@
+     return { agent: this._publicAgent(agent), rejoined: false, token: rawToken, tokenNote: 'Store this token — it is shown once and only its hash is kept. Present it as `token` (tools) or x-agent-token (HTTP) when the bus runs with requireTokens.' };
+   }
+ 
+-  async rotateAgentToken(...args) { return this._serialized(() => this._rotateAgentToken(...args)); }
++  async rotateAgentToken(...args) { return this._serialized(() => this._rotateAgentToken(...args), 'bus_rotate_token'); }
+   async _rotateAgentToken({ name, token = null }) {
+     await this.init();
+     const a = this._requireAgent(name, token);
+@@ -733,7 +774,7 @@
+     return { agent: this._publicAgent(a), token: rawToken, tokenNote: 'New token — the old one no longer works. Shown once.' };
+   }
+ 
+-  async heartbeat(...args) { return this._serialized(() => this._heartbeat(...args)); }
++  async heartbeat(...args) { return this._serialized(() => this._heartbeat(...args), 'bus_heartbeat'); }
+   async _heartbeat({ name, token = null }) {
+     await this.init();
+     const a = this._requireAgent(name, token);
+@@ -741,7 +782,7 @@
+     return { agent: this._publicAgent(a), agents: await this.listAgents() };
+   }
+ 
+-  async listAgents(...args) { return this._serialized(() => this._listAgents(...args)); }
++  async listAgents(...args) { return this._serialized(() => this._listAgents(...args), 'bus_agents'); }
+   async _listAgents({ includeArchived = false } = {}) {
+     await this.init();
+     const agents = includeArchived ? this.state.agents : this.state.agents.filter(a => !a.archived);
+@@ -768,7 +809,7 @@
+   }
+ 
+   // ---------- messages ----------
+-  async sendMessage(...args) { return this._serialized(() => this._sendMessage(...args)); }
++  async sendMessage(...args) { return this._serialized(() => this._sendMessage(...args), 'bus_send'); }
+   async _sendMessage({ from, to = '*', body, channel = 'general', threadId = null, urgency = null, token = null }) {
+     await this.init();
+     this._requireAgent(from, token);
+@@ -806,7 +847,7 @@
+   }
+ 
+   /** Messages visible to `agent`: addressed to it, broadcast, or sent by it. Unread-first filtering optional. */
+-  async inbox(...args) { return this._serialized(() => this._inbox(...args)); }
++  async inbox(...args) { return this._serialized(() => this._inbox(...args), 'bus_inbox'); }
+   async _inbox(agentName, { unreadOnly = false, limit = 50, markRead = true, urgentOnly = false, since = null, token = null } = {}) {
+     await this.init();
+     this._requireAgent(agentName, token);
+@@ -847,7 +888,7 @@
+     return clone(msgs).map((m) => ({ ...m, urgency: urgOf(m) }));
+   }
+ 
+-  async thread(...args) { return this._serialized(() => this._thread(...args)); }
++  async thread(...args) { return this._serialized(() => this._thread(...args), 'bus_thread'); }
+   async _thread(id, { agent = null, token = null } = {}) {
+     await this.init();
+     const viewer = this._viewerOf(agent, token);
+@@ -857,7 +898,7 @@
+   }
+ 
+   // ---------- tasks ----------
+-  async createTask(...args) { return this._serialized(() => this._createTask(...args)); }
++  async createTask(...args) { return this._serialized(() => this._createTask(...args), 'bus_create_task'); }
+   async _createTask({ from, title, body = '', assignee = null, priority = 'normal', needsApproval = false, blockedBy = [], token = null }) {
+     await this.init();
+     this._requireAgent(from, token);
+@@ -920,7 +961,7 @@
+     return changed;
+   }
+ 
+-  async listTasks(...args) { return this._serialized(() => this._listTasks(...args)); }
++  async listTasks(...args) { return this._serialized(() => this._listTasks(...args), 'bus_list_tasks'); }
+   async _listTasks({ status = null, assignee = null } = {}) {
+     await this.init();
+     // Persist only when a lease actually expired — polling listTasks must not rewrite the whole store each call.
+@@ -931,7 +972,7 @@
+     return clone(tasks.sort((a, b) => b.id - a.id));
+   }
+ 
+-  async approveTask(...args) { return this._serialized(() => this._approveTask(...args)); }
++  async approveTask(...args) { return this._serialized(() => this._approveTask(...args), 'bus_approve_task'); }
+   async _approveTask(id, { by, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -946,7 +987,7 @@
+   }
+ 
+   /** Claim is exclusive: a second claim while a lease is live fails loudly. */
+-  async claimTask(...args) { return this._serialized(() => this._claimTask(...args)); }
++  async claimTask(...args) { return this._serialized(() => this._claimTask(...args), 'bus_claim_task'); }
+   async _claimTask(id, { by, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -967,7 +1008,7 @@
+     return clone(task);
+   }
+ 
+-  async completeTask(...args) { return this._serialized(() => this._completeTask(...args)); }
++  async completeTask(...args) { return this._serialized(() => this._completeTask(...args), 'bus_complete_task'); }
+   async _completeTask(id, { by, result = '', token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -982,7 +1023,7 @@
+     return clone(task);
+   }
+ 
+-  async cancelTask(...args) { return this._serialized(() => this._cancelTask(...args)); }
++  async cancelTask(...args) { return this._serialized(() => this._cancelTask(...args), 'bus_cancel_task'); }
+   async _cancelTask(id, { by, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1003,7 +1044,7 @@
+   }
+ 
+   // ---------- shared workspace: files + context + board ----------
+-  async putFile(...args) { return this._serialized(() => this._putFile(...args)); }
++  async putFile(...args) { return this._serialized(() => this._putFile(...args), 'workspace_put_file'); }
+   async _putFile({ by, path: p, text, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1033,7 +1074,7 @@
+     return { path: p, bytes: Buffer.byteLength(text) };
+   }
+ 
+-  async getFile(...args) { return this._serialized(() => this._getFile(...args)); }
++  async getFile(...args) { return this._serialized(() => this._getFile(...args), 'workspace_get_file'); }
+   async _getFile(p, { withHistory = false } = {}) {
+     await this.init();
+     const f = Object.prototype.hasOwnProperty.call(this.state.files, p) ? this.state.files[p] : undefined;
+@@ -1042,7 +1083,7 @@
+     return { path: p, ...clone(rest), versions: (history || []).length + 1, ...(withHistory ? { history: clone(history || []) } : {}) };
+   }
+ 
+-  async fileHistory(...args) { return this._serialized(() => this._fileHistory(...args)); }
++  async fileHistory(...args) { return this._serialized(() => this._fileHistory(...args), 'workspace_file_history'); }
+   async _fileHistory(p) {
+     await this.init();
+     const f = Object.prototype.hasOwnProperty.call(this.state.files, p) ? this.state.files[p] : undefined;
+@@ -1050,7 +1091,7 @@
+     return { path: p, current: { text: f.text, updatedBy: f.updatedBy, updatedAt: f.updatedAt }, history: clone(f.history || []) };
+   }
+ 
+-  async listFiles(...args) { return this._serialized(() => this._listFiles(...args)); }
++  async listFiles(...args) { return this._serialized(() => this._listFiles(...args), 'workspace_list_files'); }
+   async _listFiles() {
+     await this.init();
+     // Task #391: each entry carries sha256 of the file content (UTF-8 bytes
+@@ -1059,7 +1100,7 @@
+     return Object.entries(this.state.files).map(([p, f]) => ({ path: p, bytes: Buffer.byteLength(f.text), sha256: sha256(f.text), updatedBy: f.updatedBy, updatedAt: f.updatedAt }));
+   }
+ 
+-  async putContext(...args) { return this._serialized(() => this._putContext(...args)); }
++  async putContext(...args) { return this._serialized(() => this._putContext(...args), 'workspace_put_context'); }
+   async _putContext({ by, context, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1072,14 +1113,14 @@
+     return { ok: true };
+   }
+ 
+-  async getContext(...args) { return this._serialized(() => this._getContext(...args)); }
++  async getContext(...args) { return this._serialized(() => this._getContext(...args), 'workspace_get_context'); }
+   async _getContext() {
+     await this.init();
+     if (!this.state.context) throw fail('no context published yet', 'NOT_FOUND');
+     return clone(this.state.context);
+   }
+ 
+-  async addTaskComment(...args) { return this._serialized(() => this._addTaskComment(...args)); }
++  async addTaskComment(...args) { return this._serialized(() => this._addTaskComment(...args), 'bus_comment_task'); }
+   async _addTaskComment(id, { by, body, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1097,7 +1138,7 @@
+     return clone(task);
+   }
+ 
+-  async deleteFile(...args) { return this._serialized(() => this._deleteFile(...args)); }
++  async deleteFile(...args) { return this._serialized(() => this._deleteFile(...args), 'workspace_delete_file'); }
+   async _deleteFile({ by, path: p, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1109,7 +1150,7 @@
+     return { path: p, deleted: true };
+   }
+ 
+-  async listChannels(...args) { return this._serialized(() => this._listChannels(...args)); }
++  async listChannels(...args) { return this._serialized(() => this._listChannels(...args), 'bus_channels'); }
+   async _listChannels() {
+     await this.init();
+     // Channel names are attacker-chosen strings; a null-prototype map counts
+@@ -1120,7 +1161,7 @@
+   }
+ 
+   /** Full-text search across messages, tasks, and shared files. */
+-  async search(...args) { return this._serialized(() => this._search(...args)); }
++  async search(...args) { return this._serialized(() => this._search(...args), 'bus_search'); }
+   async _search(query, { limit = 20, agent = null, token = null } = {}) {
+     await this.init();
+     const viewer = this._viewerOf(agent, token);
+@@ -1148,7 +1189,7 @@
+   }
+ 
+   /** Read a project capsule, creating it from the template on first touch when create=true. */
+-  async getCapsule(...args) { return this._serialized(() => this._getCapsule(...args)); }
++  async getCapsule(...args) { return this._serialized(() => this._getCapsule(...args), 'workspace_get_capsule'); }
+   async _getCapsule(slug, { create = false, title = '', by = null, token = null } = {}) {
+     await this.init();
+     const pth = this._capsulePath(slug);
+@@ -1164,7 +1205,7 @@
+   }
+ 
+   /** Replace one capsule section (State / Decisions / Next) or append to the Session log. */
+-  async updateCapsule(...args) { return this._serialized(() => this._updateCapsule(...args)); }
++  async updateCapsule(...args) { return this._serialized(() => this._updateCapsule(...args), 'workspace_update_capsule'); }
+   async _updateCapsule(slug, { by, section, text, token = null }) {
+     await this.init();
+     this._requireAgent(by, token);
+@@ -1199,7 +1240,7 @@
+   }
+ 
+   /** A human-readable board rendered from live state — the shared picture at a glance. */
+-  async board(...args) { return this._serialized(() => this._board(...args)); }
++  async board(...args) { return this._serialized(() => this._board(...args), 'workspace_board'); }
+   async _board() {
+     await this.init();
+     this._expireClaims();
+@@ -1228,7 +1269,7 @@
+ 
+   /** Catch-up sync: every event after `sinceSeq`, plus the current head seq.
+    *  An agent that was offline replays exactly what it missed — nothing more. */
+-  async sync(...args) { return this._serialized(() => this._sync(...args)); }
++  async sync(...args) { return this._serialized(() => this._sync(...args), 'bus_sync'); }
+   async _sync({ sinceSeq = 0, limit = 500, agent = null, token = null } = {}) {
+     await this.init();
+     const viewer = this._viewerOf(agent, token);
+@@ -1248,7 +1289,7 @@
+     return { events: clone(all.slice(lo, lo + lim)).map(e => this._redactEvent(e, viewer)), headSeq: this.state.seq, truncated: total > lim };
+   }
+ 
+-  async events(...args) { return this._serialized(() => this._events(...args)); }
++  async events(...args) { return this._serialized(() => this._events(...args), 'bus_events'); }
+   async _events({ limit = 50, agent = null, token = null } = {}) {
+     await this.init();
+     const viewer = this._viewerOf(agent, token);
+@@ -1264,7 +1305,7 @@
+     return this.state.seq;
+   }
+ 
+-  async status(...args) { return this._serialized(() => this._status(...args)); }
++  async status(...args) { return this._serialized(() => this._status(...args), 'bus_status'); }
+   async _status() {
+     await this.init();
+     this._expireClaims();

@@ -36,8 +36,8 @@
 开发时绝不在真实镜像上跑 --apply（同步由总管验收后亲自跑）。
 
 共享区访问（实时模式）：经 GhostBus MCP，凭证从环境变量或文件读：
-  BUS_KEY / BUS_KEY_FILE（默认 ./bus-key.txt），
-  BUS_TOKEN / BUS_TOKEN_FILE（默认 ./worker-token.txt），
+  BUS_KEY / BUS_KEY_FILE（默认 ./relay-key.txt），
+  BUS_TOKEN / BUS_TOKEN_FILE（默认 ./chovy-agent-token.txt），
   --agent（默认取 BUS_AGENT，否则为 chovy）。
   代理：HTTPS_PROXY 的主机名、端口改成 3130（fleet tunnel 代理）。
 """
@@ -360,8 +360,8 @@ def _proxy_opener():
 
 def mcp_call(name, args, timeout=120, retries=3):
     """调 GhostBus MCP tools/call，失败重试（fleet_file.py 的带重试读法）。"""
-    key = _read_secret("BUS_KEY", "BUS_KEY_FILE", "bus-key.txt")
-    token = _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt")
+    key = _read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt")
+    token = _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "chovy-agent-token.txt")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": args}}).encode()
     req = urllib.request.Request(
@@ -468,7 +468,7 @@ def main(argv=None):
 
     need_token = (not args.mirror_listing) or args.apply or args.verify_fetch
     try:
-        token = _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt") \
+        token = _read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "chovy-agent-token.txt") \
             if need_token else None
     except OSError as e:
         print(f"失败：读 token 文件失败：{e}", file=sys.stderr)
