@@ -3116,3 +3116,25 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 round_check2 用量新鲜度 PASS，三号均新鲜，stale 空。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 05:49–06:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v122.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v123.md 清单。
+- 本机 VM 本轮初又重启过（uptime 5 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 4863，任务 679（open 0、done 603、cancelled 76），控制台 seq 4863 与中转一致，告警 2 条 warning、0 critical，待审 pending 0。
+- 轮次开头无遗留验收：04:49 轮结束时 open 0，无进行中任务。
+- 本轮新派两件（守门均通过；两件均在本轮内完成并过审）：
+  - #680（fleet_ws.py get/list 加 --fallback-bus，worker-02）：本轮新提功能，见下；基线共享区 fleet_ws-v680.py.b64（9624 字节，sha256 b332c51b…，即仓库现行版，总管已核对一致）；约 4 秒被领取，约 6 分钟内完成。交付取回核对与消息 #789 回报逐字一致（fleet_ws.py 17398 字节 sha256 728cf9b6…、tests/test_fleet_ws_fallback_bus.py 9623 字节 sha256 88e6c638…）；与 v680 基线 diff 222 行只动 fallback 相关处（bus_mcp 复用 fleet_state.py 的 POST /mcp 调用方式，bus_get_file 认 text/base64/content 三种返回形状）；新测试总管独立复跑 8/8。现网实测：总管往中转自有存储写探测文件 probe-fallback-bus-680.txt（41 字节，fleet-ws 里没有），新版 get --fallback-bus 取回并注明 source: bus，sha256 10212202…与源一致；不带 flag 时 404；探测文件已从中转删掉。控制台评审 200 过审。文件已部署为仓库现行版 fleet_ws.py，新测试已入库 tests/。PRODUCT.md 队列「交付文件写入路径统一与双路核对」与缺陷清单同名项划掉。
+  - #681（冒烟，worker-01）：本轮内完成并过审——源文件 smoke-20261209f.txt（25 字节，sha256 cdf2af6a…），回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（65 字节，sha256 8e2bb2f1…），源文件未改动；控制台评审 200 过审。
+- 本轮新功能推进一项：队列「交付文件写入路径统一与双路核对」#680 已派并于本轮内完成、过审、部署（新提即本项；其余未划队列项均待主人决定、待新号或只在复发时做）。
+- 本轮新发现与订正（见 PRODUCT.md 缺陷清单与队列）：
+  - #680 交付的 bus key 默认文件名是 bus-key.txt，与舰队实际文件 relay-key.txt 不符（fleet_send.py 与 fleet_state.py 读的都是 relay-key.txt，#489/#619 同款默认值问题；成员侧实测通过是它本机文件或环境变量对上了）。总管已把默认值与 docstring 改为 relay-key.txt，部署版现网复测通过（总管侧 token 仍需 FLEET_BUS_TOKEN_FILE 指到 chovy-agent-token.txt，成员侧 worker-token.txt 默认正确）。
+  - #680 任务第 5 点（fleet_send.py 用法说明里写交付路径）成员漏做，总管直接补进 check_deliverables 注释；已发消息 #790 告知 worker-02 两处订正与“任务书条目逐条对、漏项先说”的要求。
+  - 总管现网探针教训：中转 workspace_put_file 须带 agent 参数（不带报 missing required argument "agent"），且写文件用 text 参数、不是 content_base64（与 12-08 轮 workspace_delete_file 须带 agent 同款）；fleet_send.py 的 put_shared_baseline 就是这么调的，探针应先照它写。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 首跑 744 项、742 过 2 失败（test_latency_baseline 两项，全套负载下时序偶发，同 21:49/02:49 轮同款；单跑通过、重跑 Python 全套 752/752 全过，83.9 秒，744→752 为 #680 新测试 8 项首次计入）；node-verify 408/408（24.0 秒）；tests-stubs 440/440 全过（148.7 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（全套跑完后，不并行写）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0、相同 192；新增 61 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：20:55:01Z bus 491.4ms、mcp 237.3ms、console 1009.5ms、connect_tls 254.1ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 0（#680/#681 已过审）。worker-02 消息 #791 回认两处订正（bus key 默认以后用 relay-key.txt；第 5 点是它只改了本机 task-673 副本、没落到交付里，认总管补进 check_deliverables 注释的做法，今后任务书逐条对、漏项先说）。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 681，open 0，done 605，cancelled 76。headSeq 4882；控制台 seq 4882 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 round_check2 用量新鲜度 PASS，三号均新鲜，stale 空。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

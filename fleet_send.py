@@ -230,6 +230,9 @@ def prepare_title_body(title, body):
 def check_deliverables(deliverables, work_root, shared_names):
     """纯函数：逐项查拟交付路径是否已存在（任务 #465，取 #464 的实现思路）。
 
+    交付文件写入路径（任务 #680）：成员交付文件用 fleet_ws.py put 写进
+    共享区 task-<任务号>/，不用中转 MCP workspace_put_file——两处存储
+    不互通，中转自有存储的文件 fleet-ws 读不到，总管验收走 fleet-ws。
     work_root：本地工作树根目录；shared_names：中转共享区文件路径集合。
     返回 [(path, location)]，location 为 "工作树" 或 "共享区"；
     共享区以 .b64 名存放也算同名已存在。只列出已存在的项，
