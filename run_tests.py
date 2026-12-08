@@ -51,11 +51,21 @@ spec 式（"ℹ tests N"）两种格式都认。
 （与 timeout(1) 的超时退出码一致），note 写明 timeout、套件名与
 超时秒数，计数记为未知（total/passed/failed/skipped 保持 0），不
 阻塞后续套件，汇总退出码非 0。无超时时行为与之前完全一致。
-
 摘要文件不入库：部署时在仓库根 .gitignore 补一行 tests/run-summary.jsonl。
 （共享区根目前没有 .gitignore；本次只交付脚本与测试，不部署，部署与
 现网验收交下一轮；见任务 #604 回报。）
 只用标准库；不联网、不读令牌、不写共享区以外的文件。
+
+夹具预检（任务 #648，#650 返工）：跑套件前先扫 tests/test_*.mjs 与
+verify/test_*.mjs 里约定引用的外部夹具文件（仓库根 server-*.mjs、
+core.mjs、tools.mjs、server-v*.mjs.b64），缺失时在套件开始前就报缺
+哪一个文件、哪一行引用它，不进套件；夹具齐全时不影响正常跑。只改
+预检相关处，不改计数口径与套件行为。#650 返工（总管已核实 #648 的
+基线错版判断误报）：①引用旧版本号不是错版——旧版本基线是合法的
+diff 目标，不再拿引用版本与仓库最高版本比；②server.mjs 不与最新
+版本基线比对内容——它是 12 月 3 日钉住的旧版共享夹具；③候选列表
+（如 resolveBaseline 的候选）按“任一存在即通过”判，只有同一组候
+选全部不存在才报缺失，并报全部候选与引用行。
 """
 
 import argparse
@@ -88,6 +98,221 @@ _UNIT_OK = re.compile(r"^OK(?: \(([^)]*)\))?", re.M)
 _UNIT_FAIL_NAME = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
 _NODE_COUNT = re.compile(
     r"^[#\u2139] (tests|pass|fail|skipped|cancelled|todo) (\d+)", re.M)
+
+
+# ---- 夹具预检（任务 #648，#650 返工） ----
+# 测试文件约定引用的外部夹具文件：仓库根的 server-*.mjs、core.mjs、
+# tools.mjs、server-v*.mjs.b64。引用通常出现在 path.join(HERE, "..",
+# "server-....mjs")、fs.readFileSync("../server.mjs")、BASELINE_*
+# 的默认候选路径等引号字符串里；import 语句的模块名（如 "node:test"）
+# 不是夹具，不扫。
+_FIXTURE_BASENAME = re.compile(
+    r"^(?:server(?:-[^/\\]+)?\.mjs(?:\.b64)?|core\.mjs|tools\.mjs)$")
+_FIXTURE_VERSIONED = re.compile(r"^server-v(\d+)\.mjs(?:\.b64)?$")
+_QUOTED_STRING = re.compile(r"""["']([^"'\n]{1,200})["']""")
+_FIXTURE_SCAN_GLOBS = (
+    os.path.join("tests", "test_*.mjs"),
+    os.path.join("verify", "test_*.mjs"),
+)
+
+
+def _fixture_basename(reference):
+    """引号字符串的 basename 是夹具文件名时返回它，否则返回 None。"""
+    name = reference.replace("\\", "/").rstrip("/").split("/")[-1]
+    return name if _FIXTURE_BASENAME.match(name) else None
+
+
+def _resolve_fixture_path(root, test_file, reference):
+    """按引用解析夹具文件的实际路径；找不到返回 None。
+
+    依次尝试：相对测试文件所在目录、相对仓库根、basename 落在仓库根、
+    basename 落在测试文件所在目录。只认文件，不认目录。
+    """
+    test_dir = os.path.dirname(os.path.abspath(test_file))
+    candidates = [
+        os.path.join(test_dir, reference),
+        os.path.join(root, reference),
+        os.path.join(root, os.path.basename(reference)),
+        os.path.join(test_dir, os.path.basename(reference)),
+    ]
+    for cand in candidates:
+        path = os.path.normpath(cand)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _decode_b64_file(path):
+    """读 .b64 文件并解码；解码失败返回 None。"""
+    try:
+        import base64
+        with open(path, "rb") as f:
+            return base64.b64decode(f.read().strip(), validate=False)
+    except Exception:
+        return None
+
+
+def _check_fixture_baseline(root, resolved_path, basename):
+    """已找到的夹具文件做基线核对；无问题返回 None，否则返回说明。
+
+    任务 #650：只剩一条核对——引用 server-v<N>.mjs 时，若同名 .b64
+    基线存在且解码内容与该文件不一致，即基线错版。以下两条旧判断
+    已删（总管已核实为误报）：
+    1. 引用旧版本号即错版：旧版本基线是合法的 diff 目标（quota
+       测试以 server-v68.mjs 为基线），不再拿引用版本与仓库最高
+       版本比。
+    2. server.mjs 与最新版本基线比对内容：仓库根 server.mjs 是
+       12 月 3 日钉住的旧版共享夹具，多处测试故意用它当旧基线或
+       被测服务端。
+    非版本化夹具（server-auto-reassign-live.mjs、core.mjs 等）只查
+    存在，不做基线核对。
+    """
+    versioned = _FIXTURE_VERSIONED.match(basename)
+    if versioned and not basename.endswith(".b64"):
+        b64_path = os.path.join(root, basename + ".b64")
+        if os.path.isfile(b64_path):
+            expected = _decode_b64_file(b64_path)
+            if expected is not None:
+                with open(resolved_path, "rb") as f:
+                    actual = f.read()
+                if actual != expected:
+                    return ("基线版本不对：%s 与同名 .b64 基线解码内容不一致"
+                            % basename)
+    return None
+
+
+def _fixture_stem(basename):
+    """候选组的键：去掉末尾 .b64 后的夹具名。
+
+    同一测试文件里引用同一 stem 的 .mjs 与 .mjs.b64（如
+    resolveBaseline 的候选 server-v64.mjs / server-v64.mjs.b64）
+    视为同一组候选：任一存在即通过，只有全部不存在才报缺失。
+    """
+    if basename.endswith(".b64"):
+        return basename[:-len(".b64")]
+    return basename
+
+
+def collect_fixture_references(root):
+    """扫测试文件，返回约定的夹具引用清单。
+
+    每条为 dict：test_file（相对仓库根的路径）、line（1 起的引用行）、
+    reference（引号里的原串）、basename（夹具文件名）。同一测试文件
+    对同一引用的多次出现只记首次出现行；import 行不扫。
+
+    只认指向仓库根的引用：引号串本身含 ../，或同行有 ".." 父目录段
+    （如 path.join(HERE, "..", "server-....mjs")）。运行时临时文件
+    （如 path.join(tmp, "server-under-test.mjs")）不是仓库根夹具，
+    不认——否则 #647 这类测试在夹具齐全时也会被误拦。
+    """
+    refs = []
+    seen = set()
+    for pattern in _FIXTURE_SCAN_GLOBS:
+        for test_file in sorted(glob.glob(os.path.join(root, pattern))):
+            try:
+                with open(test_file, encoding="utf-8",
+                          errors="replace") as f:
+                    lines = f.readlines()
+            except OSError:
+                continue
+            rel = os.path.relpath(test_file, root)
+            for lineno, line in enumerate(lines, 1):
+                if line.lstrip().startswith("import "):
+                    continue
+                if ('"../"' not in line and "'../'" not in line
+                        and '".."' not in line and "'..'" not in line
+                        and "../" not in line):
+                    continue
+                for m in _QUOTED_STRING.finditer(line):
+                    raw = m.group(1)
+                    if "${" in raw or raw.startswith(("http://",
+                                                      "https://")):
+                        continue
+                    basename = _fixture_basename(raw)
+                    if basename is None:
+                        continue
+                    if ("../" not in raw and '".."' not in line
+                            and "'..'" not in line):
+                        continue
+                    key = (rel, raw)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    refs.append({"test_file": rel, "line": lineno,
+                                 "reference": raw, "basename": basename})
+    return refs
+
+
+def check_fixtures(root):
+    """夹具预检：返回问题清单，每条为 dict。
+
+    kind 为 "missing"（夹具文件不存在）或 "baseline_mismatch"
+    （存在但基线版本不对）。每条带 test_file、line、reference、
+    message；夹具齐全时返回空清单。
+
+    候选组（任务 #650）：同一测试文件里同一 stem 的引用（如
+    server-v64.mjs 与 server-v64.mjs.b64）是同一组候选，任一存在
+    即通过，不做基线核对；只有同一组候选全部不存在才报一条缺失，
+    message 里列出全部候选与各自的引用行。直接引用（组内只有一个
+    成员）缺失时照旧报缺失文件名与引用行。
+    """
+    problems = []
+    groups = {}
+    order = []
+    for ref in collect_fixture_references(root):
+        key = (ref["test_file"], _fixture_stem(ref["basename"]))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(ref)
+    for test_file, _stem in order:
+        members = groups[(test_file, _stem)]
+        resolved = None
+        for ref in members:
+            resolved = _resolve_fixture_path(
+                root, os.path.join(root, ref["test_file"]),
+                ref["reference"])
+            if resolved is not None:
+                break
+        if resolved is None:
+            if len(members) == 1:
+                ref = members[0]
+                message = ("缺失夹具文件 %s（被 %s 第 %d 行引用）"
+                           % (ref["basename"], ref["test_file"],
+                              ref["line"]))
+            else:
+                rendered = "、".join(
+                    "%s（第 %d 行）" % (m["basename"], m["line"])
+                    for m in members)
+                message = ("缺失夹具文件：候选 %s 均不存在"
+                           "（被 %s 引用）" % (rendered, test_file))
+            problems.append({
+                "kind": "missing",
+                "test_file": test_file, "line": members[0]["line"],
+                "reference": members[0]["reference"],
+                "candidates": [{"reference": m["reference"],
+                                "basename": m["basename"],
+                                "line": m["line"]} for m in members],
+                "message": message})
+            continue
+        if len(members) == 1:
+            ref = members[0]
+            detail = _check_fixture_baseline(
+                root, resolved, ref["basename"])
+            if detail:
+                problems.append({
+                    "kind": "baseline_mismatch",
+                    "test_file": ref["test_file"], "line": ref["line"],
+                    "reference": ref["reference"],
+                    "message": ("%s（被 %s 第 %d 行引用）"
+                                % (detail, ref["test_file"], ref["line"]))})
+    return problems
+
+
+def format_fixture_problems(problems):
+    """把预检问题清单格式化为一行一条的可读文本。"""
+    return "\n".join("run_tests: 夹具预检：%s" % p["message"]
+                     for p in problems)
 
 
 def _kv_pairs(fragment):
@@ -189,7 +414,6 @@ def parse_node_output(text):
     return {"total": counts["tests"], "passed": counts["pass"],
             "failed": counts.get("fail", 0),
             "skipped": counts.get("skipped", 0)}
-
 
 def suite_cwd(suite, root):
     """Working directory for one suite's command.
@@ -437,6 +661,16 @@ def main(argv=None):
     summary_path = (os.path.abspath(args.summary) if args.summary
                     else os.path.join(root, DEFAULT_SUMMARY))
     timeout = resolve_timeout(args.timeout)
+    # 夹具预检（任务 #648，#650 返工）：套件开始前先做；有问题时报缺
+    # 哪一个文件、哪一行引用它，套件不启动，退出码 2。夹具齐全时
+    # 不影响正常跑。
+    problems = check_fixtures(root)
+    if problems:
+        sys.stderr.write(format_fixture_problems(problems) + "\n")
+        sys.stderr.write(
+            "run_tests: 夹具预检失败：%d 个问题，套件未启动\n"
+            % len(problems))
+        return 2
     return run_all(args.only, root, summary_path, args.file,
                    timeout=timeout)
 
