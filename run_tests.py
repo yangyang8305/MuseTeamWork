@@ -32,11 +32,19 @@
   exit_code（该套命令退出码）。子集跑或异常时另有可选 note 字段说明。
   python 套件有失败时另有 failed_tests 字段：unittest 输出里
   FAIL:/ERROR: 行提取的失败用例名清单（全过时无该字段）；只改摘要，
-  不改计数口径（任务 #636）。
+  不改计数口径（任务 #636）。node-verify 与 tests-stubs 套件有失败
+  时同样有 failed_tests 字段：node --test 输出里 "✖ <名> (<耗时>)"
+  行（spec 式）或 "not ok N - <名>" 行（TAP 式）提取的失败用例名
+  清单（全过时无该字段；只改摘要，不改计数口径，任务 #654）。
+  逐文件跑的聚合路径（任务 #651 的 _run_suite_per_file）已汇总各
+  文件的 failed_tests，不另起一套。
 计数来源：unittest 取最后一个 "Ran N tests" 及其后的 OK/FAILED 行
 （任务 #605：旧版取首个，子集跑时测试自身的打桩输出会抢先）；
 node --test 取结尾的计数行，TAP 式（"# tests N"）与 Node 24 默认
-spec 式（"ℹ tests N"）两种格式都认。
+spec 式（"ℹ tests N"）两种格式都认；node 失败用例名取 "✖ <名>
+(<耗时>)" 行（spec 式，含缩进的子用例与失败的父用例；文件级失败
+时该行是文件名）或 "not ok N - <名>" 行（TAP 式），首次出现顺序、
+去重。
 
 用法：
   python3 run_tests.py [--only SUITE ...] [--file NAME]
@@ -143,6 +151,14 @@ _UNIT_OK = re.compile(r"^OK(?: \(([^)]*)\))?", re.M)
 _UNIT_FAIL_NAME = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
 _NODE_COUNT = re.compile(
     r"^[#\u2139] (tests|pass|fail|skipped|cancelled|todo) (\d+)", re.M)
+# node --test 失败用例名（任务 #654）：spec 式每行 "✖ <名> (<耗时>)"
+# （子用例缩进、失败的父用例也有一行；结尾 "✖ failing tests:" 详情段
+# 重复同一行，去重后只留一次；"✖ failing tests:" 本身无耗时后缀，
+# 不会误入）与 TAP 式 "not ok N - <名>"。仓库内自带 TAP 形回显
+# （test_fleet_ws_*.mjs 的 "not ok N <名>"）没有 " - " 分隔符，
+# 不会误入。
+_NODE_FAIL_SPEC = re.compile(r"\s*✖ (.+) \([^)]*\)$")
+_NODE_FAIL_TAP = re.compile(r"\s*not ok \d+ - (.+)$")
 
 
 # ---- 夹具预检（任务 #648，#650 返工） ----
@@ -445,20 +461,56 @@ def parse_unittest_output(text):
     return counts
 
 
+def _failed_node_test_names(text):
+    """Failed test names from `node --test` output (task #654).
+
+    spec 式取每行 "✖ <名> (<耗时>)"（含缩进的子用例与失败的父用
+    例；文件级失败时该行是文件名，如 "✖ boom.mjs (90ms)"），TAP
+    式取 "not ok N - <名>"。Returns names in first-seen order,
+    deduplicated; the detail section after the summary repeats the
+    same lines, so they collapse to one entry each. Only call when
+    the summary reports failures; an empty result means "no names
+    found", never a substitute for the counts.
+    """
+    seen = set()
+    names = []
+    for line in (text or "").splitlines():
+        match = _NODE_FAIL_SPEC.match(line) or _NODE_FAIL_TAP.match(line)
+        if not match:
+            continue
+        name = match.group(1).strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
 def parse_node_output(text):
     """Parse `node --test` summary -> counts dict, or None if unparseable.
 
     Accepts both the TAP summary ('# tests N') and Node 24's default
-    spec summary ('ℹ tests N').
+    spec summary ('ℹ tests N'). When the summary reports failures,
+    the dict also carries 'failed_tests': the failing test names
+    taken from the '✖ <name> (<duration>)' lines (spec) or the
+    'not ok N - <name>' lines (TAP) (task #654, same convention as
+    #636's Python layer); when nothing failed the key is absent, so
+    the counts shape is unchanged for passing runs. When failures
+    are reported but no name line is found (e.g. a fixture with
+    counts only), the key is likewise absent and the counts stand.
     """
     counts = {}
     for key, value in _NODE_COUNT.findall(text or ""):
         counts[key] = int(value)
     if "tests" not in counts or "pass" not in counts:
         return None
-    return {"total": counts["tests"], "passed": counts["pass"],
-            "failed": counts.get("fail", 0),
-            "skipped": counts.get("skipped", 0)}
+    result = {"total": counts["tests"], "passed": counts["pass"],
+              "failed": counts.get("fail", 0),
+              "skipped": counts.get("skipped", 0)}
+    if result["failed"]:
+        names = _failed_node_test_names(text)
+        if names:
+            result["failed_tests"] = names
+    return result
 
 def suite_cwd(suite, root):
     """Working directory for one suite's command.
