@@ -1,0 +1,226 @@
+--- a/core.mjs
++++ b/core.mjs
+@@ -50,7 +50,7 @@
+   if (c === 'CONFLICT' || c === 'ALREADY_CLAIMED' || c === 'BLOCKED') return 409;
+   if (c === 'TOO_LARGE') return 413;
+   if (c === 'QUOTA') return 507;
+-  if (typeof c === 'string' && (c.startsWith('STORE_') || /^E[A-Z0-9]{2,}$/.test(c))) return 500; // storage/OS faults
++  if (typeof c === 'string' && (c.startsWith('STORE_') || c.startsWith('SIDECAR_') || /^E[A-Z0-9]{2,}$/.test(c))) return 500; // storage/OS faults
+   return 400;
+ }
+ const envInt = (name, def) => { const n = Number(process.env[name]); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : def; };
+@@ -74,6 +74,38 @@
+   if (store && typeof store.file === 'string' && store.file) return path.join(path.dirname(store.file), SLOW_CALLS_FILE_NAME);
+   return null;
+ }
++// Where migrated files' sidecar texts live (task #641): an explicit
++// opts.sidecarsDir wins; otherwise <dirname of the store's data file>/sidecars.
++// Derived from the data file path, never a hardcoded absolute path — the
++// same convention resolveSlowCallsFile uses. Returns null when there is no
++// data file (MemoryStore): a ref record there can still be listed and
++// validated, but its text cannot be read back.
++const SIDECARS_DIR_NAME = 'sidecars';
++function resolveSidecarsDir(store, opts) {
++  if (opts && typeof opts.sidecarsDir === 'string' && opts.sidecarsDir) return opts.sidecarsDir;
++  if (store && typeof store.file === 'string' && store.file) return path.join(path.dirname(store.file), SIDECARS_DIR_NAME);
++  return null;
++}
++// A migrated file record (task #641, written by #637's archive-cold-data.py):
++// {ref, sha256, bytes, migratedAt} in place of text. `ref` is a bare sidecar
++// filename — never a path — so a hostile snapshot cannot walk out of the
++// sidecars directory via `../` or an absolute path. sha256 is the hex digest
++// of the migrated UTF-8 bytes; bytes is their count; migratedAt is a string
++// timestamp (optional: older writers may omit it).
++const SIDECAR_REF_RE = /^[A-Za-z0-9._-]+$/;
++const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
++function isFileRefRecord(f) {
++  return !!f && typeof f === 'object' && !Array.isArray(f)
++    && typeof f.ref === 'string' && SIDECAR_REF_RE.test(f.ref) && !f.ref.includes('..') && f.ref !== '.'
++    && typeof f.sha256 === 'string' && SHA256_HEX_RE.test(f.sha256)
++    && typeof f.bytes === 'number' && Number.isInteger(f.bytes) && f.bytes >= 0
++    && (f.migratedAt === undefined || typeof f.migratedAt === 'string');
++}
++// A file entry as a history snapshot: the entry itself, without its own
++// nested history. A migrated ref record is preserved as-is (not converted
++// to a text entry or dropped); a plain text record yields exactly the
++// {text, updatedBy, updatedAt} shape the history entries always had.
++const asHistoryEntry = (f) => { const { history: _h, ...entry } = f; return entry; };
+ // Per-workspace quotas (v0.6.0). Operator knobs via env; `opts.limits` overrides per bus.
+ export const defaultLimits = () => ({
+   maxTasks: envInt('GHOSTBUS_MAX_TASKS', 5000),
+@@ -582,6 +614,8 @@
+     this._slowCallsFile = resolveSlowCallsFile(store, opts);
+     this._slowCallsLoaded = false;
+     this._slowCallsFileLines = 0;
++    // Sidecar directory for migrated (ref) file records (task #641).
++    this._sidecarsDir = resolveSidecarsDir(store, opts);
+   }
+ 
+   /**
+@@ -1153,10 +1187,19 @@
+     // Comparison uses sha256 of the stored text, the same value
+     // workspace_list_files reports. New paths are unaffected.
+     if (prev) {
+-      const existingSha = sha256(prev.text);
++      // Task #641: a migrated (ref) record has no text; its stored sha256
++      // is the "existing sha256" listFiles reports, so the same-name guard
++      // compares the new text against it — a byte-identical re-upload is
++      // still idempotent, different content still conflicts.
++      const existingSha = typeof prev.text === 'string' ? sha256(prev.text)
++        : isFileRefRecord(prev) ? prev.sha256 : null;
++      if (existingSha === null) throw fail(`file ${p} has neither text nor a valid migrated reference`, 'BAD_FILE');
+       if (sha256(text) !== existingSha) throw fail(`CONFLICT: ${p} already exists with different content; existing sha256 ${existingSha}`, 'CONFLICT');
+     }
+-    const history = prev ? [...(prev.history || []), { text: prev.text, updatedBy: prev.updatedBy, updatedAt: prev.updatedAt }].slice(-10) : [];
++    // Task #641: the previous entry is snapshotted as-is (a ref record
++    // stays a ref record in history); the new record is plain text only —
++    // ref/sha256/bytes/migratedAt are dropped, leaving no orphan reference.
++    const history = prev ? [...(prev.history || []), asHistoryEntry(prev)].slice(-10) : [];
+     this.state.files[p] = { text, updatedBy: by, updatedAt: now(), history };
+     this._touch('files');
+     this._event('file.put', by, `${by} wrote ${p} (${text.length} chars)`);
+@@ -1164,13 +1207,44 @@
+     return { path: p, bytes: Buffer.byteLength(text) };
+   }
+ 
++  /** Resolve a file entry to its text (task #641). Plain text records
++   *  return f.text untouched. A migrated (ref) record is read back from
++   *  the sidecars directory next to the store's data file and its sha256
++   *  (and byte count) is verified against the stored values — a mismatch
++   *  or a missing sidecar fails loudly and returns no content. When both
++   *  text and ref are present, text wins and the sidecar is never
++   *  touched. No sha match can be faked by a shorter/longer file: the
++   *  digest covers the exact bytes, so a sha match also guarantees the
++   *  content is byte-identical to what was migrated (hence valid UTF-8). */
++  async _resolveFileText(f, p) {
++    if (typeof f.text === 'string') return f.text;
++    if (!isFileRefRecord(f)) throw fail(`file ${p} has neither text nor a valid migrated reference`, 'BAD_FILE');
++    if (!this._sidecarsDir) throw fail(`migrated file ${p} cannot be read: this workspace has no data file, so there is no sidecars directory`, 'SIDECAR_UNAVAILABLE');
++    const sidecarPath = path.join(this._sidecarsDir, f.ref);
++    let raw;
++    try { raw = await fs.promises.readFile(sidecarPath); }
++    catch (e) {
++      if (e && e.code === 'ENOENT') throw fail(`sidecar missing for migrated file ${p}: ${f.ref}`, 'SIDECAR_MISSING');
++      throw fail(`sidecar unreadable for migrated file ${p}: ${e && e.message}`, 'SIDECAR_UNREADABLE');
++    }
++    const actual = crypto.createHash('sha256').update(raw).digest('hex');
++    if (!hashEqHex(actual, f.sha256)) throw fail(`sidecar sha256 mismatch for migrated file ${p}: stored ${f.sha256}, sidecar ${actual}`, 'SIDECAR_CHECKSUM');
++    if (raw.length !== f.bytes) throw fail(`sidecar byte count mismatch for migrated file ${p}: stored ${f.bytes}, sidecar ${raw.length}`, 'SIDECAR_CHECKSUM');
++    return raw.toString('utf8');
++  }
++
+   async getFile(...args) { return this._serialized(() => this._getFile(...args), 'workspace_get_file'); }
+   async _getFile(p, { withHistory = false } = {}) {
+     await this.init();
+     const f = Object.prototype.hasOwnProperty.call(this.state.files, p) ? this.state.files[p] : undefined;
+     if (!f) throw fail(`file not found: ${p}`, 'NOT_FOUND');
+-    const { history, ...rest } = f;
+-    return { path: p, ...clone(rest), versions: (history || []).length + 1, ...(withHistory ? { history: clone(history || []) } : {}) };
++    // Task #641: a ref record resolves to its sidecar text; the response
++    // is the resolved view (text + migrated marker + stored digest), not
++    // the raw storage record — the sidecar filename stays server-side.
++    const text = await this._resolveFileText(f, p);
++    const { history } = f;
++    const migrated = typeof f.text !== 'string' && isFileRefRecord(f);
++    return { path: p, text, updatedBy: f.updatedBy, updatedAt: f.updatedAt, versions: (history || []).length + 1, ...(migrated ? { migrated: true, sha256: f.sha256, bytes: f.bytes } : {}), ...(withHistory ? { history: clone(history || []) } : {}) };
+   }
+ 
+   async fileHistory(...args) { return this._serialized(() => this._fileHistory(...args), 'workspace_file_history'); }
+@@ -1178,7 +1252,15 @@
+     await this.init();
+     const f = Object.prototype.hasOwnProperty.call(this.state.files, p) ? this.state.files[p] : undefined;
+     if (!f) throw fail(`file not found: ${p}`, 'NOT_FOUND');
+-    return { path: p, current: { text: f.text, updatedBy: f.updatedBy, updatedAt: f.updatedAt }, history: clone(f.history || []) };
++    // Task #641: a ref record's current entry is marked migrated:true with
++    // its stored sha256/bytes and NO text key — the text is never faked.
++    // History entries are returned as stored (a ref entry stays a ref entry).
++    if (typeof f.text !== 'string' && !isFileRefRecord(f)) throw fail(`file ${p} has neither text nor a valid migrated reference`, 'BAD_FILE');
++    const migrated = typeof f.text !== 'string' && isFileRefRecord(f);
++    const current = migrated
++      ? { migrated: true, sha256: f.sha256, bytes: f.bytes, updatedBy: f.updatedBy, updatedAt: f.updatedAt }
++      : { text: f.text, updatedBy: f.updatedBy, updatedAt: f.updatedAt };
++    return { path: p, current, history: clone(f.history || []) };
+   }
+ 
+   async listFiles(...args) { return this._serialized(() => this._listFiles(...args), 'workspace_list_files'); }
+@@ -1187,7 +1269,13 @@
+     // Task #391: each entry carries sha256 of the file content (UTF-8 bytes
+     // of the stored text), the same value used when files are exchanged by
+     // reference (name + bytes + sha256). Existing fields are unchanged.
+-    return Object.entries(this.state.files).map(([p, f]) => ({ path: p, bytes: Buffer.byteLength(f.text), sha256: sha256(f.text), updatedBy: f.updatedBy, updatedAt: f.updatedAt }));
++    // Task #641: a ref record reports its STORED sha256/bytes without ever
++    // reading the sidecar, and is marked migrated:true.
++    return Object.entries(this.state.files).map(([p, f]) => {
++      if (typeof f.text === 'string') return { path: p, bytes: Buffer.byteLength(f.text), sha256: sha256(f.text), updatedBy: f.updatedBy, updatedAt: f.updatedAt };
++      if (isFileRefRecord(f)) return { path: p, bytes: f.bytes, sha256: f.sha256, migrated: true, updatedBy: f.updatedBy, updatedAt: f.updatedAt };
++      throw fail(`file ${p} has neither text nor a valid migrated reference`, 'BAD_FILE');
++    });
+   }
+ 
+   async putContext(...args) { return this._serialized(() => this._putContext(...args), 'workspace_put_context'); }
+@@ -1263,8 +1351,10 @@
+       query,
+       messages: clone(tailSlice(this.state.messages.filter(m => this._canSee(m, viewer) && hit(m.body)), lim)),
+       tasks: clone(tailSlice(this.state.tasks.filter(t => hit(t.title) || hit(t.body) || hit(t.result)), lim)),
+-      files: Object.entries(this.state.files).filter(([p, f]) => hit(p) || hit(f.text)).slice(0, lim)
+-        .map(([p, f]) => ({ path: p, updatedBy: f.updatedBy, updatedAt: f.updatedAt, excerpt: f.text.slice(0, 200) })),
++      // Task #641: a migrated (ref) record has no text to search or
++      // excerpt — it matches on its path only, and no excerpt is faked.
++      files: Object.entries(this.state.files).filter(([p, f]) => hit(p) || (typeof f.text === 'string' && hit(f.text))).slice(0, lim)
++        .map(([p, f]) => ({ path: p, updatedBy: f.updatedBy, updatedAt: f.updatedAt, ...(typeof f.text === 'string' ? { excerpt: f.text.slice(0, 200) } : {}) })),
+     };
+   }
+ 
+@@ -1301,7 +1391,9 @@
+     this._requireAgent(by, token);
+     await this.getCapsule(slug, { create: true, by, token });
+     const pth = this._capsulePath(slug);
+-    const cur = this.state.files[pth].text;
++    // Task #641: resolve through the ref-aware reader, so a migrated
++    // capsule stays editable instead of crashing on undefined .text.
++    const cur = await this._resolveFileText(this.state.files[pth], pth);
+     const SECTIONS = ['State', 'Decisions (locked)', 'Next', 'Session log'];
+     if (!SECTIONS.includes(section)) throw new Error(`section must be one of: ${SECTIONS.join(' | ')}`);
+     const marker = `## ${section}`;
+@@ -1316,7 +1408,9 @@
+       : `\n\n${String(text).trim()}\n`;
+     const updated = cur.slice(0, afterHead) + entry + tail.replace(/^\n+/, tail ? '\n' : '');
+     const prev = this.state.files[pth];
+-    this.state.files[pth] = { text: updated.endsWith('\n') ? updated : updated + '\n', updatedBy: by, updatedAt: now(), history: [...(prev.history || []), { text: prev.text, updatedBy: prev.updatedBy, updatedAt: prev.updatedAt }].slice(-10) };
++    // Task #641: snapshot the previous entry as-is (a ref record stays a
++    // ref record in history); the new record is plain text only.
++    this.state.files[pth] = { text: updated.endsWith('\n') ? updated : updated + '\n', updatedBy: by, updatedAt: now(), history: [...(prev.history || []), asHistoryEntry(prev)].slice(-10) };
+     this._touch('files');
+     this._event('capsule.update', by, `${by} updated capsule ${slug} [${section}]`, { capsule: slug });
+     await this._save();
+@@ -1456,7 +1550,15 @@
+  *  messages trim at 10k, events at 5k), so every export made by v0.5.0–0.5.3
+  *  still validates. Unknown EXTRA top-level keys stay allowed on purpose:
+  *  rejecting them would break forward compatibility with newer exports for
+- *  no safety gain — the known keys are all typed here. */
++ *  no safety gain — the known keys are all typed here.
++ *
++ *  Task #641: a file entry may instead be a migrated reference record
++ *  {ref, sha256, bytes, migratedAt?} (see isFileRefRecord) — no text, but
++ *  a bare sidecar filename, a 64-hex sha256 of the migrated bytes, and
++ *  their byte count. A record carrying BOTH text and ref fields validates
++ *  as text: text wins everywhere, the ref is ignored. History entries are
++ *  NOT validated here (they never were): a ref entry inside a file's
++ *  history is preserved as-is by putFile/updateCapsule. */
+ const SNAPSHOT_CAPS = { agents: 10_000, messages: 100_000, tasks: 100_000, events: 100_000, files: 10_000 };
+ const isStateObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+ export function validateSnapshot(s) {
+@@ -1483,7 +1585,12 @@
+   for (const name of fileNames) {
+     if (RESERVED_FILE_NAMES.has(name)) return `files may not use reserved name: ${name}`;
+     const f = s.files[name];
+-    if (!isStateObject(f) || typeof f.text !== 'string') return `file ${name} must be an object with string text`;
++    // Task #641: a migrated reference record is valid without text; a
++    // record with both validates as text (text wins, ref ignored).
++    if (!isStateObject(f)) return `file ${name} must be an object with string text or a migrated reference`;
++    if (typeof f.text === 'string') continue;
++    if (isFileRefRecord(f)) continue;
++    return `file ${name} must be an object with string text or a migrated reference {ref, sha256, bytes}`;
+   }
+   if (s.context !== undefined && s.context !== null && !isStateObject(s.context)) return 'context must be an object or null';
+   return null;

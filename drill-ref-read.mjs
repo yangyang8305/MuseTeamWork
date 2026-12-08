@@ -1,0 +1,35 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+const CORE = process.argv[2];
+const { createBus, JournalStore, validateSnapshot } = await import(CORE);
+const dir = '/home/radxa/ref-drill';
+const state = JSON.parse(fs.readFileSync(path.join(dir, 'ghostbus-data.json'), 'utf8'));
+const v = validateSnapshot(state);
+console.log('validate:', v === null ? 'OK' : ('FAIL ' + v));
+if (v !== null) process.exit(2);
+const files = Object.entries(state.files);
+const refs = files.filter(([, f]) => typeof f.ref === 'string');
+const texts = files.filter(([, f]) => typeof f.text === 'string');
+console.log('files total', files.length, 'ref', refs.length, 'text', texts.length);
+const store = new JournalStore(path.join(dir, 'ghostbus-data.json'));
+const bus = await createBus(store, {}, {});
+const tasks = await bus.listTasks({});
+console.log('listTasks total', tasks.length ?? tasks.tasks?.length ?? JSON.stringify(tasks).slice(0, 120));
+const listed = await bus.listFiles();
+const listedRefs = listed.filter((f) => f.migrated);
+console.log('listFiles total', listed.length, 'migrated', listedRefs.length);
+let ok = 0;
+for (const [p, f] of refs.slice(0, 3)) {
+  const got = await bus.getFile(p);
+  const raw = fs.readFileSync(path.join(dir, 'sidecars', f.ref));
+  const sha = crypto.createHash('sha256').update(raw).digest('hex');
+  const match = got.text === raw.toString('utf8') && got.sha256 === sha && got.bytes === raw.length && got.migrated === true;
+  console.log('getFile', p, 'bytes', got.bytes, 'match', match);
+  if (match) ok++;
+}
+const plain = texts[0];
+const g2 = await bus.getFile(plain[0]);
+console.log('getFile plain', plain[0], 'match', g2.text === plain[1].text);
+console.log('REF-READ-DRILL', ok === 3 && g2.text === plain[1].text ? 'PASS' : 'FAIL');
+process.exit(0);

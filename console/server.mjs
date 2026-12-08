@@ -654,7 +654,8 @@ function renderTemplateBody(body, vars) {
 // 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
 // taskId 从标题里的 #数字取；例外见 alertFingerprint（任务 #425：用量突增
 // 指纹另带起止值 level:kind:agent:from-to；任务 #479：用量接近告警指纹
-// 另带当前 week_pct level:kind:agent:pct；任务 #482：用量到线告警指纹亦然）。
+// 另带当前 week_pct level:kind:agent:pct；任务 #482：用量到线告警指纹亦然；
+// 任务 #640：共享区文件数配额告警指纹另带当前文件数 level:kind:agent:count）。
 function alertTaskId(a) {
   const m = String(a.title || "").match(/#(\d+)/);
   return m ? Number(m[1]) : null;
@@ -680,6 +681,13 @@ function alertFingerprint(a) {
   // 重新出现，同一数值指纹不变、不重复推、不重复记历史。其他 kind 不变。
   if (a.kind === "usage-line" && Number.isFinite(a.weekPct))
     fp += `:${a.weekPct}`;
+  // 任务 #640：共享区文件数配额告警指纹带当前文件数
+  // （如 critical:workspace-quota:console:1900）。旧做法（不带数值）下，
+  // 总管手动清掉 1900 个文件那条后文件数再涨（如 1950）指纹相同，也被
+  // visibleAlerts 隐藏、永不复现；带上计数后文件数变化是新指纹，可重新
+  // 出现，同一计数指纹不变、不重复推、不重复记历史。其他 kind 不变。
+  if (a.kind === "workspace-quota" && Number.isFinite(a.fileCount))
+    fp += `:${a.fileCount}`;
   return fp;
 }
 function readAlertsHistory() {
@@ -904,6 +912,17 @@ function sampleAlertsHistory(alerts, nowISO) {
     return { ok: false, error: e.message };
   }
 }
+// 任务 #639：告警历史采样的实时版——与 /api/alerts 同一套实时告警集，
+// 定时采样不再把过期快照告警记进历史；失败只记日志、不抛错。
+async function sampleAlertsHistoryLive(nowISO) {
+  try {
+    const { alerts } = await computeAlertsLive();
+    return sampleAlertsHistory(alerts, nowISO);
+  } catch (e) {
+    console.error("alert history live sample failed:", e.message);
+    return { ok: false, error: e.message };
+  }
+}
 // 任务 #318：在岗统计服务端定时采样：对当前各成员 lastSeen 做一次采样，
 // 沿用 appendHeartbeatSamples（与 /api/state 刷新时同一文件同一格式）。
 // 无参时读当前中转数据文件（定时器用，归档成员不采样）；传 agents/nowMs
@@ -1027,6 +1046,9 @@ function readDataCached() {
 // readDataCached 是同步函数，而 busCall 是异步的，所以实时分支不能塞进
 // readDataCached；改为下面这组异步函数，/api/state 经 buildStateLive 走实时分支，
 // 其余路径仍走同步快照。
+// 任务 #639：POST /api/review 的任务状态核对、GET /api/task、/api/alerts
+// 的任务/成员状态核对三处也改走同一 readDataLive 实时分支（见 applyReview、
+// taskTimelineLive、computeAlertsLive/buildAlertsLive）；其余路径仍走同步快照。
 // journalIsNewer：journal 文件存在且 mtimeMs 晚于快照文件 mtimeMs。
 // 无 journal 文件、或 journal 不比快照新（压实后快照已赶上）时，行为与原来一致，不调中转。
 function journalIsNewer() {
@@ -1645,18 +1667,37 @@ async function buildStateLive(urgencyFilter) {
   return buildStateFromData(await readDataLive(), urgencyFilter);
 }
 
-// 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期。
+// 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期、
+// 共享区文件数配额（#640）。
 // 阈值与 DESIGN.md 总管监督一致：成员 40 分钟没动静、领取后 30 分钟没更新、排队超 15 分钟；
 // 用量警戒线取 usage.json 的 alert_at_pct（80%）。
+// 任务 #640：共享区文件数配额——文件数取自中转数据 files 段的条目数
+// （与 bus_status 的 files 字段同一口径：state.files 的键数；computeAlerts
+// 已读入该数据，不另调 workspace_list_files、不新增网络调用）。
+// 上限与阈值取自服务端配置（与 GhostBus 服务端的 GHOSTBUS_MAX_FILES 保持
+// 一致；上限可能再调，不得写死）：
+//   GHOSTBUS_MAX_FILES（默认 2000）：文件数上限；
+//   GHOSTBUS_QUOTA_WARN_PCT（默认 80）：达上限 80% 时 warning；
+//   GHOSTBUS_QUOTA_CRIT_PCT（默认 95）：达上限 95% 时 critical。
+// 非法值（非数字、<= 0）回落到默认值。
+function quotaEnv(name, fallback) {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+const QUOTA_MAX_FILES = quotaEnv("GHOSTBUS_MAX_FILES", 2000);
+const QUOTA_WARN_PCT = quotaEnv("GHOSTBUS_QUOTA_WARN_PCT", 80);
+const QUOTA_CRIT_PCT = quotaEnv("GHOSTBUS_QUOTA_CRIT_PCT", 95);
 const SILENT_MS = 40 * 60 * 1000;
 const STUCK_MS = 30 * 60 * 1000;
 const QUEUED_MS = 15 * 60 * 1000;
 const LEASE_WARN_MS = 30 * 60 * 1000;
 // 任务 #309：只算当前告警集，不写历史（供 buildAlerts 与主动采样共用）。
-function computeAlerts() {
-  const d = readData();
+// 任务 #639：computeAlerts 抽成 computeAlertsFromData(d, usage)（纯函数，
+// 只算不读），同步 computeAlerts() 保持原行为（读快照）；新增
+// computeAlertsLive()（await readDataLive()）供 /api/alerts 走实时分支。
+// 告警阈值、排序与指纹口径（见 alertFingerprint）一律不变。
+function computeAlertsFromData(d, usage) {
   const now = Date.now();
-  const usage = readUsage();
   const alertAt = usage.alert_at_pct || 80;
   const alerts = [];
   const claimAt = {};
@@ -1741,13 +1782,42 @@ function computeAlerts() {
           detail: `${t.title}，领取者 ${t.claimedBy || t.assignee}`, at: t.claimExpiresAt });
     }
   }
+  // 任务 #640：共享区文件数配额告警——files 段条目数达上限 80% 时 warning、
+  // 95% 时 critical；低于阈值不报警。计数取 d.files 的键数（与 bus_status
+  // 的 files 字段同一口径：同一份 state.files；computeAlerts 已读入该数据，
+  // 不另调 workspace_list_files，/api/alerts 每次调用不新增中转往返）。
+  // agent 用 console（系统级告警，无归属成员）；计数进指纹（见
+  // alertFingerprint），清掉后计数再涨是新指纹、可重新出现，同一计数
+  // 指纹不变、不重复推（见 #425/#479 教训）。
+  const fileCount = Object.keys(d.files || {}).length;
+  const filePct = QUOTA_MAX_FILES > 0 ? (fileCount / QUOTA_MAX_FILES) * 100 : 0;
+  const filePct1 = Math.round(filePct * 10) / 10;
+  if (filePct >= QUOTA_CRIT_PCT)
+    alerts.push({ level: "critical", kind: "workspace-quota", agent: "console",
+      fileCount, fileMax: QUOTA_MAX_FILES, filePct: filePct1,
+      title: `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）已达上限 ${QUOTA_CRIT_PCT}%`,
+      detail: `文件数达上限的 ${filePct1}%，再涨 ${QUOTA_MAX_FILES - fileCount} 个文件即触顶（上限 ${QUOTA_MAX_FILES}）；请归档或迁出冷文件，见任务 #637`,
+      at: null });
+  else if (filePct >= QUOTA_WARN_PCT)
+    alerts.push({ level: "warning", kind: "workspace-quota", agent: "console",
+      fileCount, fileMax: QUOTA_MAX_FILES, filePct: filePct1,
+      title: `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）接近上限`,
+      detail: `文件数达上限的 ${filePct1}%，上限 ${QUOTA_MAX_FILES}；达 ${QUOTA_CRIT_PCT}% 时报 critical`,
+      at: null });
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
   // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]；
-  // 用量突增另带起止值、用量接近告警与用量到线告警另带当前 week_pct，见 alertFingerprint），
+  // 用量突增另带起止值、用量接近告警与用量到线告警另带当前 week_pct、
+  // 共享区文件数配额告警另带当前文件数，见 alertFingerprint），
   // 界面手动清除时直接用它调接口，不用再从标题里解析任务号。
   for (const a of alerts) a.fingerprint = alertFingerprint(a);
   return { alerts, alertAt, now };
+}
+function computeAlerts() {
+  return computeAlertsFromData(readData(), readUsage());
+}
+async function computeAlertsLive() {
+  return computeAlertsFromData(await readDataLive(), readUsage());
 }
 function buildAlerts() {
   applyUsageAutoPause();
@@ -1761,9 +1831,23 @@ function buildAlerts() {
     critical: visible.filter((a) => a.level === "critical").length,
     warning: visible.filter((a) => a.level === "warning").length, alerts: visible };
 }
+// 任务 #639：buildAlerts 的实时版——任务/成员状态取 readDataLive，
+// 其余逻辑（applyUsageAutoPause、visibleAlerts、updateAlertsHistory、
+// 返回形状）与同步版逐项一致；实时失败时 readDataLive 已回落快照。
+async function buildAlertsLive() {
+  applyUsageAutoPause();
+  const { alerts, alertAt, now } = await computeAlertsLive();
+  const visible = visibleAlerts(alerts);
+  updateAlertsHistory(visible, new Date(now).toISOString());
+  return { now: new Date(now).toISOString(), alert_at_pct: alertAt, count: visible.length,
+    critical: visible.filter((a) => a.level === "critical").length,
+    warning: visible.filter((a) => a.level === "warning").length, alerts: visible };
+}
 
-function taskTimeline(id) {
-  const d = readData();
+// 任务 #639：taskTimeline 抽成 taskTimelineFromData(d, id)（纯函数），
+// 同步 taskTimeline(id) 保持原行为（读快照）；新增 taskTimelineLive(id)
+// （await readDataLive()）供 GET /api/task 走实时分支，返回形状不变。
+function taskTimelineFromData(d, id) {
   const t = (d.tasks || []).find((x) => x.id === id);
   if (!t) return null;
   let claimedAt = null;
@@ -1786,6 +1870,12 @@ function taskTimeline(id) {
     workSecs: (claimedAt && t.status === "done") ? Math.round((Date.parse(t.updatedAt) - Date.parse(claimedAt)) / 1000) : null,
     events, messages,
     comments: (t.comments || []).map((c) => ({ by: c.by ?? null, body: c.body ?? "", at: c.at ?? null })) };
+}
+function taskTimeline(id) {
+  return taskTimelineFromData(readData(), id);
+}
+async function taskTimelineLive(id) {
+  return taskTimelineFromData(await readDataLive(), id);
 }
 
 // 任务搜索：GET /api/tasks?agent=&q=
@@ -2936,7 +3026,9 @@ async function applyReview(id, decision, by, note) {
   if (decision === "rejected" && !String(note || "").trim()) {
     return { id: outId, ok: false, deduped: false, error: "rejected needs a reason", rec: null };
   }
-  const d = readData();
+  // 任务 #639：任务状态核对改走实时分支——快照旧、任务已完成时评审放行；
+  // 实时失败时 readDataLive 已回落快照，核对退回快照值。
+  const d = await readDataLive();
   const t = (d.tasks || []).find((x) => x.id === numId);
   if (!t || t.status !== "done") {
     return { id: outId, ok: false, deduped: false, error: "task not done", rec: null };
@@ -3319,8 +3411,18 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ audit: listAudit(Number(url.searchParams.get("limit"))) }));
   }
   if (url.pathname === "/api/alerts") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(buildAlerts()));
+    // 任务 #639：journal 比快照新时 buildAlertsLive 走实时分支覆盖任务/
+    // 成员状态；实时失败时 readDataLive 已回落快照，此处再兜底一次同步
+    // buildAlerts，/api/alerts 返回形状不变。
+    buildAlertsLive().then((al) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(al));
+    }).catch((e) => {
+      console.error("console live alerts failed, falling back to snapshot:", e.message);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(buildAlerts()));
+    });
+    return;
   }
   // 告警历史与静默（任务 #245）。
   if (url.pathname === "/api/alerts/history" && req.method === "GET") {
@@ -3402,10 +3504,20 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === "/api/task") {
-    const tl = taskTimeline(Number(url.searchParams.get("id")));
-    if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(tl));
+    // 任务 #639：journal 比快照新时 taskTimelineLive 走实时分支；实时失败
+    // 回落同步 taskTimeline，形状不变。
+    taskTimelineLive(Number(url.searchParams.get("id"))).then((tl) => {
+      if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(tl));
+    }).catch((e) => {
+      console.error("console live task failed, falling back to snapshot:", e.message);
+      const tl = taskTimeline(Number(url.searchParams.get("id")));
+      if (!tl) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(tl));
+    });
+    return;
   }
   // 成员详情（任务 #248）：name 不存在回 404。
   // memberDetail 为异步（#477：snapshots 需读 fleet-ws），失败只影响
@@ -4148,6 +4260,10 @@ const server = http.createServer((req, res) => {
 });
 // 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
 // 直接运行（node server.mjs）时行为不变。
+// 任务 #639：导出实时分支供 tests/test_console_live_read_v3.mjs 断言，
+// 以及评审与任务轨迹的单项函数；其余导出与 v68 相同。
+export { applyReview, taskTimeline, taskTimelineLive, taskTimelineFromData,
+  computeAlertsLive, computeAlertsFromData, buildAlertsLive, sampleAlertsHistoryLive };
 export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, updateAlertsHistory,
   alertFingerprint, alertTaskId, listAlertsHistory, clearAlert, visibleAlerts,
   soulDispatchBody, soulView, wsSearch,
@@ -4172,7 +4288,7 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   // 任务 #309：同一节拍里先做一次告警历史采样（sampleAlertsHistory），
   // 再跑自动改派；不新增进程与触发器。
   const autoReassignTimer = setInterval(() => {
-    sampleAlertsHistory();
+    sampleAlertsHistoryLive(); // 任务 #639：定时采样走实时告警集，不再记过期快照告警
     sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
     runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
     runUsageAutoNudge().catch((e) => console.error("usage auto-nudge check failed:", e.message));

@@ -30,6 +30,9 @@
   suite（套件名）、total（总数）、passed（通过）、failed（失败）、
   skipped（跳过）、elapsed_seconds（耗时秒）、timestamp（UTC ISO 8601）、
   exit_code（该套命令退出码）。子集跑或异常时另有可选 note 字段说明。
+  python 套件有失败时另有 failed_tests 字段：unittest 输出里
+  FAIL:/ERROR: 行提取的失败用例名清单（全过时无该字段）；只改摘要，
+  不改计数口径（任务 #636）。
 计数来源：unittest 取最后一个 "Ran N tests" 及其后的 OK/FAILED 行
 （任务 #605：旧版取首个，子集跑时测试自身的打桩输出会抢先）；
 node --test 取结尾的计数行，TAP 式（"# tests N"）与 Node 24 默认
@@ -80,6 +83,9 @@ REQUIRED_FIELDS = ("suite", "total", "passed", "failed", "skipped",
 _UNIT_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
 _UNIT_FAILED = re.compile(r"^FAILED \(([^)]*)\)", re.M)
 _UNIT_OK = re.compile(r"^OK(?: \(([^)]*)\))?", re.M)
+# unittest 失败详情段的段首行（任务 #636）：
+# "FAIL: test_foo (tests.test_x.TestX)" / "ERROR: test_bar (...)"。
+_UNIT_FAIL_NAME = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
 _NODE_COUNT = re.compile(
     r"^[#\u2139] (tests|pass|fail|skipped|cancelled|todo) (\d+)", re.M)
 
@@ -98,6 +104,36 @@ def _kv_pairs(fragment):
     return out
 
 
+def _failed_test_names(text, runs):
+    """Failed test names from the last run block's FAIL:/ERROR: lines.
+
+    In unittest output the FAIL:/ERROR: detail sections print after
+    the tests finish and before the final 'Ran N tests' line. Only the
+    segment after the previous block's summary line (the last OK/FAILED
+    line before the final 'Ran N tests' line, if any) is read, so an
+    earlier look-alike block echoed by a stub test cannot leak stale
+    names in. The summary search is bounded to the text before the
+    final 'Ran' line: an unbounded search could match the final
+    summary line itself and push the segment start past the detail
+    sections. Returns names in first-seen order, deduplicated; the
+    name keeps its class qualifier, e.g.
+    'test_foo (tests.test_x.TestX)'.
+    """
+    last = runs[-1]
+    head = text[:last.start()]
+    summaries = list(_UNIT_FAILED.finditer(head)) + list(
+        _UNIT_OK.finditer(head))
+    start = max((m.end() for m in summaries), default=0)
+    seen = set()
+    names = []
+    for name in _UNIT_FAIL_NAME.findall(text[start:last.start()]):
+        name = name.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
 def parse_unittest_output(text):
     """Parse unittest discover output -> counts dict, or None if unparseable.
 
@@ -106,7 +142,11 @@ def parse_unittest_output(text):
     failures + errors, skipped from that line. Taking the last block
     matters: a test run's own output may contain earlier look-alike
     summary blocks (e.g. stub tests echoing fake summaries), only the
-    trailing block is the real result.
+    trailing block is the real result. When the last block has
+    failures, the dict also carries 'failed_tests': the failing test
+    names taken from that block's FAIL:/ERROR: lines (task #636);
+    when nothing failed the key is absent, so the counts shape is
+    unchanged for passing runs.
     """
     text = text or ""
     runs = list(_UNIT_RAN.finditer(text))
@@ -126,8 +166,13 @@ def parse_unittest_output(text):
         kv = _kv_pairs(ok.group(1) or "") if ok.group(1) else {}
         n_failed = 0
         skipped = kv.get("skipped", 0)
-    return {"total": total, "passed": total - n_failed - skipped,
-            "failed": n_failed, "skipped": skipped}
+    counts = {"total": total, "passed": total - n_failed - skipped,
+              "failed": n_failed, "skipped": skipped}
+    if n_failed:
+        names = _failed_test_names(text, runs)
+        if names:
+            counts["failed_tests"] = names
+    return counts
 
 
 def parse_node_output(text):

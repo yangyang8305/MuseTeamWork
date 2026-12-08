@@ -2,7 +2,11 @@
 """Tests for archive-cold-data.py (GhostBus task #631).
 
 Run:  python3 -m unittest discover -s tests -v
-       (from the task-631 directory; stdlib only, no pytest needed)
+       (from the task-637 directory; stdlib only, no pytest needed)
+
+Copied into task #637 as the regression suite for the expanded
+script: all 16 of these must still pass alongside the new
+test_archive_apply.py tests.
 
 Field facts the tests pin down (core.mjs v0.7.0 + live data):
   * events carry their time in `at` only (#559 lesson);
