@@ -1110,6 +1110,62 @@ const _liveCache = { headSeq: -1, journalMtimeMs: -1, journalSize: -1, data: nul
 function clearLiveCache() {
   _liveCache.headSeq = -1; _liveCache.journalMtimeMs = -1; _liveCache.journalSize = -1; _liveCache.data = null;
 }
+// 任务 #675：实时收件箱改读 journal 合并，不再调 bus_inbox。
+// 背景：readDataLive 每 4 分钟调 bus_inbox（agent chovy），因 console 号
+// 令牌调不动 chovy 的收件箱必定抛 AGENT_AUTH，messages 只能回落快照
+// base.messages；快照只在压实才重写，安静期可滞后数小时。journal 文件
+// （DATA_FILE + ".journal"，与 journalIsNewer 同一文件、控制台同机可读）
+// 里有 messages.add 全文记录。修法：直接读 journal，把 messages.add 按
+// id 去重合并进 base.messages。journal 缺失/读失败/任一行解析失败时
+// 返回 null，调用方回落快照 messages 并记一条可见日志；其余三路
+// （agents/tasks/sync）与回落口径不变。绝不把 chovy 的令牌给 console，
+// 也不改 bus_inbox 的 agent——bus_inbox 不再被 readDataLive 调用。
+// journal 是 NDJSON 增量记录（见 #627 core.mjs JournalStore）：首行可能
+// 是 {v:1, base} 头；每条记录 {v:1, gen, a:{messages:{add:[...]}}}。
+// 只取 messages.add；patch/del/set 不参与合并（新增消息只走 add）。
+function readJournalMessages() {
+  let text;
+  try { text = fs.readFileSync(DATA_FILE + ".journal", "utf8"); }
+  catch { return null; }
+  const adds = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { return null; }
+    if (!rec || typeof rec !== "object") return null;
+    if (rec.gen === undefined && rec.base !== undefined) continue; // journal 头
+    const add = rec.a && rec.a.messages && rec.a.messages.add;
+    if (add === undefined) continue;
+    if (!Array.isArray(add)) return null;
+    for (const m of add) if (m && typeof m === "object") adds.push(m);
+  }
+  return adds;
+}
+function msgTime(m) {
+  const t = Date.parse(m && m.createdAt ? m.createdAt : 0);
+  return Number.isFinite(t) ? t : 0;
+}
+function mergeJournalMessages(baseMessages, journalAdds) {
+  const byId = new Map();
+  const noId = [];
+  const put = (m) => {
+    if (!m || typeof m !== "object") return;
+    const id = m.id;
+    if (id === undefined || id === null) { noId.push(m); return; }
+    byId.set(String(id), m); // journal 版后到，覆盖快照版同 id
+  };
+  for (const m of Array.isArray(baseMessages) ? baseMessages : []) put(m);
+  for (const m of journalAdds) put(m);
+  const merged = [...byId.values(), ...noId];
+  merged.sort((a, b) => {
+    const t = msgTime(a) - msgTime(b);
+    if (t !== 0) return t;
+    const ia = typeof a.id === "number" ? a.id : String(a.id ?? "");
+    const ib = typeof b.id === "number" ? b.id : String(b.id ?? "");
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  });
+  return merged.slice(-50); // 与 bus_inbox 缺省 limit 50 一致，取最新 50 条
+}
 // 任务 #635（#634 返工）：四个实时调用改为各自独立失败。#634 把四个调用包在
 // 一个 Promise.all 里，任一失败整体回落快照；但生产上 bus_inbox（agent chovy）
 // 用 console 号令牌必定抛 AGENT_AUTH（core _inbox 812 行调 _requireAgent，
@@ -1119,6 +1175,8 @@ function clearLiveCache() {
 // 回落到快照的 base.messages，agents / tasks / seq 仍用实时数据。
 // 绝不把 chovy 的令牌给 console，也绝不把 bus_inbox 的 agent 改成 console
 //（v67 第 50 行注释：初版用 console 号 bus_inbox 曾把 /api/state 的全量收件箱改坏过）。
+// 任务 #675：bus_inbox 一路彻底拿掉，messages 改读 journal 合并（见上
+// readJournalMessages / mergeJournalMessages）；其余三路与回落口径不变。
 async function readDataLive() {
   const base = readDataCached();
   if (!journalIsNewer()) return base;
@@ -1127,24 +1185,14 @@ async function readDataLive() {
       && _liveCache.journalSize === jst.size) {
     return _liveCache.data; // headSeq 键控：journal 未变即 headSeq 未变，不重复调中转
   }
-  // 任务 #635：四个实时调用改为各自独立失败（Promise.allSettled）。
+  // 任务 #635：实时调用改为各自独立失败（Promise.allSettled）。
   // agents / tasks / sync 三者仍是必需的——三者任一失败或形状不对，
-  // 整体回落快照；bus_inbox 单独失败时，只把 messages 回落到快照的
-  // base.messages，agents / tasks / seq 仍用实时数据。
-  // 背景：生产上 bus_inbox(agent chovy) 必定抛 AGENT_AUTH（中转
-  // _requireAgent 要求令牌与被读 agent 匹配，console 号令牌调不动
-  // chovy 的收件箱）；#634 把四个调用包在一个 Promise.all 里，任一
-  // 失败整体回落，等于每次都回落快照。绝不把 chovy 的令牌给 console，
-  // 也绝不把 agent 改成 console（见 v67 第 50 行注释）。
+  // 整体回落快照。任务 #675：bus_inbox 不再调用（生产上它用 console 号
+  // 令牌必定抛 AGENT_AUTH，见上），messages 改读 journal 合并。
   try {
-    const [agentsR, tasksR, inboxR, syncR] = await Promise.allSettled([
+    const [agentsR, tasksR, syncR] = await Promise.allSettled([
       busCall("bus_agents", { agent: CONSOLE_AGENT }),
       busCall("bus_list_tasks", { agent: CONSOLE_AGENT }),
-      // 任务书指定 agent chovy：chovy 号的收件箱（发给 chovy 的、广播、
-      // chovy 自己发出的）覆盖 messages。markRead:false：/api/state 刷新
-      // 不得把别人的消息标为已读；limit 50 与 bus_inbox 缺省一致。
-      // 生产上此调用会因 AGENT_AUTH 失败（见上），失败时只 messages 回落快照。
-      busCall("bus_inbox", { agent: "chovy", markRead: false, limit: 50 }),
       // 只取 headSeq（seq 字段）；最近事件不覆盖 events 列表，见下。
       busCall("bus_sync", { agent: CONSOLE_AGENT,
         sinceSeq: typeof base.seq === "number" ? base.seq : 0, limit: 25 }),
@@ -1168,12 +1216,15 @@ async function readDataLive() {
       console.error("console live read failed (live tasks incomplete), falling back to snapshot");
       return base;
     }
-    // bus_inbox 单独失败时只 messages 回落快照（#635）：agents / tasks / seq 仍用实时数据。
-    const messages = (inboxR.status === "fulfilled" && inboxR.value && Array.isArray(inboxR.value.messages))
-      ? inboxR.value.messages : base.messages;
-    if (inboxR.status !== "fulfilled") {
-      console.error("console live inbox failed, messages fall back to snapshot:",
-        inboxR.reason?.message || "bad shape");
+    // 任务 #675：messages 改读 journal 合并（不再调 bus_inbox）。
+    // journal 缺失/解析失败时只 messages 回落快照并记一条可见日志，
+    // agents / tasks / seq 仍用实时数据；合并走现有 _liveCache，journal
+    // mtime/size 未变时本函数开头即命中缓存，不重复解析。
+    const journalAdds = readJournalMessages();
+    const messages = journalAdds === null
+      ? base.messages : mergeJournalMessages(base.messages, journalAdds);
+    if (journalAdds === null) {
+      console.error("console live inbox journal failed, messages fall back to snapshot");
     }
     // 任务 #661：bus_sync 返回的 events 是快照 seq 之后的缺口事件（自 base.seq 起，
     // 限 25 条），此前被丢弃，只取 headSeq。快照事件滞后时，#599 问询关卡与本次预取消
