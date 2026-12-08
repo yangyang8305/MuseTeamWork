@@ -2,6 +2,10 @@
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
   fleet_send.py task [--force] [--deliverables <path[,path...]>] <assignee> <title> <body...>
+  选项（--force、--deliverables）必须写在成员名之前；成员名之后
+  出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
+  （任务 #628：#623 事故——位置参数之后的 --title/--body 被静默
+  当成标题与正文建出畸形任务）。
   --deliverables 可重复，值是拟交付的仓库相对路径；派发前查重，
   已存在则拒绝建任务（exit 6），--force 可越过。
   任务 #571：交付文件名查重之外再加一层标题/主题查重：从标题提
@@ -38,7 +42,14 @@
   exit_code（派发调用最终退出码，成功 0、建任务失败 1）。
   守门拦截的调用仍不写日志（沿用 #590 行为，标题截断套件
   有此断言）：日志行覆盖的是走到建任务一步的调用，其 guards
-  为放行三道守门的返回信息。"""
+  为放行三道守门的返回信息。
+  任务 #628：防串位——task 的选项解析只处理成员名之前的
+  --flag，位置参数之后出现的 --title/--body 曾被静默当成标题
+  与正文建出畸形任务（#623）。现解析完位置参数后，若标题或
+  正文以 -- 开头则拒绝建任务并打印正确用法（exit 非零）；
+  --help 与各用法行写明正确格式与“选项必须在成员名之前”。
+  只动 task 参数解析与用法说明，不动守门、查重、标题截断与
+  派发调用。"""
 import json
 import os
 import re
@@ -725,39 +736,81 @@ def append_dispatch_log(record):
                             DISPATCH_LOG_GITIGNORE_LINE, record)
 
 
+# ---- task 参数解析防串位（任务 #628）----
+# 背景：#623 事故——fleet_send.py task 的选项解析只处理成员名
+# 之前的 --flag，位置参数之后出现的 --title/--body 被静默当成
+# 标题与正文建出畸形任务。现把解析抽成 parse_task_args：选项只
+# 在成员名之前解析；解析完位置参数后，若标题或正文以 -- 开头
+# 则拒绝建任务（SystemExit，exit 非零），不走到任何守门与建任
+# 务调用；--help 与各用法行写明正确格式与“选项必须在成员名之前”。
+USAGE = """用法：
+  fleet_send.py msg <成员> <正文...>
+  fleet_send.py task [--force] [--deliverables <路径,...>] <成员> <标题> <正文>
+  fleet_send.py --help
+选项（--force、--deliverables）必须写在成员名之前；成员名之后
+出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。"""
+TASK_USAGE = (
+    "用法：fleet_send.py task [--force] "
+    "[--deliverables <路径,...>] <成员> <标题> <正文>\n"
+    "选项（--force、--deliverables）必须写在成员名之前；"
+    "成员名之后出现的 --flag 不会被当作选项，"
+    "标题或正文以 -- 开头时拒绝建任务。")
+
+
+def parse_task_args(args):
+    """解析 task 子命令参数，返回
+    (force, deliverables, assignee, title, body)。
+
+    用法错误时 raise SystemExit（exit 非零），并打印正确用法；
+    其中标题或正文以 -- 开头时直接拒绝，绝不继续建任务。
+    --help 在成员名之前出现时打印用法并 exit 0。
+    """
+    force = False
+    deliverables = []
+    while args and args[0].startswith("--"):
+        flag = args[0]
+        if flag == "--force":
+            force = True
+            args = args[1:]
+        elif flag == "--deliverables":
+            if len(args) < 2:
+                raise SystemExit(
+                    "usage: --deliverables 需要至少一个路径")
+            deliverables.extend(p for p in args[1].split(",") if p)
+            args = args[2:]
+        elif flag.startswith("--deliverables="):
+            deliverables.extend(
+                p for p in flag.split("=", 1)[1].split(",") if p)
+            args = args[1:]
+        elif flag == "--help":
+            print(USAGE)
+            raise SystemExit(0)
+        else:
+            raise SystemExit(f"未知选项：{flag}\n{TASK_USAGE}")
+    if len(args) < 3:
+        raise SystemExit(TASK_USAGE)
+    assignee, title, body = args[0], args[1], " ".join(args[2:])
+    if title.startswith("--") or body.startswith("--"):
+        raise SystemExit(
+            "错误：选项（--force、--deliverables）必须写在成员名之前；"
+            f"标题或正文以 -- 开头（标题={title!r}），拒绝建任务。\n"
+            f"{TASK_USAGE}")
+    return force, deliverables, assignee, title, body
+
+
 def main(argv):
+    if len(argv) < 2 or argv[1] in ("--help", "-h", "help"):
+        print(USAGE)
+        raise SystemExit(0)
     cmd = argv[1]
     if cmd == "msg":
         to, body = argv[2], " ".join(argv[3:])
         print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
                          ensure_ascii=False))
     elif cmd == "task":
-        args = argv[2:]
-        force = False
-        deliverables = []
-        while args and args[0].startswith("--"):
-            flag = args[0]
-            if flag == "--force":
-                force = True
-                args = args[1:]
-            elif flag == "--deliverables":
-                if len(args) < 2:
-                    raise SystemExit(
-                        "usage: --deliverables 需要至少一个路径")
-                deliverables.extend(p for p in args[1].split(",") if p)
-                args = args[2:]
-            elif flag.startswith("--deliverables="):
-                deliverables.extend(
-                    p for p in flag.split("=", 1)[1].split(",") if p)
-                args = args[1:]
-            else:
-                raise SystemExit(f"未知选项：{flag}，用法：fleet_send.py task "
-                                 "[--force] [--deliverables <路径,...>] "
-                                 "<成员> <标题> <正文>")
-        if len(args) < 3:
-            raise SystemExit("usage: fleet_send.py task [--force] "
-                             "[--deliverables <路径,...>] <成员> <标题> <正文>")
-        assignee, title, body = args[0], args[1], " ".join(args[2:])
+        # 任务 #628：参数解析（含防串位）抽到 parse_task_args，
+        # 标题/正文以 -- 开头时在解析阶段即拒绝，不走到守门与建任务。
+        force, deliverables, assignee, title, body = parse_task_args(argv[2:])
         blocked, info = usage_guard(assignee)
         if blocked and not force:
             print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
@@ -904,7 +957,7 @@ def main(argv):
                           "deliverables_checked": deliverables,
                           **title_info} | created, ensure_ascii=False))
     else:
-        raise SystemExit("usage: fleet_send.py msg|task [--force] [--deliverables <路径,...>] ...")
+        raise SystemExit(f"未知子命令：{cmd}\n{USAGE}")
 
 
 if __name__ == "__main__":

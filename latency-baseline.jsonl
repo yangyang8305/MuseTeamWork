@@ -37,3 +37,7 @@
 {"at": "2026-12-07T21:17:32Z", "bus_ms": 5378.7, "console_ms": 1245.3, "connect_tls_ms": 266.7, "mcp_ms": 5112.0, "console_http_ms": 1245.3}
 {"at": "2026-12-07T23:20:02Z", "bus_ms": 1796.9, "console_ms": 1145.8, "connect_tls_ms": 256.7, "mcp_ms": 1540.2, "console_http_ms": 1145.8}
 {"at": "2026-12-08T00:56:30Z", "bus_ms": 1894.5, "console_ms": 1239.7, "connect_tls_ms": 223.7, "mcp_ms": 1670.9, "console_http_ms": 1239.7}
+{"at": "2026-12-08T01:57:03Z", "bus_ms": 2672.2, "console_ms": 956.3, "connect_tls_ms": 238.2, "mcp_ms": 2434.0, "console_http_ms": 956.3}
+{"at": "2026-12-08T02:05:13Z", "bus_ms": 467.4, "console_ms": 960.2, "connect_tls_ms": 251.1, "mcp_ms": 216.2, "console_http_ms": 960.2}
+{"at": "2026-12-08T02:05:27Z", "bus_ms": 482.3, "console_ms": 936.1, "connect_tls_ms": 251.0, "mcp_ms": 231.2, "console_http_ms": 936.1}
+{"at": "2026-12-08T02:05:40Z", "bus_ms": 462.3, "console_ms": 946.7, "connect_tls_ms": 240.9, "mcp_ms": 221.4, "console_http_ms": 946.7}

@@ -2710,3 +2710,26 @@
 - 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。三号心跳在走（worker-01 lastSeen 01:03:32Z 前后、worker-02 01:05:37Z，均为任务完成时采样）。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-08 10:49–11:2x JST，fleet-build-watch 轮，每小时一轮；主人 10:05 下令改回每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v103.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v104.md 清单。
+- 本机 VM 本轮初又重启过（uptime 12 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过。
+- 轮次开头验收：上一轮 09:49 派出的 #617/#619/#620/#622/#624/#625/#626 均已在 09:49 轮内过审；本轮开头 open 0，无遗留待验收任务。
+- 本轮新派三件（守门均通过）：
+  - #627（GhostBus 启用 JournalStore，worker-01）：本轮内完成并过审——四文件取回核对（patch 938 字节 sha256 0dd304dd…、http-server.mjs 3789 字节 sha256 abcb4db6…、tests/test_journalstore.mjs 10149 字节 sha256 dc06b650…、DEPLOY.md 5430 字节 sha256 b5345e5f…）；patch 对基线干净应用，应用后与交付 http-server.mjs 逐字节一致；node --check 通过；新测试总管独立复跑 8/8。评审控制台单件 200，中转一条过审留言。
+  - #628（fleet_send.py 派发参数防串位，worker-02）：本轮内完成并过审——两文件取回核对（fleet_send.py 46991 字节 sha256 f7c7e403…、tests/test_fleet_send_arg_guard.py 7382 字节 sha256 7efa3f69…）；与 v609 基线 diff 109 行只动 task 参数解析与用法说明；新测试总管独立复跑 8/8；真实误用 --title/--body 在成员名之后各一次，均 exit 1 且不建任务（任务总数仍 629）。评审控制台单件 200，中转一条过审留言。新版已部署进仓库。
+  - #629（冒烟：fleet_ws.py 读 smoke-20261208f.txt 回写 sha256，worker-01）：本轮内完成并过审——总管经 fleet_ws.py put 源文件（53 字节，sha256 614febc0…，put 读回核对一致）；worker-01 回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256，源文件未改动；评审控制台单件 200，中转一条过审留言。
+- JournalStore 部署上线（总管上机，#627 DEPLOY.md 步骤）：部署前对照 bus_status（任务 629/消息 702/事件 4319）与 bus_slow_calls（最近慢调用 8–17 秒）；停 ghostbus（旧 PID 488742 退出）；再备份 ghostbus-data.json.bak-20261208-1104（99963759 字节）；上传补丁后 http-server.mjs（sha abcb4db6…，与交付一致），node --check 通过；重启后 active、新 PID 489469、8377 监听。现网验证：.journal 出现并随写操作增长（533→1369→2174 字节），快照 99963759 字节 mtime 不动；bus_status 三数无损（任务 629/消息 703/事件 4324，消息 +1 是评审留言、事件 +5 是评审与任务事件）；重启后 bus_slow_calls 0 条超 100ms（部署前 8–17 秒，慢调用日志随重启清空，0 条即重启后无一次服务端调用超 100ms）；#614 三段计时三笔：bus 467.4/482.3/462.3ms（部署前 2672.2ms）、mcp 216.2/231.2/221.4ms（部署前 2434.0ms）、console 936–960ms 无旗标、connect_tls 约 241–251ms 稳定。mcp 段回落到数百毫秒量级，队列验收达标。队列「GhostBus 启用 JournalStore」闭合。注：#617「慢在服务端一侧」的结论至此完全坐实——服务端执行从秒级回到百毫秒级，客户端 bus 耗时同步回落到 570ms 基线线内。
+- 本轮新功能推进三项：队列「GhostBus 启用 JournalStore」随 #627 过审与部署上线闭合；队列「fleet_send.py 派发参数防串位」随 #628 过审与部署闭合；新提「GhostBus 冷数据归档与大文件迁出」已写进 PRODUCT.md 队列（#626 方案路线二，P0，下轮按顺序推进）。
+- 冒烟测试（真实系统，本轮）：#629 已派发、完成并核对通过（评审在本轮内完成）；上轮冒烟 #624 在 09:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261208f.txt（53 字节）读回核对一致、经 fleet_ws.py get 读回回写文件内容即源 sha256。控制台 /api/state seq 与中转 headSeq 一致，数据是活的。
+- 派发日志核对：dispatch-log.jsonl 本轮三笔真实派发均有记录（#627/#628/#629，exit_code 0），全链路日志现网生效。
+- 镜像同步刷新：总管跑 mirror_sync --repo-dir . --apply --verify-fetch：已写入 3 个文件（tests/README.md、tests/run-summary.jsonl、tests/test_mirror_sync.py），错误 0，复核修改 0、缺失 0、未核实 0、相同 160；新增 47 全是 .pyc，按设计跳过。
+- 延迟基线新采样四笔进 latency-baseline.jsonl：部署前一笔 01:57:03Z bus 2672.2ms（超 2 倍线、回归旗标触发，定位到 mcp 段 2434.0ms）、console 956.3ms（无旗标）、connect_tls 238.2ms 稳定；部署后三笔 02:05:13/27/40Z bus 467.4/482.3/462.3ms、mcp 216.2/231.2/221.4ms，均无回归旗标。
+- 测试套件：本轮全套经 run_tests.py 跑，摘要三行已落盘 tests/run-summary.jsonl：Python 全套 574 项全过（160.1 秒），node verify 层 408 项全过 0 失败（19.7 秒），tests/ 桩合跑 330 项全过 0 失败 0 跳过（196.6 秒）。注：全套跑在本轮 #628 部署之前，Python 574 未含 #628 新测试 8 项——该 8 项已单独在新版上复跑 8/8，下轮全套计入后应为 582 项。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（worker-01 用量突增 2%→15% 等），0 critical，不推邮件。
+- 待审队列：pending 0（#627/#628/#629 均已过审）；#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 629，open 0，done 555，cancelled 74。headSeq 4324；控制台 seq 4324 与中转一致。
+- 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为新 PID 489469（JournalStore 版）。三号心跳在走（worker-01 lastSeen 02:01:28Z、worker-02 02:00:50Z，均为任务完成时采样）。轮末 round_check2（#544 版）9/9 全过（部署后复核）。
+- 附带教训（总管操作失误，已纠正）：基线文件放共享区时，总管先自己 base64 再用 fleet_file.py put，存成 .b64.b64 双后缀垃圾文件两件——已用 workspace_delete_file 删掉；正确做法是直接 put 原文，脚本自动存 .b64（fleet_file.py 文档已写明）。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
