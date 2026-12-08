@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Fleet state check: tasks, inbox, events, heartbeats. Usage: fleet_state.py [since_seq]"""
+"""Fleet state check: tasks, inbox, events, heartbeats. Usage: fleet_state.py [since_seq] [--full]
+
+--full: print inbox messages in full instead of the default 120-char preview.
+Without --full the inbox output format is unchanged (still truncated)."""
 import json
 import os
 import sys
@@ -42,7 +45,23 @@ def jst(s):
     return dt.astimezone(timezone.utc).strftime("%H:%M:%S") + "Z"
 
 
-since = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+def format_inbox_line(m, full=False):
+    """One inbox line: id, sender and time, then the body.
+
+    Default (full=False) keeps the long-standing format exactly: the body
+    is truncated to its first 120 characters. With full=True the whole
+    body is printed, untruncated.
+    """
+    body = m.get("body") or ""
+    if not full:
+        body = body[:120]
+    return (f"  #{m.get('id')} from {m.get('from')} at "
+            f"{jst(m.get('createdAt', ''))} :: {body}")
+
+
+_args = [a for a in sys.argv[1:] if a != "--full"]
+FULL = "--full" in sys.argv[1:]
+since = int(_args[0]) if _args else 0
 tasks = mcp("bus_list_tasks", {"agent": "chovy", "token": TOK})["tasks"]
 print(f"== tasks: {len(tasks)} total")
 open_tasks = [t for t in tasks if t["status"] in ("queued", "claimed")]
@@ -56,7 +75,7 @@ inbox = mcp("bus_inbox", {"agent": "chovy", "token": TOK})
 msgs = inbox.get("messages", inbox if isinstance(inbox, list) else [])
 print(f"== inbox latest 5:")
 for m in msgs[:5]:
-    print(f"  #{m.get('id')} from {m.get('from')} at {jst(m.get('createdAt',''))} :: {(m.get('body') or '')[:120]}")
+    print(format_inbox_line(m, full=FULL))
 try:
     ev = get(f"/api/events?limit=100")
     events = ev.get("events", [])
