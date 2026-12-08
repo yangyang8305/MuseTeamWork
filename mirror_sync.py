@@ -44,6 +44,10 @@ tests/README.md 合并（任务 #653，选方案 a 合并，不选方案 b 跳�
   回直接覆盖（旧行为）。只改写入这一步，不改比对计数与报告口径。
   任务 #668：新增行在仓库文本中前面的空行分隔符一并带上（空行不单独
   判重，只看追加点末尾是否已有空行），其余口径不变。
+  任务 #684：同轮次前缀判重（方案 a）：行首为“YYYY-MM-DD HH:MM 轮：”
+  的日志行按轮次前缀判重——共享区已有同前缀行时用新行原地替换旧行
+  （并清掉同前缀的其他重复行），而不是追加；不同轮次仍各保留一条。
+  空行分隔符行为（#668）不变。
 
 共享区访问（实时模式）：经 GhostBus MCP，凭证从环境变量或文件读：
   BUS_KEY / BUS_KEY_FILE（默认 ./relay-key.txt），
@@ -57,6 +61,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -70,6 +75,16 @@ B64_SUFFIX = ".b64"
 MERGE_APPEND_FILES = frozenset({"tests/README.md"})
 
 
+# 轮次前缀（任务 #684）：日志行行首形如“2026-12-09 06:49 轮：”。
+_ROUND_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2} 轮：)")
+
+
+def _round_prefix(line):
+    """取行首的轮次前缀（形如“2026-12-09 06:49 轮：”），没有则返回 None。"""
+    match = _ROUND_PREFIX_RE.match(line)
+    return match.group(1) if match else None
+
+
 def merge_append_log(mirror_text, repo_text):
     """合并追加式日志文件：共享区版本为基线，追加仓库侧多出的行。
 
@@ -81,6 +96,13 @@ def merge_append_log(mirror_text, repo_text):
     符当成“已在共享区”丢掉（真实 tests/README.md 的缺陷：镜像里已有空行，
     两行日志前的空行分隔符被判重未合入）。分隔符是否重复只看追加点：
     合并结果末尾已有空行时分隔符已在位，不再重复追加。
+    同轮次前缀判重（任务 #684，方案 a）：行首为“YYYY-MM-DD HH:MM 轮：”
+    的日志行按轮次前缀判重——共享区已有同前缀的行时，用新行原地替换旧
+    行而不是追加；若共享区里同前缀的行已有重复（短版与长版并存），替换
+    时一并清掉同前缀的其他行，合并后该轮次只剩一条。仓库行与共享区同
+    前缀行完全相同时也一样：保留该行，清掉同前缀的其他重复行。不同轮次
+    的行仍各保留一条；无轮次前缀的行仍按精确比对判重。空行分隔符行为
+    （#668）不变。
     末尾换行：任一侧以换行结尾则合并结果以换行结尾。
     只做行级并集：仓库侧删掉的行会从共享区基线里“复活”，这是追加式
     日志不丢记录的本意，不要用它表达有意的行删除。
@@ -88,11 +110,35 @@ def merge_append_log(mirror_text, repo_text):
     mirror_lines = mirror_text.splitlines()
     repo_lines = repo_text.splitlines()
     seen = set(mirror_lines)
-    extra = []
+    merged = list(mirror_lines)
     for i, line in enumerate(repo_lines):
         if line == "":
             # 空行只作其后新增行的分隔符，不单独追加（见 docstring）。
             continue
+        prefix = _round_prefix(line)
+        if prefix is not None:
+            # 同轮次前缀判重：共享区已有同前缀行时原地替换，不追加。
+            same = [k for k, old in enumerate(merged)
+                    if _round_prefix(old) == prefix]
+            if same:
+                if line in [merged[k] for k in same]:
+                    # 仓库行已是合并结果里的同前缀行：保留它，清掉同前缀
+                    # 的其他重复行（修复已存在的短版/长版并存）。
+                    keep = same[[merged[k] for k in same].index(line)]
+                    for k in reversed(same):
+                        if k != keep:
+                            seen.discard(merged[k])
+                            del merged[k]
+                    continue
+                # 新行替换旧行：替换首个同前缀行，清掉其余同前缀行。
+                first = same[0]
+                seen.discard(merged[first])
+                merged[first] = line
+                for k in reversed(same[1:]):
+                    seen.discard(merged[k])
+                    del merged[k]
+                seen.add(line)
+                continue
         if line in seen:
             continue
         seen.add(line)
@@ -104,13 +150,11 @@ def merge_append_log(mirror_text, repo_text):
             sep += 1
             j -= 1
         if sep:
-            merged = mirror_lines + extra
             trailing = 0
             while trailing < len(merged) and merged[-1 - trailing] == "":
                 trailing += 1
-            extra.extend([""] * max(0, sep - trailing))
-        extra.append(line)
-    merged = mirror_lines + extra
+            merged.extend([""] * max(0, sep - trailing))
+        merged.append(line)
     text = "\n".join(merged)
     if merged and (mirror_text.endswith("\n") or repo_text.endswith("\n")):
         text += "\n"

@@ -30,6 +30,9 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
   list 在 fleet-ws 失败时走中转；默认不走中转，--fallback-bus 下
   fleet-ws 成功时不调中转。取回成功后在 stderr 注明 "source: bus"，
   bytes/sha256 行照常打印；--sha256 核对在 fallback 路径同样生效。
+  其中 .b64 结尾的文件在 fallback 路径先 base64 解码再写盘与打印
+  （与 fleet-ws 路径同一口径），--sha256 核对对解码后字节生效；
+  解码失败明确报错退出，不写坏文件。
   两路都取不到时报错退出非零码；令牌值绝不打印、不出现在报错与输出里。
 
 行为：
@@ -289,6 +292,18 @@ def cmd_get(opener, base_url, token, path, out, expected_sha256,
         if not fallback_bus or ex.status != 404:
             raise
         body = bus_get_file(path)
+        if path.endswith(".b64"):
+            # 中转对 .b64 文件返回未解码的 base64 文本：先解码再写盘
+            # 与打印（与 fleet-ws 路径同一口径）；--sha256 核对随即
+            # 对解码后字节生效。解码失败明确报错，不写坏文件。
+            try:
+                body = base64.b64decode(b"".join(body.split()),
+                                        validate=True)
+            except ValueError:
+                raise FleetWsError(
+                    "get %s: fallback bus returned invalid base64 "
+                    "for .b64 file; refusing to write a bad file"
+                    % path)
         print("source: bus", file=sys.stderr)
     sha = hashlib.sha256(body).hexdigest()
     if expected_sha256 is not None and sha != expected_sha256.lower():

@@ -3157,3 +3157,25 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 round_check2 用量新鲜度 PASS，三号均新鲜，stale 空。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 07:49–08:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v124.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v125.md 清单。
+- 本机 VM 本轮初又重启过（uptime 12 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 4915，任务 683（open 0、done 607、cancelled 76），控制台 seq 4915 与中转一致，告警 2 条 warning、0 critical，待审 pending 0。
+- 轮次开头无遗留验收：06:49 轮结束时 open 0，无进行中任务。
+- 本轮新派三件（守门均通过；三件均在本轮内完成并过审）：
+  - #684（mirror_sync README 同轮次前缀改写去重修，worker-01）：06:49 轮缺陷，下轮派活修；基线共享区 mirror_sync-v684.py.b64（29036 字节，sha256 045810fb…，即仓库现行版，总管已核对一致）。修法 (a) 轮次前缀判重，同前缀替换旧行并清掉重复行。交付取回核对与任务结果逐字一致（mirror_sync.py 31529 字节 sha256 0e0a0d26…、测试 6256 字节 sha256 eb02be9a…）；与基线 diff 仅合并去重相关处（64 行）；新测试总管独立复跑 8/8、旧合并测试 50/50；旧版对照新测试 5 项失败（杀伤力证实）。部署为仓库现行版 mirror_sync.py 与 tests/test_mirror_sync_readme_prefix_dedup.py。控制台评审 200 过审。PRODUCT.md 队列本项与缺陷清单同名项划掉。
+  - #685（fleet_ws get --fallback-bus 取 .b64 文件解码，worker-02）：06:49 轮另记缺陷；基线共享区 fleet_ws-v685.py.b64（17402 字节，sha256 9615fdd8…，即仓库现行版）。交付取回核对与任务结果逐字一致（fleet_ws.py 18285 字节 sha256 c2b8ac0f…、测试 9011 字节 sha256 316885dc…）；与基线 diff 仅 fallback 解码相关处（17 行）；新测试总管独立复跑 7/7、既有 fallback 测试 8/8；现网新版 get fleet_ws-v685.py.b64 --fallback-bus 取回 17402 字节解码一致（修前返回 23204 字节未解码文本）。部署为仓库现行版 fleet_ws.py 与 tests/test_fleet_ws_fallback_b64.py。控制台评审 200 过审。PRODUCT.md 队列本项与缺陷清单同名项划掉。
+  - #686（冒烟，worker-01）：源文件 smoke-20261209h.txt（77 字节，sha256 ff9d8e60…），回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（64 字节，sha256 b2e96fb0…），源文件未改动；控制台评审 200 过审。
+- 本轮新发现与订正（见 PRODUCT.md 缺陷清单与队列）：
+  - 基线上传口径教训：本轮初总管先把预编码的 .b64 文本用 fleet_file.py put 上传，存成 mirror_sync-v684.py.b64.b64 / fleet_ws-v685.py.b64.b64 两件错文件；已用 workspace_delete_file（path 参数）删掉，改传原文、存为单层 .b64 基线，sha 与仓库现行版逐字一致。fleet_file.py put 传原文即存 .b64 名、内容仍为原文（.b64 名只是命名约定，fleet_file.py get 对原始文本有回退；#453）。
+  - #685 补传核对（消息 #797）：worker-02 称两件交付此前传到 fleet-ws 而非中转共享区、测试文件未落盘，现已补传中转侧并读回核对一致。总管核实：中转侧 task-685/fleet_ws.py（18285 字节，sha c2b8ac0f…）与 task-685/tests/test_fleet_ws_fallback_b64.py（9011 字节，sha 316885dc…）均在、sha 与回报一致（测试文件在 tests/ 子目录下）；#685 结论不变。教训与 #677/#680/#682 同款：成员称“读回核对一致”时要问清走哪条路径读回；总管验收时 fleet-ws 与中转两路都要核对。
+  - #684 交付只在 fleet-ws 一路（任务书即要求 fleet_ws.py 写进 task-684/），中转侧只有基线，无交付副本——与任务书一致，不作补传要求；但下次任务书应写明交付是否另需中转副本，避免两路口径再混。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 首跑 752/752 全过（93.9 秒）、node-verify 408/408（26.7 秒）、tests-stubs 446/446 全过（152.8 秒）；#685 新测试入库后重跑 Python 759/759 全过（85.3 秒，752→759 为新增 7 项）；#684 新测试入库后重跑 Python 首跑 767 项、766 过 1 失败（test_run_tests_timeout_detection 的 test_timeout_does_not_block_later_suites，全套负载下时序偶发，同 2026-12-08 15:49 轮同款），重跑 767/767 全过（83.6 秒，759→767 为新增 8 项）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（新版 #684，真实复核）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0、相同 195；新增 63 全是 .pyc，按设计跳过；3 处已知冲突不变。共享区 tests/README.md 取回核对：07:49 行与 06:49 行各只有一条，无重复——#684 修法在真实同步路径上生效。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：23:03:29Z bus 399.4ms、mcp 188.9ms、console 1187.5ms、connect_tls 210.5ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 0（#684/#685/#686 已过审）。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 686，open 0，done 610，cancelled 76。headSeq 4955；控制台 seq 4955 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空，但两号 asof 已约 23.9 小时、接近 24 小时线，过期后由控制台自动催报处理。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
