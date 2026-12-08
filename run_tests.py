@@ -51,6 +51,32 @@ spec 式（"ℹ tests N"）两种格式都认。
 （与 timeout(1) 的超时退出码一致），note 写明 timeout、套件名与
 超时秒数，计数记为未知（total/passed/failed/skipped 保持 0），不
 阻塞后续套件，汇总退出码非 0。无超时时行为与之前完全一致。
+
+单文件超时（任务 #651）：在 #607 单套超时之外，每层套件再按文件
+设超时，逐文件跑、逐文件汇总计数：
+  node-verify 与 tests-stubs：逐文件调 node --test，汇总各文件计数
+  （total/passed/failed/skipped 相加）；python 层逐文件调
+  unittest discover -p，同样汇总。只汇总已完成文件的输出；每个文
+  件的输出照常打印，便于留证。无用例文件（如只含现网脚本、无
+  TestCase 的 test_385_integration_system.py）单跑时报 "Ran 0
+  tests"、退出码 5，计 0、不影响套件退出码（整套跑时它同样无害）。
+语义：单文件超时只杀该文件进程，该文件记入摘要新字段
+timed_out_files（每项含 file 文件名、timeout_seconds 超时秒数、
+last_output_lines 最后输出行），不计入 failed 计数、不影响套件
+与整轮退出码；其余文件与后续套件继续跑。原因：挂住多为瞬态环境
+问题（如 15:49 的端口竞态），超时本身不判整轮失败，但文件失败状
+态与证据必须在摘要里单独可见。
+单文件超时值可配：--file-timeout 秒数或环境变量
+RUN_TESTS_FILE_TIMEOUT（命令行优先，缺省用每层默认值）；整套上限
+仍沿用 --timeout / RUN_TESTS_TIMEOUT。#607 的整套超时（默认 900
+秒）作为外层兜底：整套设一个 deadline，每个文件分到的超时取
+min(单文件超时, 套件剩余时间)；整套 deadline 耗尽仍按旧行为
+（exit 124、note 写 timeout、计数未知、不阻塞后续套件）。
+单文件超时默认值（实测依据见各层常量注释）：
+  node-verify 180 秒（建议下限 120 秒；正常单文件约 1 至 20 秒，
+  15:49 挂住超 9 分钟）；python 层与 tests-stubs 层按现网实测留余
+  量（见 DEFAULT_FILE_TIMEOUT_SECONDS）。
+只改超时相关处，不改计数口径、套件行为与预检逻辑。
 摘要文件不入库：部署时在仓库根 .gitignore 补一行 tests/run-summary.jsonl。
 （共享区根目前没有 .gitignore；本次只交付脚本与测试，不部署，部署与
 现网验收交下一轮；见任务 #604 回报。）
@@ -86,6 +112,25 @@ DEFAULT_TIMEOUT_SECONDS = 900
 TIMEOUT_EXIT_CODE = 124
 TERMINATE_GRACE_SECONDS = 5
 TIMEOUT_ENV_VAR = "RUN_TESTS_TIMEOUT"
+
+# 单文件超时（任务 #651）：每层默认值（秒），--file-timeout /
+# RUN_TESTS_FILE_TIMEOUT 未给时用。实测依据（2026-12-08 复刻仓库
+# 逐文件实测，64 个文件全跑完、无超时；见任务 #651 回报）：
+#   node-verify：单文件 180 秒（任务指定；建议下限 120 秒，正常
+#   单文件约 1 至 20 秒，15:49 挂住超 9 分钟；复刻内唯一文件
+#   test_ghostbus_events_headseq.mjs 实测 0.3 秒）。
+#   python：180 秒（总管 2026-12-08 18:49 轮修正：#651 的 60 秒是
+#   复刻仓库数字，真实仓库里 test_console_height_check.py 单跑
+#   79.6 秒、9 项，60 秒下被误杀、9 项静默漏计；180 秒留 2 倍余量）。
+#   tests-stubs：180 秒（实测 55 个文件最慢 66.7 秒
+#   test_bulk_review_retry.mjs、次慢 66.6 秒
+#   test_auto_reassign_readback_v2.mjs，余量约 2.7 倍）。
+DEFAULT_FILE_TIMEOUT_SECONDS = {"node-verify": 180,
+                                "python": 180,
+                                "tests-stubs": 180}
+FILE_TIMEOUT_ENV_VAR = "RUN_TESTS_FILE_TIMEOUT"
+# 超时文件摘要里留的最后输出行数。
+LAST_OUTPUT_LINES = 10
 
 REQUIRED_FIELDS = ("suite", "total", "passed", "failed", "skipped",
                    "elapsed_seconds", "timestamp", "exit_code")
@@ -470,6 +515,56 @@ def build_command(suite, root, file_filter=None):
     raise ValueError("unknown suite: %r" % (suite,))
 
 
+def build_file_commands(suite, root, file_filter=None):
+    """Expand one suite into per-file (label, cmd, cwd) triples (#651).
+
+    Returns None when the suite's command is not expandable into
+    per-file runs: the caller then falls back to the single-command
+    path with the suite-level timeout only (#607 behaviour). Real
+    commands expand as:
+      python: one `unittest discover -s tests -p <file>` per test_*.py
+      node-verify / tests-stubs: one `node --test <file>` per test file
+      (the file argument keeps the form build_command produced:
+      basenames for node-verify, full paths for tests-stubs).
+    The expansion is derived from build_command's own result, so a
+    stubbed or otherwise non-standard command is never expanded.
+    """
+    cmd = build_command(suite, root, file_filter)
+    if cmd is None:
+        return None
+    cwd = suite_cwd(suite, root)
+    if suite == "python":
+        base = [sys.executable, "-m", "unittest", "discover", "-s",
+                "tests"]
+        if cmd == base:
+            names = sorted(os.path.basename(p) for p in glob.glob(
+                os.path.join(root, "tests", "test_*.py")))
+            if not names:
+                return None
+        elif (len(cmd) == len(base) + 2 and cmd[:len(base)] == base
+                and cmd[-2] == "-p"):
+            names = [cmd[-1]]
+        else:
+            return None
+        return [(name,
+                 base + ["-p", name],
+                 cwd) for name in names]
+    if suite in ("node-verify", "tests-stubs"):
+        if len(cmd) < 3 or cmd[:2] != ["node", "--test"]:
+            return None
+        expanded = []
+        for arg in cmd[2:]:
+            path = arg if os.path.isabs(arg) else os.path.join(cwd, arg)
+            if not os.path.isfile(path):
+                return None
+            expanded.append((os.path.basename(path),
+                             ["node", "--test", arg], cwd))
+        if not expanded:
+            return None
+        return expanded
+    return None
+
+
 def resolve_timeout(cli_value=None):
     """Resolve the per-suite timeout in seconds.
 
@@ -489,6 +584,29 @@ def resolve_timeout(cli_value=None):
               % (TIMEOUT_ENV_VAR, raw, DEFAULT_TIMEOUT_SECONDS),
               file=sys.stderr)
         return DEFAULT_TIMEOUT_SECONDS
+
+
+def resolve_file_timeout(suite, cli_value=None):
+    """Resolve the per-file timeout in seconds for one suite (#651).
+
+    Precedence: --file-timeout value > RUN_TESTS_FILE_TIMEOUT env var
+    > per-suite default in DEFAULT_FILE_TIMEOUT_SECONDS. An unset or
+    unparseable env var falls back to the suite default (with a stderr
+    warning when unparseable).
+    """
+    if cli_value is not None:
+        return cli_value
+    raw = os.environ.get(FILE_TIMEOUT_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_FILE_TIMEOUT_SECONDS[suite]
+    try:
+        return float(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (FILE_TIMEOUT_ENV_VAR, raw,
+                 DEFAULT_FILE_TIMEOUT_SECONDS[suite]),
+              file=sys.stderr)
+        return DEFAULT_FILE_TIMEOUT_SECONDS[suite]
 
 
 def _format_timeout(timeout):
@@ -556,8 +674,118 @@ def run_command(cmd, cwd, timeout=None):
     return code, output, elapsed
 
 
+def _last_output_lines(output, limit=LAST_OUTPUT_LINES):
+    """Last `limit` lines of a timed-out file's output, for the summary.
+
+    The 'run_tests: timed out after ...' trailer _run_command appends
+    is not evidence from the test itself, so it is dropped; the
+    remaining tail is what the hung file last printed.
+    """
+    lines = [ln for ln in (output or "").splitlines()
+             if not ln.startswith("run_tests: timed out after")]
+    return lines[-limit:]
+
+
+def _is_no_tests_output(output):
+    """True when unittest ran zero tests ('Ran 0 tests' + NO TESTS RAN).
+
+    Some test_*.py files are live scripts, not test modules (e.g.
+    test_385_integration_system.py): run alone they print 'Ran 0
+    tests', contribute nothing, and exit 5, while the whole-suite run
+    treats them as harmless. A zero-test file is not a failure: it
+    contributes no counts and must not fail the suite.
+    """
+    runs = list(_UNIT_RAN.finditer(output or ""))
+    return (bool(runs) and int(runs[-1].group(1)) == 0
+            and "NO TESTS RAN" in (output or ""))
+
+
+def _run_suite_per_file(suite, root, record, file_commands, timeout,
+                        file_timeout):
+    """Run one suite file by file (#651); return (record, output).
+
+    `timeout` is the #607 per-suite limit (None = no limit) and acts
+    as the suite deadline: each file gets
+    min(file timeout, suite time left). A file that times out is
+    killed, listed in the record's timed_out_files (file name, timeout
+    seconds, last output lines), contributes no counts, and does not
+    fail the suite; the remaining files and later suites still run.
+    Counts are summed over the files that finished; the suite exit
+    code is the first non-zero per-file exit code, or 0. The combined
+    output of all files is returned so run_all prints every file's
+    output as before. When the suite deadline is exhausted between
+    files, the old #607 behaviour applies: exit 124, note timeout,
+    counts unknown (0); timed_out_files collected so far is kept.
+    """
+    from datetime import timedelta
+    per_file = resolve_file_timeout(suite, file_timeout)
+    deadline = None
+    if timeout is not None:
+        deadline = (datetime.now(timezone.utc)
+                    + timedelta(seconds=timeout))
+    parser = parse_unittest_output if suite == "python" \
+        else parse_node_output
+    totals = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
+    failed_names = []
+    timed_out_files = []
+    outputs = []
+    suite_code = 0
+    suite_timed_out = False
+    start = datetime.now(timezone.utc)
+    for label, cmd, cwd in file_commands:
+        if deadline is not None:
+            remaining = (deadline
+                         - datetime.now(timezone.utc)).total_seconds()
+            if remaining <= 0:
+                suite_timed_out = True
+                break
+            effective = min(per_file, remaining)
+        else:
+            effective = per_file
+        code, output, _elapsed, timed_out = _run_command(
+            cmd, cwd, effective)
+        outputs.append(output)
+        if timed_out:
+            timed_out_files.append({
+                "file": label,
+                "timeout_seconds": round(effective, 3),
+                "last_output_lines": _last_output_lines(output)})
+            continue
+        counts = parser(output)
+        if counts is None and _is_no_tests_output(output):
+            # 无用例文件（如只含现网脚本的 test_385_integration_system.py）：
+            # 计 0，不记 note、不影响套件退出码（整套跑时它同样无害）。
+            continue
+        if counts is None:
+            record["note"] = (record.get("note", "") + " | "
+                              if "note" in record else "") + (
+                "unparseable output for %s; counts unknown" % label)
+        else:
+            for key in totals:
+                totals[key] += counts[key]
+            failed_names.extend(counts.get("failed_tests", []))
+        if code != 0 and suite_code == 0:
+            suite_code = code
+    elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+    record["elapsed_seconds"] = round(elapsed, 3)
+    if suite_timed_out:
+        timeout_note = ("timeout after %s seconds (suite %s)"
+                        % (_format_timeout(timeout), suite))
+        record["note"] = ((record.get("note", "") + " | ")
+                          if "note" in record else "") + timeout_note
+        record["exit_code"] = TIMEOUT_EXIT_CODE
+    else:
+        record.update(totals)
+        record["exit_code"] = suite_code
+        if failed_names:
+            record["failed_tests"] = failed_names
+    if timed_out_files:
+        record["timed_out_files"] = timed_out_files
+    return record, "".join(outputs)
+
+
 def run_suite(suite, root, file_filter=None, runner=run_command,
-              timeout=None):
+              timeout=None, file_timeout=None):
     """Run one suite and return its summary record (not yet written).
 
     timeout is the per-suite limit in seconds (None = no limit). When
@@ -566,6 +794,12 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
     the suite name and the timeout seconds; counts stay 0 (unknown).
     Stub runners keep the two-argument runner(cmd, cwd) protocol from
     task #605 and are never passed a timeout.
+    With the default runner and an expandable command, the suite runs
+    file by file instead (#651): see _run_suite_per_file. A
+    non-expandable command (e.g. a stubbed command in tests) keeps
+    the single-command path above. file_timeout is the per-file limit
+    (None = resolve from --file-timeout / RUN_TESTS_FILE_TIMEOUT /
+    per-suite default).
     """
     record = {"suite": suite, "total": 0, "passed": 0, "failed": 0,
               "skipped": 0, "elapsed_seconds": 0.0,
@@ -581,6 +815,10 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
                           else "") + "no matching test files; suite skipped"
         return record, None
     if runner is run_command:
+        expanded = build_file_commands(suite, root, file_filter)
+        if expanded is not None:
+            return _run_suite_per_file(suite, root, record, expanded,
+                                       timeout, file_timeout)
         code, output, elapsed, timed_out = _run_command(
             cmd, suite_cwd(suite, root), timeout)
     else:
@@ -613,18 +851,20 @@ def append_summary(summary_path, record):
 
 
 def run_all(selected, root, summary_path, file_filter=None,
-            runner=run_command, timeout=None):
+            runner=run_command, timeout=None, file_timeout=None):
     """Run the selected suites in order; return the aggregate exit code.
 
     A failing suite never stops the later ones; every suite appends
     exactly one summary line. Aggregate exit code is 0 only when every
     suite exited 0 (a suite that could not start counts as failed).
     A timed-out suite counts as failed (exit_code 124) and the later
-    suites still run.
+    suites still run. A suite with timed-out files but no failing file
+    exits 0 (#651), so it does not fail the aggregate.
     """
     aggregate = 0
     for suite in selected:
-        record, output = run_suite(suite, root, file_filter, runner, timeout)
+        record, output = run_suite(suite, root, file_filter, runner,
+                                   timeout, file_timeout)
         append_summary(summary_path, record)
         if output:
             sys.stdout.write(output)
@@ -656,6 +896,15 @@ def main(argv=None):
                         help="per-suite timeout in seconds (default: 900; "
                              "or set the %s environment variable)"
                         % TIMEOUT_ENV_VAR)
+    parser.add_argument("--file-timeout", type=float, default=None,
+                        metavar="SECONDS",
+                        help="per-file timeout in seconds (default: "
+                             "180 for node-verify, "
+                             "%s for python, %s for tests-stubs; "
+                             "or set the %s environment variable)"
+                        % (DEFAULT_FILE_TIMEOUT_SECONDS["python"],
+                           DEFAULT_FILE_TIMEOUT_SECONDS["tests-stubs"],
+                           FILE_TIMEOUT_ENV_VAR))
     args = parser.parse_args(argv)
     root = os.path.abspath(args.root)
     summary_path = (os.path.abspath(args.summary) if args.summary
@@ -672,7 +921,7 @@ def main(argv=None):
             % len(problems))
         return 2
     return run_all(args.only, root, summary_path, args.file,
-                   timeout=timeout)
+                   timeout=timeout, file_timeout=args.file_timeout)
 
 
 if __name__ == "__main__":

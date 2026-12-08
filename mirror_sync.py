@@ -35,6 +35,14 @@
 （--apply 缺 --repo-dir、--prune 缺 --yes、--dry-run 与 --apply 同用等）。
 开发时绝不在真实镜像上跑 --apply（同步由总管验收后亲自跑）。
 
+tests/README.md 合并（任务 #653，选方案 a 合并，不选方案 b 跳过）：
+  --apply 写 tests/README.md（MERGE_APPEND_FILES 白名单内的追加式日志
+  文件）时不直接覆盖：以共享区现行版本为基线，把仓库侧多出的
+  chronological log 行追加合并后写回（行级并集：共享区行全部保留、顺序
+  不变，仓库侧新增行按仓库内顺序追加到末尾）。共享区侧独有的行保留，
+  仓库侧新增行合入，两边记录都不丢。取回失败或共享区版本非 UTF-8 时退
+  回直接覆盖（旧行为）。只改写入这一步，不改比对计数与报告口径。
+
 共享区访问（实时模式）：经 GhostBus MCP，凭证从环境变量或文件读：
   BUS_KEY / BUS_KEY_FILE（默认 ./relay-key.txt），
   BUS_TOKEN / BUS_TOKEN_FILE（默认 ./chovy-agent-token.txt），
@@ -54,6 +62,34 @@ import urllib.request
 
 TESTS_PREFIX = "tests/"
 B64_SUFFIX = ".b64"
+
+# 追加式日志文件的合并白名单（任务 #653，方案 a）：--apply 写这些文件时
+# 不直接覆盖，而是以共享区现行版本为基线合并（见 merge_append_log）。
+MERGE_APPEND_FILES = frozenset({"tests/README.md"})
+
+
+def merge_append_log(mirror_text, repo_text):
+    """合并追加式日志文件：共享区版本为基线，追加仓库侧多出的行。
+
+    逐行精确比对：共享区的行全部保留（顺序不变）；仓库侧不在共享区里的
+    行按仓库内顺序追加到末尾，同一行在仓库里出现多次也只追加一次。
+    末尾换行：任一侧以换行结尾则合并结果以换行结尾。
+    只做行级并集：仓库侧删掉的行会从共享区基线里“复活”，这是追加式
+    日志不丢记录的本意，不要用它表达有意的行删除。
+    """
+    mirror_lines = mirror_text.splitlines()
+    seen = set(mirror_lines)
+    extra = []
+    for line in repo_text.splitlines():
+        if line not in seen:
+            seen.add(line)
+            extra.append(line)
+    merged = mirror_lines + extra
+    text = "\n".join(merged)
+    if merged and (mirror_text.endswith("\n") or repo_text.endswith("\n")):
+        text += "\n"
+    return text
+
 
 BASE = "http://100.126.115.63:8377"
 
@@ -266,6 +302,7 @@ class ApplyResult:
         self.deleted = []   # [共享区路径]
         self.skipped = []   # [(共享区路径, 原因)]
         self.errors = []    # [(共享区路径, 错误信息)]
+        self.merged = []    # [共享区路径]（合并写入的追加式日志文件，任务 #653）
 
 
 def _check_tests_path(path):
@@ -283,7 +320,8 @@ def _stored_path(diff, path):
     return diff.mirror_entries.get(path, {}).get("path", path)
 
 
-def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
+def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False,
+               fetch_fn=None):
     """执行同步写入。只返回结果对象，不直接碰网络/磁盘以外的东西。
 
     - 新增：读仓库文件字节，经 put_fn(共享区路径, 字节) 写入。
@@ -293,9 +331,14 @@ def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
       错误（删失败而 put 成功，说明旧条目本就不存在或已被清掉）。
       --verify-fetch 重定性为修改的 .b64 条目同样走这条路：删 .b64
       后以仓库原文写回归一化路径。
+    - 追加式日志文件（任务 #653，MERGE_APPEND_FILES 白名单，如
+      tests/README.md）：修改时不直接覆盖；经 fetch_fn（取回共享区现行
+      内容字节，.b64 条目取实际存储路径）取回后以共享区版本为基线做
+      merge_append_log 合并再写回，记入 result.merged。fetch_fn 为空、
+      取回失败或共享区版本非 UTF-8 时退回直接覆盖（旧行为）。
     - 缺失：默认不动；prune 且 confirm 时才经 delete_fn 删实际存储
       路径（不是归一化路径）。
-    - put_fn/delete_fn 由调用方提供（真实模式走 MCP，测试用 mock）。
+    - put_fn/delete_fn/fetch_fn 由调用方提供（真实模式走 MCP，测试用 mock）。
     - 非 UTF-8 文件拒绝写入并记入 skipped（workspace_put_file 只收文本）。
     """
     result = ApplyResult()
@@ -314,6 +357,17 @@ def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
         except UnicodeDecodeError:
             result.skipped.append((path, "非 UTF-8 文本，workspace_put_file 只收文本，未写入"))
             continue
+        merged_here = False
+        if path in modified_set and path in MERGE_APPEND_FILES and fetch_fn is not None:
+            mirror_text = None
+            try:
+                mirror_bytes = fetch_fn(_stored_path(diff, path))
+                mirror_text = mirror_bytes.decode("utf-8")
+            except Exception:  # noqa: BLE001 - 取回/解码失败退回直接覆盖
+                mirror_text = None
+            if mirror_text is not None:
+                text = merge_append_log(mirror_text, text)
+                merged_here = True
         if path in modified_set:
             # 先删后写：删实际存储路径，删失败也不中断（下面 put 会定性）。
             try:
@@ -325,7 +379,9 @@ def apply_diff(diff, repo_root, put_fn, delete_fn, prune=False, confirm=False):
         except Exception as e:  # noqa: BLE001 - 单个写失败不中断其余
             result.errors.append((path, f"写入失败：{e}"))
             continue
-        result.written.append((path, len(data)))
+        if merged_here:
+            result.merged.append(path)
+        result.written.append((path, len(text.encode("utf-8"))))
     if prune:
         for path in diff.missing:
             _check_tests_path(path)
@@ -498,10 +554,13 @@ def main(argv=None):
             diff, args.repo_dir,
             lambda p, t: put_mirror_file(args.agent, token, p, t),
             lambda p: delete_mirror_file(args.agent, token, p),
-            prune=args.prune, confirm=args.yes)
+            prune=args.prune, confirm=args.yes,
+            fetch_fn=lambda p: fetch_mirror_file_bytes(args.agent, token, p))
         print(f"已写入 {len(result.written)} 个文件，"
               f"已删除 {len(result.deleted)} 个文件，"
               f"跳过 {len(result.skipped)} 个，错误 {len(result.errors)} 个")
+        for path in result.merged:
+            print(f"合并写入：{path}（共享区版本为基线，追加仓库侧新增行）")
         for path, reason in result.skipped:
             print(f"跳过：{path}：{reason}")
         for path, err in result.errors:

@@ -25,7 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mirror_sync
 from mirror_sync import (
     DiffResult, MirrorSyncError, _read_secret, apply_diff, diff_manifests,
-    load_manifest, normalize_mirror_entries, render_report, scan_repo_dir,
+    load_manifest, merge_append_log, MERGE_APPEND_FILES,
+    normalize_mirror_entries, render_report, scan_repo_dir,
     verify_unverified,
 )
 
@@ -565,6 +566,175 @@ class TestCredentialDefaults(unittest.TestCase):
         self.assertIn("chovy-agent-token.txt", mirror_sync.__doc__)
         self.assertNotIn("bus-key.txt", mirror_sync.__doc__)
         self.assertNotIn("worker-token.txt", mirror_sync.__doc__)
+
+
+class TestMergeAppendLog653(unittest.TestCase):
+    """任务 #653：merge_append_log 行级并集合并（纯函数）。"""
+
+    def test_repo_extra_lines_appended_in_repo_order(self):
+        # 共享区基线行全部保留、顺序不变；仓库侧多出的行按仓库顺序追加到末尾。
+        mirror = "# tests 说明\n- 2026-12-08 14:49 第 1 轮\n"
+        repo = "# tests 说明\n- 2026-12-08 14:49 第 1 轮\n- 2026-12-08 15:49 第 2 轮\n- 2026-12-08 16:49 第 3 轮\n"
+        merged = merge_append_log(mirror, repo)
+        self.assertEqual(merged, "# tests 说明\n- 2026-12-08 14:49 第 1 轮\n- 2026-12-08 15:49 第 2 轮\n- 2026-12-08 16:49 第 3 轮\n")
+
+    def test_mirror_only_lines_kept(self):
+        # 共享区独有的行保留在原位；直接覆盖会丢掉这一行。
+        mirror = "base\n- mirror-only 16:49 补记\n"
+        repo = "base\n- repo-new\n"
+        merged = merge_append_log(mirror, repo)
+        self.assertIn("- mirror-only 16:49 补记\n", merged)
+        self.assertIn("- repo-new\n", merged)
+        self.assertTrue(merged.index("- mirror-only 16:49 补记") <
+                        merged.index("- repo-new"))
+
+    def test_duplicate_lines_not_duplicated(self):
+        # 两边都有的行只出现一次；仓库内重复的行也只追加一次。
+        mirror = "a\nb\n"
+        repo = "a\nb\nc\nc\n"
+        self.assertEqual(merge_append_log(mirror, repo), "a\nb\nc\n")
+        # 仓库是共享区的严格子集时合并结果即共享区内容（不丢行、不重复）。
+        self.assertEqual(merge_append_log("a\nb\nc\n", "a\nb\n"), "a\nb\nc\n")
+
+    def test_trailing_newline_preserved(self):
+        # 任一侧以换行结尾则结果以换行结尾；两侧都没有时不补换行。
+        self.assertEqual(merge_append_log("a\n", "a\nb"), "a\nb\n")
+        self.assertEqual(merge_append_log("a", "a\nb\n"), "a\nb\n")
+        self.assertEqual(merge_append_log("a", "b"), "a\nb")
+        self.assertEqual(merge_append_log("", ""), "")
+
+
+class TestApplyMergeReadme653(unittest.TestCase):
+    """任务 #653：--apply 写 tests/README.md 时合并（选方案 a），
+    不覆盖共享区侧的 chronological log 行；其他文件仍直接覆盖。"""
+
+    README_REPO = ("# tests 说明\n"
+                   "- 2026-12-08 14:49 第 1 轮\n"
+                   "- 2026-12-08 15:49 第 2 轮\n")
+    README_MIRROR = ("# tests 说明\n"
+                     "- 2026-12-08 14:49 第 1 轮\n"
+                     "- 2026-12-08 16:49 总管补记\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = self.tmp.name
+        os.makedirs(os.path.join(self.repo_root, "tests"))
+        with open(os.path.join(self.repo_root, "tests", "README.md"),
+                  "w", encoding="utf-8") as f:
+            f.write(self.README_REPO)
+        with open(os.path.join(self.repo_root, "tests", "other.py"),
+                  "w", encoding="utf-8") as f:
+            f.write("new-other\n")
+        self.repo = scan_repo_dir(self.repo_root)
+        # README.md 与 other.py 都是修改（同名、sha 不同）。
+        self.mirror = mirror_map_from_pairs([
+            ("tests/README.md", "old-readme-sha"),
+            ("tests/other.py", "old-other-sha"),
+        ])
+        self.diff = diff_manifests(self.repo, self.mirror)
+        self.assertIn("tests/README.md", self.diff.modified)
+        self.assertIn("tests/other.py", self.diff.modified)
+        self.puts = []
+        self.deletes = []
+        self.fetched = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fetch_mirror(self, path):
+        self.fetched.append(path)
+        if path in ("tests/README.md", "tests/README.md.b64"):
+            return self.README_MIRROR.encode("utf-8")
+        if path == "tests/other.py":
+            return b"old-other\n"
+        raise FileNotFoundError(path)
+
+    def _apply(self, fetch_fn):
+        return apply_diff(self.diff, self.repo_root,
+                          lambda p, t: self.puts.append((p, t)),
+                          lambda p: self.deletes.append(p),
+                          fetch_fn=fetch_fn)
+
+    def test_repo_appended_log_line_survives_apply(self):
+        # 仓库侧先追加一行 log 再跑 --apply：跑完该行仍在写回内容里，
+        # 且共享区侧独有的行也合进来（直接覆盖会丢掉共享区那行）。
+        result = self._apply(self._fetch_mirror)
+        written = dict(self.puts)["tests/README.md"]
+        self.assertIn("- 2026-12-08 15:49 第 2 轮\n", written)
+        self.assertIn("- 2026-12-08 16:49 总管补记\n", written)
+        self.assertEqual(written, "# tests 说明\n"
+                                  "- 2026-12-08 14:49 第 1 轮\n"
+                                  "- 2026-12-08 16:49 总管补记\n"
+                                  "- 2026-12-08 15:49 第 2 轮\n")
+        self.assertIn("tests/README.md", result.merged)
+        self.assertEqual(self.fetched, ["tests/README.md"])
+
+    def test_mirror_only_lines_merged_in(self):
+        # 共享区侧的新行合进来：合并结果同时含两边独有的行，且只出现一次。
+        result = self._apply(self._fetch_mirror)
+        written = dict(self.puts)["tests/README.md"]
+        self.assertEqual(written.count("- 2026-12-08 14:49 第 1 轮\n"), 1)
+        self.assertIn("- 2026-12-08 16:49 总管补记\n", written)
+        self.assertIn("- 2026-12-08 15:49 第 2 轮\n", written)
+        self.assertIn("tests/README.md", result.merged)
+
+    def test_normal_file_still_plain_overwrite(self):
+        # 非白名单文件不受影响：other.py 直接以仓库内容覆盖，
+        # 共享区侧旧内容不合并进来；写入计数不变。
+        result = self._apply(self._fetch_mirror)
+        self.assertEqual(dict(self.puts)["tests/other.py"], "new-other\n")
+        self.assertNotIn("tests/other.py", result.merged)
+        self.assertEqual(self.fetched, ["tests/README.md"])
+        self.assertEqual(sorted(p for p, _ in result.written),
+                         ["tests/README.md", "tests/other.py"])
+        # 合并写入的字节数按实际写回的合并文本计。
+        self.assertEqual(dict(result.written)["tests/README.md"],
+                         len(dict(self.puts)["tests/README.md"].encode("utf-8")))
+
+    def test_fetch_failure_falls_back_to_plain_write(self):
+        # 取回失败时退回直接覆盖（旧行为），不报错、不中断其余文件。
+        def failing_fetch(path):
+            raise RuntimeError("mirror unreachable")
+        result = self._apply(failing_fetch)
+        self.assertEqual(dict(self.puts)["tests/README.md"], self.README_REPO)
+        self.assertNotIn("tests/README.md", result.merged)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(dict(self.puts)["tests/other.py"], "new-other\n")
+
+    def test_no_fetch_fn_falls_back_to_plain_write(self):
+        # 不传 fetch_fn（旧调用方）时保持直接覆盖，行为不变。
+        result = apply_diff(self.diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p))
+        self.assertEqual(dict(self.puts)["tests/README.md"], self.README_REPO)
+        self.assertNotIn("tests/README.md", result.merged)
+
+    def test_merge_via_stored_b64_path(self):
+        # 共享区以 tests/README.md.b64 存放时：清单 sha 不同先记未核实，
+        # --verify-fetch 取回定性为修改后，--apply 合并：取回用 .b64 实际路径，
+        # 先删后写删 .b64 路径，写回归一化路径，内容为合并结果。
+        mirror = mirror_map_from_pairs([
+            ("tests/README.md.b64", "old-readme-b64-sha"),
+            ("tests/other.py", "old-other-sha"),
+        ])
+        diff = diff_manifests(self.repo, mirror)
+        self.assertIn("tests/README.md", diff.unverified)
+        resolved_unchanged, resolved_modified, still, errors = (
+            verify_unverified(diff, self.repo, self._fetch_mirror))
+        self.assertEqual(resolved_modified, ["tests/README.md"])
+        self.assertEqual(still, [])
+        self.assertEqual(errors, {})
+        self.fetched.clear()
+        result = apply_diff(diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p),
+                            fetch_fn=self._fetch_mirror)
+        self.assertEqual(self.fetched, ["tests/README.md.b64"])
+        self.assertIn("tests/README.md.b64", self.deletes)
+        written = dict(self.puts)["tests/README.md"]
+        self.assertIn("- 2026-12-08 15:49 第 2 轮\n", written)
+        self.assertIn("- 2026-12-08 16:49 总管补记\n", written)
+        self.assertIn("tests/README.md", result.merged)
 
 
 if __name__ == "__main__":

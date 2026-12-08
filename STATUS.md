@@ -2898,3 +2898,23 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-08 18:49–19:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v111.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v112.md 清单。
+- 本机 VM 本轮初又重启过（uptime 12 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 4559，任务 652（open 0、done 578、cancelled 74），控制台 seq 4559 与中转一致，告警 2 条 warning、0 critical，待审 pending 0。
+- 轮次开头验收（上一轮 17:49 派出的 #651，run_tests.py 各层超时与挂住检测，worker-02）：过审。两件交付取回核对与回报逐字一致（run_tests.py 41495 字节 sha256 7c6163f6…960c；tests/test_run_tests_timeout_detection.py 10460 字节 sha256 bd49bd18…3920）；与 #650 基线 diff 275 行全在超时相关处；新测试总管独立复跑 7/7；旧超时测试 9/9；总管临时目录复现挂住桩 5 秒被杀、摘要列出文件名与最后输出行、其余层跑完、整轮退出码 0。设计点：超时文件记 timed_out_files、不计 failed、不影响退出码。控制台评审 200 过审。文件已入库仓库根与 tests/。PRODUCT.md 队列「run_tests.py 各层超时与挂住检测」划掉。
+- 本轮新派三件（守门均通过；#653 约 20 秒被领取，#654/#655 约 2 分钟内被领取）：
+  - #653（mirror_sync 不覆盖 tests/README.md 的 chronological log，worker-01）：本轮内完成并过审——选方案 a（合并），两件交付取回核对与回报逐字一致（mirror_sync.py 27526 字节 sha256 9404322d…；tests/test_mirror_sync.py 49695 字节 sha256 2878218a…）；diff 只动合并相关处；新测试独立复跑 41/41；真实 --apply 复核：共享区 tests/README.md 由 222 行合到 224 行，17:49 与 18:49 两行日志均在，非空行与仓库版完全一致；局限：行集合并下两个空行分隔符未追加，日志内容无丢失。控制台评审 200 过审。文件已入库仓库根与 tests/。PRODUCT.md 队列「mirror_sync 不覆盖 tests/README.md 的 chronological log」划掉。
+  - #654（run_tests.py node-verify 摘要含失败用例名，worker-02）：进行中，验收交下一轮开头。总管已核对 parse_node_output 只返回计数、不提取失败用例名，#654 是真活。
+  - #655（冒烟，worker-02）：本轮内完成并过审——源文件 smoke-20261208n.txt（36 字节，sha256 35f883c7…），回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256，64 字节，sha256 f6e0ca6d…；控制台评审 200 过审。
+- 本轮新发现的缺陷（全套现网发现，见 PRODUCT.md 缺陷清单）：#651 的 Python 单文件默认超时 60 秒在真实仓库误杀 test_console_height_check.py——单跑 79.6 秒、9 项，60 秒下被杀、9 项静默漏计，全套摘要仍报 exit 0（Python 首跑 645 项 vs 应有 654 项）。总管直接修：Python 默认改 180 秒（与其他两层一致）并补防回归断言 1 项（tests/test_run_tests_timeout_detection.py 第 8 项，默认不得低于 120 秒），重跑 Python 全套 655/655 全过（167.5 秒，无 timed_out_files）。教训：超时默认值必须用真实仓库最慢文件定，不能用复刻仓库数字；timed_out_files 非空时须当失败处理、重跑核对。注意：#654 正在同一文件上改动，验收 #654 时须核对 180 秒默认值仍在。
+- 本轮新功能推进三项：队列「run_tests.py 各层超时与挂住检测」随 #651 过审闭合；队列「mirror_sync 不覆盖 tests/README.md 的 chronological log」随 #653 过审闭合；队列「run_tests.py node-verify 摘要含失败用例名」#654 已派。新提一项进 PRODUCT.md 队列：run_tests.py 逐文件跑有界并行（#651 逐文件串行后全套 6.3 分钟→12.2 分钟，tests-stubs 层 198.1 秒→547.6 秒；等 #654 落地后再派）。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 首跑 645/645（148.7 秒，带 timed_out_files 1 项，见上），修完重跑 655/655（167.5 秒，无 timed_out_files）；node-verify 408/408（37.7 秒）；tests-stubs 403/403（547.6 秒）。tests/README.md chronological log 已追加本轮一行（18:49 行先写后又订正 #653 状态，共享区下轮同步）。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（新版 #653，真实复核）+ --verify-fetch 复核：修改 1（tests/README.md 本身，空行分隔符两处未合入，内容稳定）、缺失 0、未核实 0、相同 179；新增 54 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：09:57:59Z bus 461.7ms、mcp 223.7ms、console 983.3ms、connect_tls 237.9ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 0（#651/#653/#655 已过审）；#654 进行中，待下一轮验收。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 655，open 1（#654 claimed），done 580，cancelled 74。headSeq 4588；控制台 seq 4588 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
