@@ -270,15 +270,6 @@ TOPIC_GENERIC_EN = {
     # 是 bus；全名留档，防将来分词口径变化）。具体词（分页、
     # limit、offset 等）仍可定位主题。
     "bus", "bus_list_tasks",
-    # bus：与 test/automatic 同理（任务 #645），GhostBus 工具名里
-    # 的通用词，单凭它会误撞所有 bus-call/bus_send 相关旧活
-    # （#644 派发「bus_list_tasks 分页」因此命中 #404/#375 被拦
-    # exit 6）；具体词（分页、limit/offset 等）仍可定位主题。
-    # bus_list_tasks：一并列入停用词，标题里的完整工具名也不再
-    # 算主题词（现行切词按 _ 切分，bus_list_tasks 本就会拆成
-    # bus/list/tasks 三个 token，bus 一项已起效；列出全名是为
-    # 与任务要求逐字对应、切词改动后仍有兜底）。
-    "bus", "bus_list_tasks",
 }
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
