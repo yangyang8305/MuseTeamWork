@@ -49,6 +49,7 @@ spec 式（"ℹ tests N"）两种格式都认；node 失败用例名取 "✖ <�
 用法：
   python3 run_tests.py [--only SUITE ...] [--file NAME]
                        [--root DIR] [--summary PATH] [--timeout SECONDS]
+                       [--file-timeout SECONDS] [--workers N]
   不带 --only 即跑三套。--file NAME 为小规模验证用：只跑文件名等于
   NAME 的测试文件（摘要行带 note 标注子集跑）；--root 默认当前目录；
   --summary 默认 <root>/tests/run-summary.jsonl。
@@ -88,6 +89,15 @@ min(单文件超时, 套件剩余时间)；整套 deadline 耗尽仍按旧行为
 摘要文件不入库：部署时在仓库根 .gitignore 补一行 tests/run-summary.jsonl。
 （共享区根目前没有 .gitignore；本次只交付脚本与测试，不部署，部署与
 现网验收交下一轮；见任务 #604 回报。）
+逐文件有界并发（任务 #656）：#651 的逐文件串行跑让全套耗时由约
+6.3 分钟涨到 12.2 分钟（tests-stubs 层 198.1 秒→547.6 秒）。
+逐文件跑时加有界并发：默认同时跑 4 个文件，可用 --workers N 或
+环境变量 RUN_TESTS_WORKERS 改（命令行优先；workers=1 即串行，
+与 #651 一致）。每个文件仍是独立子进程，单文件超时只杀该文件、
+摘要列名、其余继续；逐文件输出仍按文件顺序汇总，不乱序；每个
+文件分到的超时仍是 min(单文件超时, 套件剩余时间），整套
+deadline 耗尽仍按 #607 旧行为（exit 124、note 写 timeout、计数
+未知、不阻塞后续套件）。单文件超时默认值不变（每层 180 秒）。
 只用标准库；不联网、不读令牌、不写共享区以外的文件。
 
 夹具预检（任务 #648，#650 返工）：跑套件前先扫 tests/test_*.mjs 与
@@ -109,6 +119,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 SUITES = ("python", "node-verify", "tests-stubs")
@@ -137,6 +148,11 @@ DEFAULT_FILE_TIMEOUT_SECONDS = {"node-verify": 180,
                                 "python": 180,
                                 "tests-stubs": 180}
 FILE_TIMEOUT_ENV_VAR = "RUN_TESTS_FILE_TIMEOUT"
+# 有界并发（任务 #656）：逐文件跑时同时在跑的文件数上限。
+# --workers N / RUN_TESTS_WORKERS 未给时用 DEFAULT_WORKERS；
+# workers=1 即逐文件串行（与 #651 行为一致）。
+DEFAULT_WORKERS = 4
+WORKERS_ENV_VAR = "RUN_TESTS_WORKERS"
 # 超时文件摘要里留的最后输出行数。
 LAST_OUTPUT_LINES = 10
 
@@ -661,6 +677,38 @@ def resolve_file_timeout(suite, cli_value=None):
         return DEFAULT_FILE_TIMEOUT_SECONDS[suite]
 
 
+def resolve_workers(cli_value=None):
+    """Resolve the bounded-parallel worker count (#656).
+
+    Precedence: --workers value > RUN_TESTS_WORKERS env var >
+    DEFAULT_WORKERS (4). An unset or unparseable env var falls back
+    to the default (with a stderr warning when unparseable); a value
+    <= 0 likewise falls back to the default.
+    """
+    if cli_value is not None:
+        if cli_value > 0:
+            return cli_value
+        print("run_tests: warning: --workers=%r is not positive; "
+              "using %s" % (cli_value, DEFAULT_WORKERS), file=sys.stderr)
+        return DEFAULT_WORKERS
+    raw = os.environ.get(WORKERS_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_WORKERS
+    try:
+        value = int(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (WORKERS_ENV_VAR, raw, DEFAULT_WORKERS),
+              file=sys.stderr)
+        return DEFAULT_WORKERS
+    if value <= 0:
+        print("run_tests: warning: %s=%r is not positive; using %s"
+              % (WORKERS_ENV_VAR, raw, DEFAULT_WORKERS),
+              file=sys.stderr)
+        return DEFAULT_WORKERS
+    return value
+
+
 def _format_timeout(timeout):
     """Format a timeout value for notes ('900' not '900.0')."""
     return "%g" % (timeout,)
@@ -753,8 +801,9 @@ def _is_no_tests_output(output):
 
 
 def _run_suite_per_file(suite, root, record, file_commands, timeout,
-                        file_timeout):
-    """Run one suite file by file (#651); return (record, output).
+                        file_timeout, workers=None):
+    """Run one suite file by file (#651) with bounded parallelism
+    (#656); return (record, output).
 
     `timeout` is the #607 per-suite limit (None = no limit) and acts
     as the suite deadline: each file gets
@@ -768,9 +817,23 @@ def _run_suite_per_file(suite, root, record, file_commands, timeout,
     output as before. When the suite deadline is exhausted between
     files, the old #607 behaviour applies: exit 124, note timeout,
     counts unknown (0); timed_out_files collected so far is kept.
+
+    Bounded parallelism (#656): at most `workers` files run at once
+    (default 4; --workers / RUN_TESTS_WORKERS; 1 means serial, as in
+    #651). Files are dispatched in file order and each file's
+    effective timeout is min(per-file timeout, suite time left when
+    it starts); a file is not started once the deadline has passed.
+    Results are still processed strictly in file order, so the
+    combined output, the summed counts, the failed-test list, the
+    first non-zero exit code and timed_out_files all come out exactly
+    as in the serial run. A file that reports success but ran longer
+    than its effective timeout (only possible when the runner does
+    not honour its timeout) means real work ran past the suite
+    deadline, so the suite is reported as timed out as well.
     """
     from datetime import timedelta
     per_file = resolve_file_timeout(suite, file_timeout)
+    n_workers = resolve_workers(workers)
     deadline = None
     if timeout is not None:
         deadline = (datetime.now(timezone.utc)
@@ -784,24 +847,53 @@ def _run_suite_per_file(suite, root, record, file_commands, timeout,
     suite_code = 0
     suite_timed_out = False
     start = datetime.now(timezone.utc)
-    for label, cmd, cwd in file_commands:
+
+    def _run_one(index, label, cmd, cwd):
+        """Run one file; return (index, code, output, elapsed,
+        timed_out, effective, started).
+
+        `started` is False when the suite deadline had already passed
+        when this file's turn came: the file never ran. `effective`
+        is the timeout this file was given.
+        """
         if deadline is not None:
             remaining = (deadline
                          - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
-                suite_timed_out = True
-                break
+                return (index, None, "", 0.0, False, 0.0, False)
             effective = min(per_file, remaining)
         else:
             effective = per_file
-        code, output, _elapsed, timed_out = _run_command(
+        code, output, elapsed, timed_out = _run_command(
             cmd, cwd, effective)
+        return (index, code, output, elapsed, timed_out, effective,
+                True)
+
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        futures = [pool.submit(_run_one, i, label, cmd, cwd)
+                   for i, (label, cmd, cwd)
+                   in enumerate(file_commands)]
+        results = [f.result() for f in futures]
+    for index, code, output, elapsed, timed_out, effective, started \
+            in results:
+        label = file_commands[index][0]
+        if not started:
+            suite_timed_out = True
+            continue
         outputs.append(output)
         if timed_out:
             timed_out_files.append({
                 "file": label,
                 "timeout_seconds": round(effective, 3),
                 "last_output_lines": _last_output_lines(output)})
+            continue
+        if elapsed > effective:
+            # 成功返回却跑过了分到的超时：分到的超时已是 min(单文件
+            # 超时, 套件剩余时间），跑过它意味着真实工作已越过整套
+            # deadline（正常 _run_command 会按时杀进程，不会走到
+            # 这里；只在桩不遵守超时时触发，如 #651 的 deadline
+            # 测试）。按 #607 旧行为记整套超时。
+            suite_timed_out = True
             continue
         counts = parser(output)
         if counts is None and _is_no_tests_output(output):
@@ -837,7 +929,7 @@ def _run_suite_per_file(suite, root, record, file_commands, timeout,
 
 
 def run_suite(suite, root, file_filter=None, runner=run_command,
-              timeout=None, file_timeout=None):
+              timeout=None, file_timeout=None, workers=None):
     """Run one suite and return its summary record (not yet written).
 
     timeout is the per-suite limit in seconds (None = no limit). When
@@ -847,11 +939,13 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
     Stub runners keep the two-argument runner(cmd, cwd) protocol from
     task #605 and are never passed a timeout.
     With the default runner and an expandable command, the suite runs
-    file by file instead (#651): see _run_suite_per_file. A
-    non-expandable command (e.g. a stubbed command in tests) keeps
-    the single-command path above. file_timeout is the per-file limit
-    (None = resolve from --file-timeout / RUN_TESTS_FILE_TIMEOUT /
-    per-suite default).
+    file by file instead (#651), with bounded parallelism (#656): see
+    _run_suite_per_file. A non-expandable command (e.g. a stubbed
+    command in tests) keeps the single-command path above.
+    file_timeout is the per-file limit (None = resolve from
+    --file-timeout / RUN_TESTS_FILE_TIMEOUT / per-suite default);
+    workers is the parallel worker count (None = resolve from
+    --workers / RUN_TESTS_WORKERS / default 4).
     """
     record = {"suite": suite, "total": 0, "passed": 0, "failed": 0,
               "skipped": 0, "elapsed_seconds": 0.0,
@@ -870,7 +964,7 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
         expanded = build_file_commands(suite, root, file_filter)
         if expanded is not None:
             return _run_suite_per_file(suite, root, record, expanded,
-                                       timeout, file_timeout)
+                                       timeout, file_timeout, workers)
         code, output, elapsed, timed_out = _run_command(
             cmd, suite_cwd(suite, root), timeout)
     else:
@@ -903,7 +997,8 @@ def append_summary(summary_path, record):
 
 
 def run_all(selected, root, summary_path, file_filter=None,
-            runner=run_command, timeout=None, file_timeout=None):
+            runner=run_command, timeout=None, file_timeout=None,
+            workers=None):
     """Run the selected suites in order; return the aggregate exit code.
 
     A failing suite never stops the later ones; every suite appends
@@ -916,7 +1011,7 @@ def run_all(selected, root, summary_path, file_filter=None,
     aggregate = 0
     for suite in selected:
         record, output = run_suite(suite, root, file_filter, runner,
-                                   timeout, file_timeout)
+                                   timeout, file_timeout, workers)
         append_summary(summary_path, record)
         if output:
             sys.stdout.write(output)
@@ -957,6 +1052,12 @@ def main(argv=None):
                         % (DEFAULT_FILE_TIMEOUT_SECONDS["python"],
                            DEFAULT_FILE_TIMEOUT_SECONDS["tests-stubs"],
                            FILE_TIMEOUT_ENV_VAR))
+    parser.add_argument("--workers", type=int, default=None,
+                        metavar="N",
+                        help="max test files running at once (default: "
+                             "%s; or set the %s environment variable; "
+                             "1 means serial, as in #651)"
+                        % (DEFAULT_WORKERS, WORKERS_ENV_VAR))
     args = parser.parse_args(argv)
     root = os.path.abspath(args.root)
     summary_path = (os.path.abspath(args.summary) if args.summary
@@ -973,7 +1074,8 @@ def main(argv=None):
             % len(problems))
         return 2
     return run_all(args.only, root, summary_path, args.file,
-                   timeout=timeout, file_timeout=args.file_timeout)
+                   timeout=timeout, file_timeout=args.file_timeout,
+                   workers=args.workers)
 
 
 if __name__ == "__main__":
