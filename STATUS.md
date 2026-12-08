@@ -2811,3 +2811,28 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查，本轮更新——轮末 round_check2 曾因总管 asof 超 24 小时报 FAIL，更新 usage.json 后推 A7A、复测三号均新鲜）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #641 补丁版（本轮重启一次）。三号心跳在走（worker-01 lastSeen 05:13:02Z、worker-02 05:12:56Z）。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-08 14:49–15:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v107.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v108.md 清单。
+- 本机 VM 本轮初又重启过（uptime 15 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过。
+- 本轮主推：GhostBus 冷数据归档与大文件迁出——现网迁出（总管上机）：
+  - 迁出前核对 JournalStore 回放安全：迁移脚本只替换 files 段、顶层键全保留（含 _journalGen 282），journal 头 base 282、首记录 gen 283，重启后回放只应用压实后新记录。
+  - 独立备份 ~/ghostbus-backups/ghostbus-data.json.pre-migrate-20261208-1455（sha256 78c9511a…，与迁前文件一致）+ 脚本自备备份 ghostbus-data.json.bak-20261208T055356Z（同 sha）。
+  - 停 ghostbus 后干跑：快照内任务 642/消息 729/文件 1027/事件 4447（bus_status 730/4457 含 journal 内 1 条消息与 10 条事件，口径一致），候选 338 项、可迁 75554046 字节、跳过 689。
+  - --migrate --apply：338 项全部迁出、5 项 checks 全 true、四数不变；主文件 102594689→26953197 字节（−73.7%）；sidecars 338 件 + manifest 在 ~/ghostbus/sidecars。
+  - 重启后验证：ghostbus active、新 PID 494155、8377 监听；bus_status 四数与迁前一致（任务 642/消息 730/文件 1027/事件 4457，journal 回放正确：快照 4447 + journal 10）；3 件迁出文件经 workspace_get_file 读回、sha256 前缀与 manifest 一致，普通文本文件正常；bus_slow_calls 持久化历史仍在；控制台 /api/state seq 4457 与中转 headSeq 一致；延迟采样 bus 476.8ms、console 967.1ms、connect_tls 244.7ms、mcp 232.1ms，无回归旗标。
+  - 归档部分：真实数据全部记录只有 7 天历史，#637 在真实备份副本上 dry-run 可归档 0 条，archive-apply 未执行、无记录可删；本项的实际动作就是 migrate。队列「GhostBus 冷数据归档与大文件迁出」划掉；「GhostBus 服务端支持迁出引用读取」现网验证通过，划掉；「控制台快照滞后修返工」正文写「本项闭合」（#635 随 v68 上线），复选框与正文不一致的账已补记，划掉。遗留：下次压实后快照含最新 seq 的核对交下一轮（压实阈值 journal 1MB 或 1000 条，自然触发）。
+- 本轮新派三件（守门均通过；领取均在 45 秒内；#643/#644 本轮内完成并过审，#645 进行中交下一轮验收）：
+  - #643（冒烟，worker-01）：总管经 fleet_ws.py put 源文件 smoke-20261208j.txt（44 字节，sha256 8a271227…，put 读回核对一致）；worker-01 回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256，源文件未改动；控制台评审 200 过审。
+  - #644（bus_list_tasks 分页，worker-02）：首派被主题查重 exit 6 拦下（通用词 bus 命中 #404/#375，见缺陷清单）；总管显式决定 --force 重派（新功能、非重复，同 #602 做法）。交付与回报逐字一致（core-listtasks-page.patch 4679 字节 sha256 37cf0de5…、tests/test_list_tasks_pagination.mjs 10341 字节 sha256 87126712…、另附打好补丁的 core.mjs 88255 字节与 tools.mjs 29311 字节）；补丁对现网基线干净应用（core 基线 fa63f9fd…、tools 现网版 74be4e1a…），node --check 通过；打补丁后 core.mjs 与交付逐字节一致，tools.mjs 差异仅为现网既有漂移（slowcalls/since/409 guard）——部署用总管打补丁的版本，不用交付的 tools.mjs（否则退回现网功能）。新测试总管独立复跑 13/13，同套跑基线 2 过 11 失败（仅 1、10 通过，与回报一致）。部署（总管上机）：备份 core.mjs.bak-20261208-644 与 tools.mjs.bak-20261208-644，换上打补丁版（core f54cd928…、tools 04e3f666…），node --check 通过，ghostbus 重启后 active；现网验证：bus_status 四数无损（任务 645/消息 732/文件 1040/事件 4486——任务数涨 3 件为本轮新派，文件数涨 13 件为基线 2 + #644 交付 4 + 镜像写入 7）；limit=5 返回最新 5 件（645–641），offset=5 返回 640–636，无缝衔接；分页调用 712ms，全量 2462.8ms；迁出文件读回 sha 仍一致。队列「bus_list_tasks 分页」闭合。控制台评审 200 过审。
+  - #645（派发主题查重通用词 bus 误拦，worker-01）：基线 fleet_send-v645.py.b64 已放共享区（46991 字节，sha256 f7c7e403…）；派发带 --force（标题本身含 bus，现行查重会拦，总管显式决定越过，同 #602 做法）；worker-01 已领取，进行中，验收交下一轮开头。
+- 新提两项进 PRODUCT.md 队列：bus_list_tasks 分页（#626 P1，#644 已完成并部署，本项闭合）；派发主题查重通用词 bus 误拦（#644 事故，#571/#602 同款第三例，已记缺陷清单，#645 已派）。
+- 全套测试：run_tests.py 三层全过——Python 625/625（156.1 秒）、node verify 408/408（19.7 秒）、tests/ 桩合跑 380/380（193.5 秒，#639/#640/#641 三套新测试已入库，343→380）；摘要三行落盘 tests/run-summary.jsonl；合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。#644 新测试 13 项已入库 tests/test_list_tasks_pagination.mjs（仓库布局下总管独立复跑 13/13，基线对照 2/13）。
+- 镜像同步：mirror_sync --apply 写入 7、删除 0、跳过 51、错误 0（写入的是 7 件真实测试文件；51 跳过全是 tests/__pycache__ 的 .pyc，按设计不可写）；--verify-fetch 后未核实 0、相同 175、修改 0、缺失 0、冲突 3 处（与上轮相同的 3 处原始文本与 .b64 并存，优先原始文本比对）。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。迁出重启期间曾短暂出现 1 条 task-queued-long warning（#642），已自动清除。
+- 待审队列：pending 1（#645 进行中，待下一轮验收）；#643/#644 已过审。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 645，open 1，done 570，cancelled 74。headSeq 4486；控制台 seq 4486 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 本轮重启两次（迁出一次、#644 部署一次），现为 #644 分页版（core f54cd928…）。三号心跳在走（worker-01 lastSeen 06:09:19Z、worker-02 06:09:46Z）。轮末 round_check2（#544 版）9/9 全过（部署前，headSeq 4484）；部署后控制台 seq 4486 与中转 headSeq 一致。
+- 遗留：仓库根下 task-590/、task-591/、task-605-review/、task-612/、task-616/ 五个成员交付目录未入库（12 月 7 日各轮取回后未提交），本轮未动，留待以后轮次核对后入库。tests/alerts-history.json 与 tests/mutate_406_results.json 两个测试产物未入库。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
