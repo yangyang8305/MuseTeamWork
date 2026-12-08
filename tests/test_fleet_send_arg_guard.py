@@ -106,7 +106,8 @@ class ArgGuardTest(unittest.TestCase):
             msg = str(ex)
         self.assertIn(
             "fleet_send.py task [--force] [--deliverables <路径,...>] "
-            "<成员> <标题> <正文>", msg)
+            "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
+            "[--refresh-baseline] <成员> <标题> <正文>", msg)
         self.assertIn("必须写在成员名之前", msg)
 
     def test_normal_dispatch_unaffected(self):
@@ -158,7 +159,8 @@ class ArgGuardTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn(
                 "fleet_send.py task [--force] [--deliverables <路径,...>] "
-                "<成员> <标题> <正文>", out)
+                "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
+                "[--refresh-baseline] <成员> <标题> <正文>", out)
             self.assertIn("必须写在成员名之前", out)
             self.assertEqual(self.calls, [])  # --help 不建任务
 

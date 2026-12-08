@@ -73,7 +73,20 @@
   sha256；--refresh-baseline 先把仓库最新版重放进共享区再派。
   基线文件名里的 -v<数字> 版本标记（如 fleet_send-v659.py）
   不参与同名映射。--force 不越过本层（本层防的正是滞后基线
-  被原样部署；--force 对既有五道守门的语义不动）。"""
+  被原样部署；--force 对既有五道守门的语义不动）。
+  任务 #665：基线本地路径解析支持 console/ 子路径与版本化基
+  线——#663 派发时 --baseline server-v71.mjs.b64 被映射到仓库
+  根 server.mjs（12 月 3 日旧夹具）而非 console/server.mjs，
+  误判滞后 exit 7（拒派本身正确 fail closed，但 console/ 下文
+  件的基线核对走不通）。修法：基线名可带子路径
+  （console/server-v71.mjs.b64 → console/server.mjs），或加
+  --local-path 显式指定仓库内路径；裸名（无子路径）且仓库里
+  有多个同名文件时，按基线内容 sha256 消歧——恰好一个候选
+  与基线内容一致就取它，仓库根旧夹具不再被当成 console 文件
+  的基线；多个候选、无一与基线一致时，核对按滞后处理（exit 7，
+  info 里列出候选），重放则直接拒绝（fail closed，绝不把仓
+  库根旧夹具重放进版本化基线）。--local-path 须与 --baseline
+  同用，只接受仓库内相对路径。"""
 import base64
 import hashlib
 import json
@@ -243,26 +256,145 @@ def baseline_local_name(baseline_name):
     return _BASELINE_VERSION_RE.sub("", name, count=1)
 
 
+class AmbiguousBaselineError(ValueError):
+    """裸基线名对应多个同名本地文件、且无一能凭内容确定时抛
+    出：candidates 为 [{"path": 仓库相对路径, "sha256": ...}]。
+    调用方按操作决定：新鲜度核对按滞后处理（exit 7），重放直
+    接拒绝（fail closed，绝不猜一个重放）。"""
+
+    def __init__(self, message, candidates):
+        super().__init__(message)
+        self.candidates = candidates
+
+
+def find_baseline_candidates(basename, work_root):
+    """在工作树里找全部与 basename 同名的文件，返回仓库相对
+    路径列表（按目录深度、再按字典序排，确定性顺序）。跳过隐
+    藏目录（.git 等）、__pycache__ 与 node_modules。"""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(work_root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and d not in
+            ("__pycache__", "node_modules"))
+        if basename in filenames:
+            full = os.path.join(dirpath, basename)
+            found.append(os.path.relpath(full, work_root))
+    found.sort(key=lambda p: (p.count("/"), p))
+    return found
+
+
+def _validate_local_path(local_path):
+    """--local-path 只接受仓库内相对路径：拒绝绝对路径与越出
+    工作树的 ..，返回统一用 / 分隔的相对路径。不合法抛
+    ValueError（调用方 fail closed）。"""
+    if not local_path or os.path.isabs(local_path):
+        raise ValueError(f"--local-path 须为仓库内相对路径：{local_path!r}")
+    parts = local_path.replace("\\", "/").split("/")
+    if any(p == ".." for p in parts) or any(p == "" for p in parts):
+        raise ValueError(f"--local-path 不得越出仓库：{local_path!r}")
+    return "/".join(parts)
+
+
+def resolve_baseline_local_path(baseline_name, work_root,
+                                baseline_bytes=None, local_path=None,
+                                for_refresh=False):
+    """基线名 → 仓库内本地文件相对路径（任务 #665）。
+
+    优先级：--local-path 显式指定 > 基线名自带子路径 > 裸名消歧。
+    裸名（无子路径）时：先按基线内容 sha256 在同名候选中消歧
+    ——恰好有内容一致的候选就取它（仓库根旧夹具与 console/ 现
+    行版同名时，内容一致的 console/ 文件胜出）；内容无一匹
+    配、且只剩一个候选时取该候选（供滞后比对，exit 7）；多个
+    候选、无一匹配时抛 AmbiguousBaselineError（重放时 fail
+    closed，绝不把仓库根旧夹具重放进版本化基线）。本地文件不
+    存在同样抛异常，由调用方 fail closed。
+    """
+    if local_path is not None:
+        rel = _validate_local_path(local_path)
+        full = os.path.join(work_root, *rel.split("/"))
+        if not os.path.isfile(full):
+            raise FileNotFoundError(
+                f"--local-path 指向的文件不存在：{rel}")
+        return rel
+    derived = baseline_local_name(baseline_name)
+    if os.path.dirname(derived):
+        # 基线名自带子路径：console/server-v71.mjs.b64 →
+        # console/server.mjs，直接取用。
+        full = os.path.join(work_root, *derived.split("/"))
+        if not os.path.isfile(full):
+            raise FileNotFoundError(f"仓库里找不到基线对应的本地文件：{derived}")
+        return derived
+    candidates = find_baseline_candidates(derived, work_root)
+    if not candidates:
+        raise FileNotFoundError(f"仓库里找不到基线对应的本地文件：{derived}")
+    if baseline_bytes is not None:
+        baseline_sha = sha256_hex(baseline_bytes)
+        matches = []
+        for cand in candidates:
+            with open(os.path.join(work_root, *cand.split("/")),
+                      "rb") as f:
+                if sha256_hex(f.read()) == baseline_sha:
+                    matches.append(cand)
+        if matches:
+            if derived in matches:
+                return derived
+            return matches[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    cand_info = []
+    for cand in candidates:
+        with open(os.path.join(work_root, *cand.split("/")), "rb") as f:
+            cand_info.append({"path": cand,
+                              "sha256": sha256_hex(f.read())})
+    subdirs = [os.path.dirname(c) for c in candidates
+               if os.path.dirname(c)]
+    hint = (f"（如 {subdirs[0]}/{baseline_name}）或 --local-path "
+            f"显式指定（{subdirs[0]}/{derived}）" if subdirs else
+            "或 --local-path 显式指定")
+    raise AmbiguousBaselineError(
+        f"基线 {baseline_name} 对应多个同名本地文件且无法按内容"
+        f"确定（{', '.join(candidates)}），请用子路径基线名"
+        f"{hint}",
+        cand_info)
+
+
 def decode_baseline_b64(text):
     """解码共享区基线 .b64 文本，返回 bytes；非法 base64 抛
     ValueError（调用方 fail closed）。空白符忽略。"""
     return base64.b64decode("".join(str(text).split()), validate=True)
 
 
-def check_baseline_freshness(baseline_name, work_root, read_shared_b64):
+def check_baseline_freshness(baseline_name, work_root, read_shared_b64,
+                             local_path=None):
     """基线新鲜度核对（纯逻辑，共享区读取由注入的 read_shared_b64
     提供，便于测试桩化）：读共享区基线 .b64 解码后 sha256，与仓
-    库当前同名文件比对。
+    库当前同名文件比对（本地路径走 #665 的消歧解析）。
 
     返回 (fresh, info)：info 含 baseline_name、local_name、
     baseline_sha256、local_sha256、baseline_bytes、local_bytes。
-    共享区读不到、解码失败或本地文件不存在时抛异常，由调用方
-    按 fail closed 处理（拒绝建任务）。"""
+    裸名多候选、无一与基线内容一致时按滞后处理（fresh=False，
+    info 另含 ambiguous=True 与 candidates 列表，不把仓库根旧
+    夹具当成 console 文件的基线）。共享区读不到、解码失败或
+    本地文件不存在时抛异常，由调用方按 fail closed 处理（拒绝
+    建任务）。"""
     baseline_bytes = decode_baseline_b64(read_shared_b64(baseline_name))
-    local_name = baseline_local_name(baseline_name)
-    with open(os.path.join(work_root, local_name), "rb") as f:
-        local_bytes = f.read()
     baseline_sha = sha256_hex(baseline_bytes)
+    try:
+        local_name = resolve_baseline_local_path(
+            baseline_name, work_root, baseline_bytes=baseline_bytes,
+            local_path=local_path)
+    except AmbiguousBaselineError as ex:
+        info = {"baseline_name": baseline_name,
+                "local_name": baseline_local_name(baseline_name),
+                "baseline_sha256": baseline_sha, "local_sha256": None,
+                "baseline_bytes": len(baseline_bytes),
+                "local_bytes": None, "ambiguous": True,
+                "candidates": ex.candidates}
+        return False, info
+    with open(os.path.join(work_root, *local_name.split("/")),
+              "rb") as f:
+        local_bytes = f.read()
     local_sha = sha256_hex(local_bytes)
     info = {"baseline_name": baseline_name, "local_name": local_name,
             "baseline_sha256": baseline_sha, "local_sha256": local_sha,
@@ -272,15 +404,29 @@ def check_baseline_freshness(baseline_name, work_root, read_shared_b64):
 
 
 def refresh_baseline(baseline_name, work_root, put_shared_b64,
-                     read_shared_b64=None):
+                     read_shared_b64=None, local_path=None):
     """重放最新版基线进共享区：读仓库当前同名文件，base64 编码后
     写回共享区同名 .b64 文件；写回后若提供 read_shared_b64 则立
     即读回核对 sha256，不一致抛异常。
 
+    本地路径走 #665 的消歧解析（--local-path 或子路径基线名优
+    先；裸名多候选、无法按共享区现有基线内容确定时直接抛
+    AmbiguousBaselineError，绝不把仓库根旧夹具重放进版本化基线）。
+
     返回 info dict（含 local_name、local_sha256、replayed_sha256、
     bytes）。失败抛异常，由调用方拒绝建任务。"""
-    local_name = baseline_local_name(baseline_name)
-    with open(os.path.join(work_root, local_name), "rb") as f:
+    shared_bytes = None
+    if read_shared_b64 is not None:
+        try:
+            shared_bytes = decode_baseline_b64(
+                read_shared_b64(baseline_name))
+        except Exception:
+            shared_bytes = None
+    local_name = resolve_baseline_local_path(
+        baseline_name, work_root, baseline_bytes=shared_bytes,
+        local_path=local_path, for_refresh=True)
+    with open(os.path.join(work_root, *local_name.split("/")),
+              "rb") as f:
         local_bytes = f.read()
     b64_text = base64.b64encode(local_bytes).decode("ascii")
     put_shared_b64(baseline_name, b64_text)
@@ -874,37 +1020,43 @@ def append_dispatch_log(record):
 # 务调用；--help 与各用法行写明正确格式与“选项必须在成员名之前”。
 USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
-  fleet_send.py task [--force] [--deliverables <路径,...>] <成员> <标题> <正文>
+  fleet_send.py task [--force] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>
   fleet_send.py --help
-选项（--force、--deliverables、--baseline、--refresh-baseline）必须写在成员名之前；成员名之后
+选项（--force、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；成员名之后
 出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
 --baseline <共享区 .b64 文件名>：派发前核对基线新鲜度，共享区基线 .b64 解码后 sha256 与仓库当前
-同名文件不一致时拒绝建任务（exit 7）；--refresh-baseline 先把仓库最新版重放进共享区再派（须与
---baseline 同用）。"""
+同名文件不一致时拒绝建任务（exit 7）；基线名可带子路径（如 console/server-v71.mjs.b64 → console/server.mjs），
+裸名且仓库里有多个同名文件时按基线内容 sha256 消歧；--refresh-baseline 先把仓库最新版重放进共享区再派（须与
+--baseline 同用）。--local-path <仓库内相对路径>：显式指定基线对应的本地文件（如 console/server.mjs），须与
+--baseline 同用，只接受仓库内相对路径。"""
 TASK_USAGE = (
     "用法：fleet_send.py task [--force] "
-    "[--deliverables <路径,...>] <成员> <标题> <正文>\n"
-    "选项（--force、--deliverables、--baseline、--refresh-baseline）必须写在成员名之前；"
+    "[--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] "
+    "[--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>\n"
+    "选项（--force、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；"
     "成员名之后出现的 --flag 不会被当作选项，"
     "标题或正文以 -- 开头时拒绝建任务；"
     "--baseline 滞后时拒绝建任务（exit 7），"
-    "--refresh-baseline 须与 --baseline 同用。")
+    "--refresh-baseline 与 --local-path 须与 --baseline 同用。")
 
 
 def parse_task_args(args):
     """解析 task 子命令参数，返回 TaskArgs（5 元组，与旧调用兼容：
     (force, deliverables, assignee, title, body)，另带 .baseline
-    与 .refresh_baseline 属性，任务 #659）。
+    、.refresh_baseline 属性，任务 #659；.local_path 属性，任务
+    #665）。
 
     用法错误时 raise SystemExit（exit 非零），并打印正确用法；
     其中标题或正文以 -- 开头时直接拒绝，绝不继续建任务。
     --help 在成员名之前出现时打印用法并 exit 0。
-    --refresh-baseline 未配 --baseline 时同样用法错误。
+    --refresh-baseline / --local-path 未配 --baseline 时同样用法
+    错误；--local-path 只接受仓库内相对路径。
     """
     force = False
     deliverables = []
     baseline = None
     refresh_baseline = False
+    local_path = None
     while args and args[0].startswith("--"):
         flag = args[0]
         if flag == "--force":
@@ -932,6 +1084,18 @@ def parse_task_args(args):
                 raise SystemExit(
                     "usage: --baseline 需要一个共享区 .b64 文件名")
             args = args[1:]
+        elif flag == "--local-path":
+            if len(args) < 2:
+                raise SystemExit(
+                    "usage: --local-path 需要一个仓库内相对路径")
+            local_path = args[1]
+            args = args[2:]
+        elif flag.startswith("--local-path="):
+            local_path = flag.split("=", 1)[1]
+            if not local_path:
+                raise SystemExit(
+                    "usage: --local-path 需要一个仓库内相对路径")
+            args = args[1:]
         elif flag == "--refresh-baseline":
             refresh_baseline = True
             args = args[1:]
@@ -944,6 +1108,15 @@ def parse_task_args(args):
         raise SystemExit(
             "usage: --refresh-baseline 须与 --baseline 同用\n"
             f"{TASK_USAGE}")
+    if local_path is not None and not baseline:
+        raise SystemExit(
+            "usage: --local-path 须与 --baseline 同用\n"
+            f"{TASK_USAGE}")
+    if local_path is not None:
+        try:
+            _validate_local_path(local_path)
+        except ValueError as ex:
+            raise SystemExit(f"usage: {ex}\n{TASK_USAGE}")
     if len(args) < 3:
         raise SystemExit(TASK_USAGE)
     assignee, title, body = args[0], args[1], " ".join(args[2:])
@@ -953,21 +1126,24 @@ def parse_task_args(args):
             f"标题或正文以 -- 开头（标题={title!r}），拒绝建任务。\n"
             f"{TASK_USAGE}")
     return TaskArgs(force, deliverables, assignee, title, body,
-                    baseline=baseline, refresh_baseline=refresh_baseline)
+                    baseline=baseline, refresh_baseline=refresh_baseline,
+                    local_path=local_path)
 
 
 class TaskArgs(tuple):
     """parse_task_args 的返回值（任务 #659）：5 元组
     (force, deliverables, assignee, title, body)，保持旧测试的
     5 元组解包兼容，另带 .baseline（共享区 .b64 文件名或 None）
-    与 .refresh_baseline（bool）两个属性。"""
+    、.refresh_baseline（bool）两个属性；任务 #665 再加
+    .local_path（--local-path 显式指定的仓库内相对路径或 None）。"""
 
     def __new__(cls, force, deliverables, assignee, title, body,
-                baseline=None, refresh_baseline=False):
+                baseline=None, refresh_baseline=False, local_path=None):
         self = super().__new__(
             cls, (force, deliverables, assignee, title, body))
         self.baseline = baseline
         self.refresh_baseline = refresh_baseline
+        self.local_path = local_path
         return self
 
 
@@ -987,6 +1163,7 @@ def main(argv):
         force, deliverables, assignee, title, body = parsed
         baseline = parsed.baseline
         refresh_baseline_flag = parsed.refresh_baseline
+        local_path = parsed.local_path
         blocked, info = usage_guard(assignee)
         if blocked and not force:
             print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
@@ -1006,19 +1183,26 @@ def main(argv):
         # 守门之后、建任务之前；--force 不越过本层。--refresh-baseline
         # 先把仓库最新版重放进共享区再核对。基线滞后拒绝建任务
         # （exit 7），提示写明两边 sha256；读不到基线或本地文件时
-        # fail closed（exit 1）。
+        # fail closed（exit 1）。任务 #665：本地路径走消歧解析
+        # （子路径基线名 / --local-path / 裸名按内容消歧）；裸名
+        # 多候选、无一与基线一致时同样按滞后 exit 7，info 里列出
+        # 候选；重放无法确定本地文件时 fail closed（exit 1），绝
+        # 不把仓库根旧夹具重放进版本化基线。
         baseline_info = None
         if baseline:
             try:
                 if refresh_baseline_flag:
                     replay_info = refresh_baseline(
                         baseline, os.getcwd(), put_shared_baseline,
-                        read_shared_b64=read_shared_baseline)
+                        read_shared_b64=read_shared_baseline,
+                        local_path=local_path)
                     print(f"基线已重放：{baseline}（仓库 "
+                          f"{replay_info['local_name']} "
                           f"{replay_info['local_sha256']}）",
                           file=sys.stderr)
                 fresh, baseline_info = check_baseline_freshness(
-                    baseline, os.getcwd(), read_shared_baseline)
+                    baseline, os.getcwd(), read_shared_baseline,
+                    local_path=local_path)
             except Exception as ex:
                 print(json.dumps({"blocked": True, "usage_guard": info,
                                   "liveness_guard": live_info,
@@ -1026,6 +1210,8 @@ def main(argv):
                                   "error": f"无法完成基线新鲜度核对（{ex}），"
                                            "拒绝建任务"},
                                  ensure_ascii=False))
+                print(f"基线核对失败，拒绝建任务：{ex}",
+                      file=sys.stderr)
                 raise SystemExit(1)
             if not fresh:
                 print(json.dumps({"blocked": True, "usage_guard": info,
@@ -1035,12 +1221,22 @@ def main(argv):
                                             "dispatch blocked",
                                   "baseline": baseline_info},
                                  ensure_ascii=False))
-                print(f"基线滞后，拒绝派发：共享区基线 {baseline} "
-                      f"sha256={baseline_info['baseline_sha256']}，"
-                      f"仓库当前 {baseline_info['local_name']} "
-                      f"sha256={baseline_info['local_sha256']}；"
-                      f"用 --refresh-baseline 重放最新版后再派。",
-                      file=sys.stderr)
+                if baseline_info.get("ambiguous"):
+                    cands = "、".join(
+                        f"{c['path']}（{c['sha256']}）"
+                        for c in baseline_info["candidates"])
+                    print(f"基线滞后，拒绝派发：共享区基线 {baseline} "
+                          f"sha256={baseline_info['baseline_sha256']}，"
+                          f"仓库里多个同名文件均与基线不一致：{cands}；"
+                          f"请用子路径基线名或 --local-path 显式指定。",
+                          file=sys.stderr)
+                else:
+                    print(f"基线滞后，拒绝派发：共享区基线 {baseline} "
+                          f"sha256={baseline_info['baseline_sha256']}，"
+                          f"仓库当前 {baseline_info['local_name']} "
+                          f"sha256={baseline_info['local_sha256']}；"
+                          f"用 --refresh-baseline 重放最新版后再派。",
+                          file=sys.stderr)
                 raise SystemExit(7)
         if deliverables and not force:
             try:
@@ -1149,6 +1345,7 @@ def main(argv):
                      "title_truncated": title_truncated,
                      "body": body, "deliverables": deliverables,
                      "baseline": baseline,
+                     "local_path": local_path,
                      "baseline_info": baseline_info,
                      "refresh_baseline": refresh_baseline_flag,
                      "forced": force},

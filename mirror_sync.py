@@ -42,6 +42,8 @@ tests/README.md 合并（任务 #653，选方案 a 合并，不选方案 b 跳�
   不变，仓库侧新增行按仓库内顺序追加到末尾）。共享区侧独有的行保留，
   仓库侧新增行合入，两边记录都不丢。取回失败或共享区版本非 UTF-8 时退
   回直接覆盖（旧行为）。只改写入这一步，不改比对计数与报告口径。
+  任务 #668：新增行在仓库文本中前面的空行分隔符一并带上（空行不单独
+  判重，只看追加点末尾是否已有空行），其余口径不变。
 
 共享区访问（实时模式）：经 GhostBus MCP，凭证从环境变量或文件读：
   BUS_KEY / BUS_KEY_FILE（默认 ./relay-key.txt），
@@ -73,17 +75,41 @@ def merge_append_log(mirror_text, repo_text):
 
     逐行精确比对：共享区的行全部保留（顺序不变）；仓库侧不在共享区里的
     行按仓库内顺序追加到末尾，同一行在仓库里出现多次也只追加一次。
+    空行分隔符（任务 #668）：仓库侧新增行在仓库文本中紧邻其前的连续空行
+    是该行的分隔符，追加该行时一并带上，每条新增日志前的空行只追加一次。
+    空行本身不单独参与行级并集：各处的空行都相同，全局集合判重会把分隔
+    符当成“已在共享区”丢掉（真实 tests/README.md 的缺陷：镜像里已有空行，
+    两行日志前的空行分隔符被判重未合入）。分隔符是否重复只看追加点：
+    合并结果末尾已有空行时分隔符已在位，不再重复追加。
     末尾换行：任一侧以换行结尾则合并结果以换行结尾。
     只做行级并集：仓库侧删掉的行会从共享区基线里“复活”，这是追加式
     日志不丢记录的本意，不要用它表达有意的行删除。
     """
     mirror_lines = mirror_text.splitlines()
+    repo_lines = repo_text.splitlines()
     seen = set(mirror_lines)
     extra = []
-    for line in repo_text.splitlines():
-        if line not in seen:
-            seen.add(line)
-            extra.append(line)
+    for i, line in enumerate(repo_lines):
+        if line == "":
+            # 空行只作其后新增行的分隔符，不单独追加（见 docstring）。
+            continue
+        if line in seen:
+            continue
+        seen.add(line)
+        # 该行在仓库文本中紧邻其前的连续空行是它的分隔符，一并带上；
+        # 合并结果末尾已有空行时分隔符已在位，不再重复追加。
+        j = i - 1
+        sep = 0
+        while j >= 0 and repo_lines[j] == "":
+            sep += 1
+            j -= 1
+        if sep:
+            merged = mirror_lines + extra
+            trailing = 0
+            while trailing < len(merged) and merged[-1 - trailing] == "":
+                trailing += 1
+            extra.extend([""] * max(0, sep - trailing))
+        extra.append(line)
     merged = mirror_lines + extra
     text = "\n".join(merged)
     if merged and (mirror_text.endswith("\n") or repo_text.endswith("\n")):

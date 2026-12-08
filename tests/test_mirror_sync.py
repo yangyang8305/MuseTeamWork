@@ -604,6 +604,68 @@ class TestMergeAppendLog653(unittest.TestCase):
         self.assertEqual(merge_append_log("", ""), "")
 
 
+class TestMergeAppendLog668(unittest.TestCase):
+    """任务 #668：merge_append_log 追加新增行时把其前的空行分隔符一并带上。"""
+
+    def test_new_log_line_carries_blank_separator(self):
+        # 缺陷 #668：镜像里别处已有空行时，旧版把新增日志前的空行分隔符
+        # 当成“已在共享区集合”判重丢掉；新版把分隔符一并带上。
+        mirror = "# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+        repo = ("# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+                "\n- 2026-12-08 15:49 第 2 轮\n")
+        self.assertEqual(merge_append_log(mirror, repo), repo)
+
+    def test_multiple_new_lines_each_carry_separator(self):
+        # 多行新增时每条新增日志各带自己的空行分隔符。
+        mirror = "# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+        repo = ("# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+                "\n- 2026-12-08 15:49 第 2 轮\n"
+                "\n- 2026-12-08 16:49 第 3 轮\n")
+        self.assertEqual(merge_append_log(mirror, repo), repo)
+
+    def test_separator_not_duplicated_when_mirror_ends_with_blank(self):
+        # 分隔符已在共享区原文末尾时不再重复追加，不出现连续两个空行。
+        mirror = "# tests 说明\n- 2026-12-08 14:49 第 1 轮\n\n"
+        repo = ("# tests 说明\n- 2026-12-08 14:49 第 1 轮\n"
+                "\n- 2026-12-08 15:49 第 2 轮\n")
+        merged = merge_append_log(mirror, repo)
+        self.assertEqual(merged, repo)
+        self.assertEqual(merged.count("\n\n"), 1)
+
+    def test_mirror_only_lines_kept_with_separator(self):
+        # 共享区独有的行保留在原位，新增日志连同分隔符追加到末尾。
+        mirror = ("# tests 说明\n\n- 2026-12-08 16:49 总管补记\n"
+                  "- 2026-12-08 14:49 第 1 轮\n")
+        repo = ("# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+                "\n- 2026-12-08 15:49 第 2 轮\n")
+        self.assertEqual(merge_append_log(mirror, repo),
+                         "# tests 说明\n\n- 2026-12-08 16:49 总管补记\n"
+                         "- 2026-12-08 14:49 第 1 轮\n"
+                         "\n- 2026-12-08 15:49 第 2 轮\n")
+
+    def test_no_new_lines_text_unchanged(self):
+        # 无新增行时原文一字不动：仓库与共享区相同，或仓库只多一个末尾空行。
+        mirror = "# tests 说明\n\n- 2026-12-08 14:49 第 1 轮\n"
+        self.assertEqual(merge_append_log(mirror, mirror), mirror)
+        self.assertEqual(merge_append_log(mirror, mirror + "\n"), mirror)
+        self.assertEqual(merge_append_log("a\nb\n", "a\nb\n"), "a\nb\n")
+
+    def test_trailing_newline_rule_unchanged(self):
+        # 末尾换行规则不变：任一侧以换行结尾则结果以换行结尾，否则不补。
+        self.assertEqual(merge_append_log("a\n", "a\n\nb"), "a\n\nb\n")
+        self.assertEqual(merge_append_log("a", "a\n\nb"), "a\n\nb")
+        self.assertEqual(merge_append_log("a", "a\n\nb\n"), "a\n\nb\n")
+        self.assertEqual(merge_append_log("a\n\nb\n", "a\n\nb\n"), "a\n\nb\n")
+
+    def test_duplicate_new_line_separator_appended_once(self):
+        # 仓库里重复的新增行只追加一次，分隔符也只追加一次。
+        self.assertEqual(merge_append_log("a\n", "a\n\nb\n\nb\n"), "a\n\nb\n")
+
+    def test_adjacent_new_lines_share_no_separator(self):
+        # 两行新增行紧邻（其间无空行）时，只有第一行带分隔符，第二行不补空行。
+        self.assertEqual(merge_append_log("a\n", "a\n\nb\nc\n"), "a\n\nb\nc\n")
+
+
 class TestApplyMergeReadme653(unittest.TestCase):
     """任务 #653：--apply 写 tests/README.md 时合并（选方案 a），
     不覆盖共享区侧的 chronological log 行；其他文件仍直接覆盖。"""
@@ -735,6 +797,58 @@ class TestApplyMergeReadme653(unittest.TestCase):
         self.assertIn("- 2026-12-08 15:49 第 2 轮\n", written)
         self.assertIn("- 2026-12-08 16:49 总管补记\n", written)
         self.assertIn("tests/README.md", result.merged)
+
+
+class TestApplyMergeReadme668(unittest.TestCase):
+    """任务 #668：--apply 合并 tests/README.md 时，新增日志的空行分隔符在位。"""
+
+    README_REPO = ("# tests 说明\n\n"
+                   "- 2026-12-08 14:49 第 1 轮\n"
+                   "\n- 2026-12-08 15:49 第 2 轮\n")
+    README_MIRROR = ("# tests 说明\n\n"
+                     "- 2026-12-08 14:49 第 1 轮\n"
+                     "- 2026-12-08 16:49 总管补记\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = self.tmp.name
+        os.makedirs(os.path.join(self.repo_root, "tests"))
+        with open(os.path.join(self.repo_root, "tests", "README.md"),
+                  "w", encoding="utf-8") as f:
+            f.write(self.README_REPO)
+        self.repo = scan_repo_dir(self.repo_root)
+        self.mirror = mirror_map_from_pairs([
+            ("tests/README.md", "old-readme-sha"),
+        ])
+        self.diff = diff_manifests(self.repo, self.mirror)
+        self.assertIn("tests/README.md", self.diff.modified)
+        self.puts = []
+        self.deletes = []
+        self.fetched = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fetch_mirror(self, path):
+        self.fetched.append(path)
+        if path in ("tests/README.md", "tests/README.md.b64"):
+            return self.README_MIRROR.encode("utf-8")
+        raise FileNotFoundError(path)
+
+    def test_new_log_line_keeps_blank_separator_via_apply(self):
+        # 真实形态：镜像里已有空行，仓库新增一行日志并以空行分隔；
+        # --apply 合并写回后分隔符在位（旧版会丢掉这个空行）。
+        result = apply_diff(self.diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p),
+                            fetch_fn=self._fetch_mirror)
+        written = dict(self.puts)["tests/README.md"]
+        self.assertEqual(written, "# tests 说明\n\n"
+                                  "- 2026-12-08 14:49 第 1 轮\n"
+                                  "- 2026-12-08 16:49 总管补记\n"
+                                  "\n- 2026-12-08 15:49 第 2 轮\n")
+        self.assertIn("tests/README.md", result.merged)
+        self.assertEqual(self.fetched, ["tests/README.md"])
 
 
 if __name__ == "__main__":
