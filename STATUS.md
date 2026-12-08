@@ -2760,3 +2760,26 @@
 - 轮末状态更新：任务总数 634，open 1（#635 已派，worker-01 尚未领取），done 560，cancelled 74；headSeq 4365；控制台 seq 4354（仍滞后 11，快照未压实，#635 待修项本身）。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
 
+## 建造（2026-12-08 12:49–13:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v105.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v106.md 清单。
+- 本机 VM 本轮初又重启过（uptime 12 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）8/9，FAIL 仅⑥ 控制台 seq 滞后 9（4376 vs 4367，#635 待修项本身）。
+- 本轮核心发现（新缺陷，见 PRODUCT.md 缺陷清单）：中转 workspace 文件数到 1000 上限——worker-01 做 #635 时两件交付三次重试均报 file quota reached；总管核查 workspace_list_files 恰好 1000 个文件、共 90,167,844 字节（tests/ 167、reviews* 约 250、task-* 其余；最大单文件 reviews/audit_1600x900.jpg.b64 976,760 字节）。根因：core.mjs 1146 行 maxFiles 默认 GHOSTBUS_MAX_FILES=1000，文件数只涨不跌、无告警。应急修法：A7A ghostbus.service 加 drop-in Environment=GHOSTBUS_MAX_FILES=2000，备份数据文件 ghostbus-data.json.bak-20261208-1249（100,724,809 字节）后重启 ghostbus，active；探针文件 put 成功（计数 1001）、删后恢复 1002；worker-01 随后自行补传两件成功（seq 4378–4379）。教训：workspace_delete_file 须带 agent 参数（不带报 missing required argument "agent"；fleet_state.py 的 mcp() 对非 JSON 返回会抛 JSONDecodeError，删操作须按原始响应核对）。根治靠 #637 大文件迁出与新提的配额监控告警。
+- 轮次开头验收（上一轮 11:49 派出的 #635，#634 返工，worker-01）：过审并部署 v68（见下）。三文件取回核对与成员回报逐字一致（server-live-read-v2.mjs 242633 字节 sha256 ddbc58ab…、tests/test_console_live_read.mjs 20600 字节 sha256 4026613f…、ANALYSIS.md 9610 字节 sha256 82509779…）；总管独立复跑新测试 13/13 全过，同套跑 v67 与 #630 版各 2 过 11 失败、#634 版 7 过 6 失败（杀伤力与回报一致）；#630/#634 旧测试套跑 v2 各 10/10 无回归；与 #634 版 diff 71 行全在 readDataLive 内，node --check 通过；diff v67→#634 另 126 行全是 live-read 相关（buildState 抽取与 /api/state 异步分支）。评审控制台单件 200，中转一条过审留言（seq 4395）。
+- 控制台 v68 部署上线（总管上机）：部署前 live server.mjs md5 与仓库 v67 一致无漂移，备份 server.mjs.bak-v68；推上后 sha 与交付一致（ddbc58ab…），node --check 通过，fleet-console 重启后 active。现网验证：首页 200，/api/state seq 4395 与中转 headSeq 一致、lastSeen 新鲜（chovy/worker-01 04:01Z、worker-02 03:56Z）、member-silent 误报 0 条、告警 2 条 warning（用量突增）。轮末 round_check2 9/9 全过（⑥ seq 一致首度转绿）。队列「控制台快照滞后修返工」闭合。文件已入库：console/server.mjs（v68）、tests/test_console_live_read.mjs、task-635/ 三件。
+- 本轮新派三件（守门均通过）：
+  - #636（run_tests.py 摘要含失败用例名，worker-02）：已派发、已被领取（03:56:57Z），进行中；验收交下一轮开头。基线 run_tests-v636.py.b64 已放共享区（16822 字节，sha256 f6bc8d68…）。
+  - #637（GhostBus 冷数据归档与大文件迁出实施，worker-02）：已派发，仍 queued（worker-02 手里 1 个未完成，cap-3 下随后领取）；验收交下一轮开头。基线为共享区 task-631/ 三件。
+  - #638（冒烟：fleet_ws.py 读 smoke-20261208h.txt 回写 sha256，worker-01）：本轮内完成并核对通过——总管经 fleet_ws.py put 源文件（46 字节，sha256 ce47fe98…，put 读回核对一致；首试遇组网代理瞬断 RemoteDisconnected，重试通过）；worker-01 约 2 分钟完成，回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256，源文件未改动。但控制台评审两次回 HTTP 400（见下），评审记录待补。
+- 评审 400 新发现（#638，见 PRODUCT.md 缺陷清单）：评审与 /api/task 仍读快照——#638 完成于 03:58:30Z，快照 mtime 停在 03:57:04Z（完成前一次压实），journal 只有 15,327 字节/13 行，下次压实还远；review_task.py 两次 POST 均 400 后按脚本提示核对未重发（中转任务表确认已完成、控制台无评审记录落地）。#638 本身已核对通过，只差控制台评审记录，待快照压实后或修法落地后补评审。已立新队列项「评审与任务轨迹读实时数据」（未派）。
+- 本轮新功能推进三项：队列「控制台快照滞后修返工」随 #635 过审与 v68 上线闭合；队列「GhostBus 冷数据归档与大文件迁出」#637 已派实施；队列「run_tests.py 摘要含失败用例名」#636 已派；新提「共享区文件配额监控告警」与「评审与任务轨迹读实时数据」已写进 PRODUCT.md 队列（未派）。
+- 冒烟测试（真实系统，本轮）：#638 已派发、完成并核对通过（控制台评审待补，见上）；上轮冒烟 #632 在 11:49 轮已过审。fleet-ws 双向传文件核 sha256：总管经 fleet_ws.py put smoke-20261208h.txt（46 字节）读回核对一致、经 fleet_ws.py get 读回回写文件内容即源 sha256。控制台 /api/state seq 4395 与中转 headSeq 一致，数据是活的。
+- 派发日志核对：dispatch-log.jsonl 本轮三笔真实派发均有记录（#636/#637/#638，exit_code 0），全链路日志现网生效。另：消息 #717（配额放开通知）亦有记录。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：04:01:58Z bus 809.5ms、mcp 545.4ms、console 1448.8ms、connect_tls 264.1ms，均无回归旗标（2 倍线 bus 1140ms、console 1608ms）。
+- 测试套件：本轮全套经 run_tests.py 跑，摘要三行已落盘 tests/run-summary.jsonl：Python 全套 598 项全过（169.7 秒；582→598 为 #631 的 tests/test_archive_cold_data.py 16 项首次计入），node verify 层 408 项全过 0 失败（19.5 秒），tests/ 桩合跑 330 项全过 0 失败 0 跳过（197.2 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个测试结果快照已 git checkout 还原，不入库。注：#635 新测试 tests/test_console_live_read.mjs 已入库 tests/，下轮全套 node 层计入后应为 421 项。
+- 镜像同步漂移观察：本轮跑 mirror_sync --dry-run（只读，未 --apply，不与全套并行写）：输出清单尾部显示 tests/ 之外 836 个条目不在比对范围；--apply 刷新待下轮（本轮全套进行中，按教训不同时跑）。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 0（按控制台口径；#638 评审因快照滞后未落地，控制台 pending 未计入——中转侧 #638 已完成待评审，见上）；#635 已过审（中转一条过审留言，无重复）；#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 638，open 2（#636 claimed、#637 queued），done 562，cancelled 74。headSeq 4395；控制台 seq 4395 与中转一致。
+- 用量：总管 0%（asof 2026-12-07 14:11 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 GHOSTBUS_MAX_FILES=2000 版（本轮重启一次）。三号心跳在走（worker-01 lastSeen 04:01:31Z、worker-02 03:56:57Z）。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

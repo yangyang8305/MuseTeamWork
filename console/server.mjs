@@ -991,24 +991,143 @@ function readData() {
 // 现读现解析约 1047.7ms（占服务端 1.05 秒的约 95%），stat 校验一次约几十微秒。
 // 失效：DATA_FILE 的 mtimeMs 或体积任一变化即重读重解析；读失败回落 readData
 // 的缺省空数据，与 v59 一致。统计计数供 tests/test_console_state_slim.mjs 断言。
-const _dataCache = { mtimeMs: -1, size: -1, data: null };
+// 任务 #630：JournalStore 上线后（#627），中转写操作只追加同目录的
+// ghostbus-data.json.journal，快照 ghostbus-data.json 的 mtime 与体积冻结，
+// 只按快照校验的缓存永不失效，/api/state 的 lastSeen 冻结并误报 member-silent。
+// 故缓存键同时计入 journal 文件的 mtimeMs 与体积：journal 增长/出现/消失都
+// 使缓存失效；无 journal 文件时 journal 键为 (-1, -1)，行为与原来一致。
+// 只动缓存失效判断，不改其它逻辑（仍只读快照文件本身，不读 journal 内容）。
+const _dataCache = { mtimeMs: -1, size: -1, journalMtimeMs: -1, journalSize: -1, data: null };
+// 任务 #630：journal 文件（DATA_FILE + ".journal"）的 stat；不存在时返回 (-1, -1)，
+// 使无 journal 的部署与原来逐字节等价。
+function journalStat() {
+  try { const j = fs.statSync(DATA_FILE + ".journal"); return { mtimeMs: j.mtimeMs, size: j.size }; }
+  catch { return { mtimeMs: -1, size: -1 }; }
+}
 const _slimStats = { dataReads: 0, dataCacheHits: 0, reviewsReads: 0 };
 function readDataCached() {
   let st = null;
   try { st = fs.statSync(DATA_FILE); } catch { return readData(); }
-  if (_dataCache.data !== null && st.mtimeMs === _dataCache.mtimeMs && st.size === _dataCache.size) {
+  const jst = journalStat(); // 任务 #630：journal 增长也要使缓存失效
+  if (_dataCache.data !== null && st.mtimeMs === _dataCache.mtimeMs && st.size === _dataCache.size
+      && jst.mtimeMs === _dataCache.journalMtimeMs && jst.size === _dataCache.journalSize) {
     _slimStats.dataCacheHits += 1;
     return _dataCache.data;
   }
   const d = readData();
   _slimStats.dataReads += 1;
-  _dataCache.mtimeMs = st.mtimeMs; _dataCache.size = st.size; _dataCache.data = d;
+  _dataCache.mtimeMs = st.mtimeMs; _dataCache.size = st.size;
+  _dataCache.journalMtimeMs = jst.mtimeMs; _dataCache.journalSize = jst.size; _dataCache.data = d;
   return d;
+}
+// 任务 #634：但 #630 只会让控制台重读同一份旧快照，读到的数据不变，
+// 解不了生产缺陷——见 task-634/ANALYSIS.md。真正的实时数据要走下面的
+// readDataLive / buildStateLive（异步，busCall 调本地中转），readDataCached
+// 本身仍保持同步，只供 /api/files 与旧测试使用。
+// readDataCached 是同步函数，而 busCall 是异步的，所以实时分支不能塞进
+// readDataCached；改为下面这组异步函数，/api/state 经 buildStateLive 走实时分支，
+// 其余路径仍走同步快照。
+// journalIsNewer：journal 文件存在且 mtimeMs 晚于快照文件 mtimeMs。
+// 无 journal 文件、或 journal 不比快照新（压实后快照已赶上）时，行为与原来一致，不调中转。
+function journalIsNewer() {
+  try {
+    const snap = fs.statSync(DATA_FILE);
+    const j = fs.statSync(DATA_FILE + ".journal");
+    return j.mtimeMs > snap.mtimeMs;
+  } catch { return false; }
+}
+// 任务 #634：实时覆盖结果的缓存，按 headSeq 键控（外加 journal stat）。
+// 同一 headSeq 且 journal 未变时，连续 /api/state 不重复调中转；
+// headSeq 变了（中转有新事件）或 journal 变了才重新拉取。
+const _liveCache = { headSeq: -1, journalMtimeMs: -1, journalSize: -1, data: null };
+function clearLiveCache() {
+  _liveCache.headSeq = -1; _liveCache.journalMtimeMs = -1; _liveCache.journalSize = -1; _liveCache.data = null;
+}
+// 任务 #635（#634 返工）：四个实时调用改为各自独立失败。#634 把四个调用包在
+// 一个 Promise.all 里，任一失败整体回落快照；但生产上 bus_inbox（agent chovy）
+// 用 console 号令牌必定抛 AGENT_AUTH（core _inbox 812 行调 _requireAgent，
+// 令牌须与被读 agent 匹配），等于每次都回落快照、lastSeen 照样冻结。
+// 新策略：agents / tasks / sync 三者仍是必需的——三者任一失败或形状不对，
+// 整体回落快照；bus_inbox 单独失败（抛错或形状不对）时，只把 messages
+// 回落到快照的 base.messages，agents / tasks / seq 仍用实时数据。
+// 绝不把 chovy 的令牌给 console，也绝不把 bus_inbox 的 agent 改成 console
+//（v67 第 50 行注释：初版用 console 号 bus_inbox 曾把 /api/state 的全量收件箱改坏过）。
+async function readDataLive() {
+  const base = readDataCached();
+  if (!journalIsNewer()) return base;
+  const jst = journalStat();
+  if (_liveCache.data !== null && _liveCache.journalMtimeMs === jst.mtimeMs
+      && _liveCache.journalSize === jst.size) {
+    return _liveCache.data; // headSeq 键控：journal 未变即 headSeq 未变，不重复调中转
+  }
+  // 任务 #635：四个实时调用改为各自独立失败（Promise.allSettled）。
+  // agents / tasks / sync 三者仍是必需的——三者任一失败或形状不对，
+  // 整体回落快照；bus_inbox 单独失败时，只把 messages 回落到快照的
+  // base.messages，agents / tasks / seq 仍用实时数据。
+  // 背景：生产上 bus_inbox(agent chovy) 必定抛 AGENT_AUTH（中转
+  // _requireAgent 要求令牌与被读 agent 匹配，console 号令牌调不动
+  // chovy 的收件箱）；#634 把四个调用包在一个 Promise.all 里，任一
+  // 失败整体回落，等于每次都回落快照。绝不把 chovy 的令牌给 console，
+  // 也绝不把 agent 改成 console（见 v67 第 50 行注释）。
+  try {
+    const [agentsR, tasksR, inboxR, syncR] = await Promise.allSettled([
+      busCall("bus_agents", { agent: CONSOLE_AGENT }),
+      busCall("bus_list_tasks", { agent: CONSOLE_AGENT }),
+      // 任务书指定 agent chovy：chovy 号的收件箱（发给 chovy 的、广播、
+      // chovy 自己发出的）覆盖 messages。markRead:false：/api/state 刷新
+      // 不得把别人的消息标为已读；limit 50 与 bus_inbox 缺省一致。
+      // 生产上此调用会因 AGENT_AUTH 失败（见上），失败时只 messages 回落快照。
+      busCall("bus_inbox", { agent: "chovy", markRead: false, limit: 50 }),
+      // 只取 headSeq（seq 字段）；最近事件不覆盖 events 列表，见下。
+      busCall("bus_sync", { agent: CONSOLE_AGENT,
+        sinceSeq: typeof base.seq === "number" ? base.seq : 0, limit: 25 }),
+    ]);
+    const agentsOk = agentsR.status === "fulfilled" && agentsR.value && Array.isArray(agentsR.value.agents);
+    const tasksOk = tasksR.status === "fulfilled" && tasksR.value && Array.isArray(tasksR.value.tasks);
+    const syncOk = syncR.status === "fulfilled" && syncR.value && typeof syncR.value.headSeq === "number";
+    if (!agentsOk || !tasksOk || !syncOk) {
+      const bad = [];
+      if (!agentsOk) bad.push("bus_agents");
+      if (!tasksOk) bad.push("bus_list_tasks");
+      if (!syncOk) bad.push("bus_sync");
+      console.error("console live read failed (" + bad.join(", ") + "), falling back to snapshot");
+      return base;
+    }
+    const tasksRes = tasksR.value;
+    // 任务数核对：bus_list_tasks 无分页参数，一次调用即返回全量任务；
+    // 2026-12-08 03:05Z 实测一次调用返回全部 634 个任务（任务书写作时为 633 个，
+    // 差额即新任务 #634 本身）。若工具将来返回 total 字段，再与长度核对。
+    if (typeof tasksRes.total === "number" && tasksRes.total !== tasksRes.tasks.length) {
+      console.error("console live read failed (live tasks incomplete), falling back to snapshot");
+      return base;
+    }
+    // bus_inbox 单独失败时只 messages 回落快照（#635）：agents / tasks / seq 仍用实时数据。
+    const messages = (inboxR.status === "fulfilled" && inboxR.value && Array.isArray(inboxR.value.messages))
+      ? inboxR.value.messages : base.messages;
+    if (inboxR.status !== "fulfilled") {
+      console.error("console live inbox failed, messages fall back to snapshot:",
+        inboxR.reason?.message || "bad shape");
+    }
+    const live = { ...base, agents: agentsR.value.agents, tasks: tasksR.value.tasks,
+      messages, seq: syncR.value.headSeq };
+    // events 列表与 relayFiles（files / workspace）仍用快照：滞后可接受，
+    // 代码注释写明；热字段（agents / tasks / messages / seq）才用实时数据覆盖。
+    _liveCache.headSeq = syncR.value.headSeq;
+    _liveCache.journalMtimeMs = jst.mtimeMs; _liveCache.journalSize = jst.size;
+    _liveCache.data = live;
+    return live;
+  } catch (e) {
+    // 兜底：上述分支之外的意外失败仍回落快照解析，不抛错、不影响 /api/state 返回。
+    console.error("console live read failed, falling back to snapshot:", e.message);
+    return base;
+  }
 }
 function readReviewsCounted() { _slimStats.reviewsReads += 1; return readReviews(); }
 function stateSlimStats() { return { ..._slimStats }; }
 function clearStateSlimCache() {
-  _dataCache.mtimeMs = -1; _dataCache.size = -1; _dataCache.data = null;
+  _dataCache.mtimeMs = -1; _dataCache.size = -1;
+  _dataCache.journalMtimeMs = -1; _dataCache.journalSize = -1; _dataCache.data = null;
+  clearLiveCache(); // 任务 #634：同步清理实时缓存
   _slimStats.dataReads = 0; _slimStats.dataCacheHits = 0; _slimStats.reviewsReads = 0;
 }
 function readUsage() {
@@ -1458,8 +1577,10 @@ function relayFilesPage(d, limitRaw, offsetRaw) {
   return { total: summary.total, totalBytes: summary.totalBytes,
     limit, offset, files: list.slice(offset, offset + limit) };
 }
-function buildState(urgencyFilter) {
-  const d = readDataCached(); // #554：解析结果缓存，文件不变不再重读 91MB
+// 任务 #634：把 buildState 的主体抽成 buildStateFromData(d, …)，
+// 同步 buildState 仍走 readDataCached（快照，行为不变，供旧测试与其它路径用），
+// 异步 buildStateLive 走 readDataLive（journal 新时实时覆盖热字段）。
+function buildStateFromData(d, urgencyFilter) {
   const now = Date.now();
   const profiles = readProfiles();
   const pauseList = readDispatchPause(); // #363：成员墙带停派标记
@@ -1516,6 +1637,12 @@ function buildState(urgencyFilter) {
     events: (d.events || []).slice(-25).map((e) => ({ seq: e.seq, at: e.at, actor: e.actor, type: e.type, summary: e.summary })),
     usage: readUsage(),
     wsRoot: wsList("") || [] };
+}
+function buildState(urgencyFilter) {
+  return buildStateFromData(readDataCached(), urgencyFilter); // #554：解析结果缓存，文件不变不再重读 91MB
+}
+async function buildStateLive(urgencyFilter) {
+  return buildStateFromData(await readDataLive(), urgencyFilter);
 }
 
 // 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期。
@@ -2998,10 +3125,20 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === "/api/state") {
     const uf = url.searchParams.get("urgency");
-    const st = buildState(uf === "urgent" ? "urgent" : null);
-    appendHeartbeatSamples(st.agents, Date.now()); // 在岗采样（#284）：每次 /api/state 刷新记一笔
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(st));
+    // 任务 #634：journal 比快照新时 buildStateLive 走实时分支覆盖热字段；
+    // 实时失败时 readDataLive 已回落快照，此处再兜底一次同步 buildState，
+    // /api/state 返回形状不变。
+    buildStateLive(uf === "urgent" ? "urgent" : null).then((st) => {
+      appendHeartbeatSamples(st.agents, Date.now()); // 在岗采样（#284）：每次 /api/state 刷新记一笔
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(st));
+    }).catch(() => {
+      const st = buildState(uf === "urgent" ? "urgent" : null);
+      appendHeartbeatSamples(st.agents, Date.now());
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(st));
+    });
+    return;
   }
   // 中转登记文件分页（任务 #564）：GET /api/files?limit=&offset=，
   // 与 /api/state 的 relayFiles 摘要同源（同一 readDataCached 快照）；
@@ -4019,7 +4156,7 @@ export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, u
 // 任务 #554：导出 buildState 供 tests/test_console_state_slim.mjs 导入断言，
 // 以及缓存统计/清理；其余导出与 v59 相同。
 // 任务 #564：导出 relayFiles 列表/摘要/分页供 tests/test_console_state_relayfiles.mjs 断言。
-export { buildState, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache,
+export { buildState, buildStateFromData, buildStateLive, readDataLive, journalIsNewer, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache,
   relayFilesList, relayFilesSummary, relayFilesPage };
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
