@@ -123,6 +123,19 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 // returned all-but-one (v0.5.5). Every list/read path clamps through here:
 // non-finite -> the default, fractional -> floored, out-of-range -> the
 // [0, max] bound; a clamped limit of 0 honestly means "return none".
+// limit/offset strictness (task #644, bus_list_tasks pagination): clampLimit
+// silently reinterprets bad input (limit=0/NaN used to mean "everything",
+// v0.5.5), which is wrong for a paging API — a caller asking for page 2
+// must never silently get page 1. pageInt therefore fails loudly: null /
+// undefined means "absent" (the caller's default applies); anything else
+// must be a finite integer >= 0. limit=0 is valid and means "return none".
+const pageInt = (v, name, def) => {
+  if (v === null || v === undefined) return def;
+  if (typeof v !== 'number' || !Number.isFinite(v) || !Number.isInteger(v) || v < 0) {
+    throw new Error(`${name} must be a non-negative integer (got ${String(v).slice(0, 40)})`);
+  }
+  return v;
+};
 const clampLimit = (v, def, max) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
@@ -1086,14 +1099,23 @@ export class GhostBus {
   }
 
   async listTasks(...args) { return this._serialized(() => this._listTasks(...args), 'bus_list_tasks'); }
-  async _listTasks({ status = null, assignee = null } = {}) {
+  // Pagination (task #644): optional limit/offset page through the list,
+  // newest first. Without them the full list is returned exactly as before.
+  // limit=null means "no limit"; offset defaults to 0. An offset past the
+  // end returns []. Invalid values throw before any state is touched, so a
+  // bad page never persists a claim-expiry side effect or returns a wrong
+  // page. Sorting is unchanged (id descending) — pages tile the full list.
+  async _listTasks({ status = null, assignee = null, limit = null, offset = null } = {}) {
+    const lim = pageInt(limit, 'limit', null);
+    const off = pageInt(offset, 'offset', 0);
     await this.init();
     // Persist only when a lease actually expired — polling listTasks must not rewrite the whole store each call.
     if (this._expireClaims()) await this._save();
     let tasks = this.state.tasks;
     if (status) tasks = tasks.filter(t => t.status === status);
     if (assignee) tasks = tasks.filter(t => t.assignee === assignee || t.claimedBy === assignee);
-    return clone(tasks.sort((a, b) => b.id - a.id));
+    const sorted = clone(tasks.sort((a, b) => b.id - a.id));
+    return lim === null ? sorted.slice(off) : sorted.slice(off, off + lim);
   }
 
   async approveTask(...args) { return this._serialized(() => this._approveTask(...args), 'bus_approve_task'); }

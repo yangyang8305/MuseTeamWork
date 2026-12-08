@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""tests/test_mirror_sync.py - mirror_sync.py 的测试（只用标准库 unittest）。
+
+运行：python3 -m unittest discover -s tests -v
+（在 task-612/ 目录下；mirror_sync.py 须在同一目录或 PYTHONPATH 里。）
+
+真实快照测试：REAL_SNAPSHOT_FIXTURE 是从任务 #612 的两份真实快照
+（mirror-listing.json.b64，895 个文件；repo-tests-manifest.json.b64，
+208 个 tests/ 文件）精简而来：每条只保留路径与 sha 的相等关系
+（同一真实 sha256 映射为同一 token，不同 sha 映射为不同 token），
+比对计数与真实快照完全一致。期望计数在 test_real_snapshot_diff_counts
+里写死：新增 141、缺失 30、修改 8、未核实 31、相同 28、冲突 3。
+"""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import mirror_sync
+from mirror_sync import (
+    DiffResult, MirrorSyncError, apply_diff, diff_manifests, load_manifest,
+    normalize_mirror_entries, render_report, scan_repo_dir,
+    verify_unverified,
+)
+
+# 真实快照精简夹具：{"repo": [[path, sha_token]], "mirror": [[path, sha_token]]}
+# 由真实 mirror-listing.json（895 条）与 repo-tests-manifest.json（208 条）生成，
+# 只保留 sha 相等关系；期望计数：新增 141、缺失 30、修改 8、未核实 31、相同 28、冲突 3。
+REAL_SNAPSHOT_FIXTURE = {"repo":[["tests/README.md","s0"],["tests/alerts-history.json","s1"],["tests/behavior_408.py","s2"],["tests/behavior_408_results.json","s3"],["tests/console_height_check.py","s4"],["tests/fixture_435_alerts.json","s5"],["tests/gen-fixture406.mjs","s6"],["tests/height_408.py","s7"],["tests/height_408_results.json","s8"],["tests/height_410.py","s9"],["tests/height_410_results.json","s10"],["tests/mutate_406.mjs","s11"],["tests/mutate_406_results.json","s12"],["tests/probe_410.py","s13"],["tests/probe_410_after.json","s14"],["tests/probe_410_breakpoint_after.json","s15"],["tests/probe_410_rca_after.json","s16"],["tests/probe_breakpoint.py","s17"],["tests/probe_rca.py","s18"],["tests/regression_410.py","s19"],["tests/regression_410_results.json","s20"],["tests/run-integration-system-phase-b.json","s21"],["tests/run-integration-system.json","s22"],["tests/run-summary.jsonl","s23"],["tests/run_fake_bus_443.mjs","s24"],["tests/serve_fixed.py","s25"],["tests/server-usage-line-fingerprint.mjs","s26"],["tests/server-usage-near-fingerprint.mjs","s27"],["tests/stub_server.mjs","s28"],["tests/test_385_flaky_diagnosis.md","s29"],["tests/test_385_flaky_fix-run1.log","s30"],["tests/test_385_flaky_fix-run2.log","s31"],["tests/test_385_flaky_fix-run3.log","s32"],["tests/test_385_flaky_run1.log","s33"],["tests/test_385_flaky_run2.log","s34"],["tests/test_385_flaky_run3.log","s34"],["tests/test_385_frontend_interaction.mjs","s35"],["tests/test_385_integration_system.py","s36"],["tests/test_406.mjs","s37"],["tests/test_406_results.json","s38"],["tests/test_408.mjs","s39"],["tests/test_408_results.json","s40"],["tests/test_410.mjs","s41"],["tests/test_410_results.json","s42"],["tests/test_420.mjs","s43"],["tests/test_423.mjs","s44"],["tests/test_428.mjs","s45"],["tests/test_430.mjs","s46"],["tests/test_435.mjs","s47"],["tests/test_437.mjs","s48"],["tests/test_443.mjs","s49"],["tests/test_445-fixture.md","s50"],["tests/test_445.mjs","s51"],["tests/test_alert_push.py","s52"],["tests/test_alert_watchdog.py","s53"],["tests/test_auto_reassign_readback_v2.mjs","s54"],["tests/test_auto_reassign_timeout.mjs","s55"],["tests/test_bridge_adapter.py","s56"],["tests/test_browser_sync.py","s57"],["tests/test_bulk_review_retry.mjs","s58"],["tests/test_bus_call.sh","s59"],["tests/test_console_auto_reassign_inquiry.mjs","s60"],["tests/test_console_auto_reassign_usage_gate.mjs","s61"],["tests/test_console_diagnosis_snapshots.mjs","s62"],["tests/test_console_diagnosis_snapshots_ui.mjs","s63"],["tests/test_console_diagnosis_ui.mjs","s64"],["tests/test_console_dispatch_pause.mjs","s65"],["tests/test_console_heartbeat_timeline.mjs","s66"],["tests/test_console_heartbeat_timeline_ui.mjs","s67"],["tests/test_console_height_check.py","s68"],["tests/test_console_inbox_dedup.mjs","s69"],["tests/test_console_member_profiles.mjs","s70"],["tests/test_console_overview_avatar.mjs","s71"],["tests/test_console_position_ui.mjs","s72"],["tests/test_console_present_376.mjs","s73"],["tests/test_console_review_bulk.mjs","s74"],["tests/test_console_review_dedup.mjs","s75"],["tests/test_console_review_owner_decision_server.mjs","s76"],["tests/test_console_review_owner_decision_ui.mjs","s77"],["tests/test_console_soul.mjs","s78"],["tests/test_console_state_relayfiles.mjs","s79"],["tests/test_console_state_slim.mjs","s80"],["tests/test_console_template_manual_usage_gate.mjs","s81"],["tests/test_console_theme_light_373.mjs","s82"],["tests/test_console_usage_auto_nudge.mjs","s83"],["tests/test_console_usage_auto_nudge_exclude_coordinator.mjs","s84"],["tests/test_console_usage_freshness.mjs","s85"],["tests/test_console_usage_spike.mjs","s86"],["tests/test_ensure_tunnel.py","s87"],["tests/test_flaky_first_run_log.mjs","s88"],["tests/test_fleet_file_double_b64.py","s89"],["tests/test_fleet_file_force_overwrite.py","s90"],["tests/test_fleet_file_get_3arg.py","s91"],["tests/test_fleet_file_listsha.py","s92"],["tests/test_fleet_file_put_conflict.py","s93"],["tests/test_fleet_file_put_double_b64.py","s94"],["tests/test_fleet_file_put_retry.py","s95"],["tests/test_fleet_file_raw.py","s96"],["tests/test_fleet_file_rawb64.py","s97"],["tests/test_fleet_file_sha_prefix.py","s98"],["tests/test_fleet_send_dispatch_log.py","s99"],["tests/test_fleet_send_dupcheck.py","s100"],["tests/test_fleet_send_timeout_confirm.py","s101"],["tests/test_fleet_send_timeout_retry.py","s102"],["tests/test_fleet_send_title.py","s103"],["tests/test_fleet_send_topic_auto_stopword.py","s104"],["tests/test_fleet_send_topic_dupcheck.py","s105"],["tests/test_fleet_send_transcript.py","s106"],["tests/test_fleet_send_transcript_isolation.py","s107"],["tests/test_fleet_state_headseq.py","s108"],["tests/test_fleet_ws.py","s109"],["tests/test_ghostbus_core.mjs","s110"],["tests/test_ghostbus_put_guard.mjs","s111"],["tests/test_latency_baseline.py","s112"],["tests/test_lease_expiry_reassign.mjs","s113"],["tests/test_liveness_gate.py","s114"],["tests/test_p0fix.py","s115"],["tests/test_p1p2fix-results.json","s116"],["tests/test_p1p2fix.py","s117"],["tests/test_restore_drill.py","s118"],["tests/test_retry_schedule.py","s119"],["tests/test_review_writeback.py","s120"],["tests/test_round_check2.py","s121"],["tests/test_run_tests_summary.py","s122"],["tests/test_run_tests_timeout.py","s123"],["tests/test_telegram_bridge.py","s124"],["tests/test_usage_autopause.mjs","s125"],["tests/test_usage_freshness.py","s126"],["tests/test_usage_history.py","s127"],["tests/test_usage_line_fingerprint.mjs","s128"],["tests/test_usage_near_fingerprint.mjs","s129"],["tests/test_usage_weekly_report.py","s130"],["tests/test_verify_restore.py","s131"],["tests/test_watch2.py","s132"],["tests/test_weekly_usage_report.py","s133"],["tests/__pycache__/test_385_integration_system.cpython-312.pyc","s134"],["tests/__pycache__/test_alert_push.cpython-312.pyc","s135"],["tests/__pycache__/test_alert_watchdog.cpython-312.pyc","s136"],["tests/__pycache__/test_bridge_adapter.cpython-312.pyc","s137"],["tests/__pycache__/test_browser_sync.cpython-312.pyc","s138"],["tests/__pycache__/test_console_height_check.cpython-312.pyc","s139"],["tests/__pycache__/test_ensure_tunnel.cpython-312.pyc","s140"],["tests/__pycache__/test_fleet_file_double_b64.cpython-312.pyc","s141"],["tests/__pycache__/test_fleet_file_force_overwrite.cpython-312.pyc","s142"],["tests/__pycache__/test_fleet_file_get_3arg.cpython-312.pyc","s143"],["tests/__pycache__/test_fleet_file_listsha.cpython-312.pyc","s144"],["tests/__pycache__/test_fleet_file_put_conflict.cpython-312.pyc","s145"],["tests/__pycache__/test_fleet_file_put_double_b64.cpython-312.pyc","s146"],["tests/__pycache__/test_fleet_file_put_retry.cpython-312.pyc","s147"],["tests/__pycache__/test_fleet_file_raw.cpython-312.pyc","s148"],["tests/__pycache__/test_fleet_file_rawb64.cpython-312.pyc","s149"],["tests/__pycache__/test_fleet_file_sha_prefix.cpython-312.pyc","s150"],["tests/__pycache__/test_fleet_send_dispatch_log.cpython-312.pyc","s151"],["tests/__pycache__/test_fleet_send_dupcheck.cpython-312.pyc","s152"],["tests/__pycache__/test_fleet_send_timeout_confirm.cpython-312.pyc","s153"],["tests/__pycache__/test_fleet_send_timeout_retry.cpython-312.pyc","s154"],["tests/__pycache__/test_fleet_send_title.cpython-312.pyc","s155"],["tests/__pycache__/test_fleet_send_topic_auto_stopword.cpython-312.pyc","s156"],["tests/__pycache__/test_fleet_send_topic_dupcheck.cpython-312.pyc","s157"],["tests/__pycache__/test_fleet_send_transcript.cpython-312.pyc","s158"],["tests/__pycache__/test_fleet_send_transcript_isolation.cpython-312.pyc","s159"],["tests/__pycache__/test_fleet_state_headseq.cpython-312.pyc","s160"],["tests/__pycache__/test_fleet_ws.cpython-312.pyc","s161"],["tests/__pycache__/test_latency_baseline.cpython-312.pyc","s162"],["tests/__pycache__/test_liveness_gate.cpython-312.pyc","s163"],["tests/__pycache__/test_p0fix.cpython-312.pyc","s164"],["tests/__pycache__/test_p1p2fix.cpython-312.pyc","s165"],["tests/__pycache__/test_restore_drill.cpython-312.pyc","s166"],["tests/__pycache__/test_retry_schedule.cpython-312.pyc","s167"],["tests/__pycache__/test_review_writeback.cpython-312.pyc","s168"],["tests/__pycache__/test_round_check2.cpython-312.pyc","s169"],["tests/__pycache__/test_round_check2_544.cpython-312.pyc","s170"],["tests/__pycache__/test_run_tests_summary.cpython-312.pyc","s171"],["tests/__pycache__/test_run_tests_timeout.cpython-312.pyc","s172"],["tests/__pycache__/test_telegram_bridge.cpython-312.pyc","s173"],["tests/__pycache__/test_usage_freshness.cpython-312.pyc","s174"],["tests/__pycache__/test_usage_history.cpython-312.pyc","s175"],["tests/__pycache__/test_usage_weekly_report.cpython-312.pyc","s176"],["tests/__pycache__/test_verify_restore.cpython-312.pyc","s177"],["tests/__pycache__/test_watch2.cpython-312.pyc","s178"],["tests/__pycache__/test_weekly_usage_report.cpython-312.pyc","s179"],["tests/fixtures/heartbeat-log.json","s180"],["tests/fixtures/member-worker-02.json","s181"],["tests/fixtures/project-demo.json","s182"],["tests/fixtures/review-bulk-tasks.json","s183"],["tests/fixtures/stub_short.html","s184"],["tests/fixtures/stub_tall.html","s185"],["tests/fixtures/task-423-duplicate-comments.json","s186"],["tests/fixtures/test_flaky_first_run_log.mjs","s88"],["tests/fixtures/live/alerts-history.json","s187"],["tests/fixtures/live/alerts-silence.json","s188"],["tests/fixtures/live/alerts.json","s189"],["tests/fixtures/live/audit.json","s190"],["tests/fixtures/live/auto-reassign.json","s191"],["tests/fixtures/live/diagnosis.json","s192"],["tests/fixtures/live/inbox.json","s193"],["tests/fixtures/live/outputs-all.json","s194"],["tests/fixtures/live/profiles.json","s195"],["tests/fixtures/live/projects.json","s196"],["tests/fixtures/live/review.json","s197"],["tests/fixtures/live/state.json","s198"],["tests/fixtures/live/task-390.json","s199"],["tests/fixtures/live/task-398.json","s200"],["tests/fixtures/live/task-401.json","s201"],["tests/fixtures/live/templates.json","s202"],["tests/fixtures/live/usage-history.json","s203"],["tests/fixtures/live/ws-root.json","s204"],["tests/fixtures/live/ws-usage.json","s205"]],"mirror":[["tests/test_review_writeback.py.b64","s206"],["tests/test_console_audit_log.mjs.b64","s207"],["tests/test_console_liveness_gate.mjs.b64","s208"],["tests/test_console_ws_usage.mjs.b64","s209"],["tests/test_console_member_uptime.mjs.b64","s210"],["tests/test_weekly_usage_report.py.b64","s211"],["tests/test_console_member_profiles.mjs.b64","s212"],["tests/test_console_template_vars.mjs.b64","s213"],["tests/test_fleet_ws_versions.mjs.b64","s214"],["tests/test_console_ws_versions.mjs.b64","s215"],["tests/test_bus_inbox_page.mjs.b64","s216"],["tests/test_console_inbox_page.mjs.b64","s217"],["tests/test_fleet_ws_orphan_fix.mjs.b64","s218"],["tests/test_console_alert_sample.mjs.b64","s219"],["tests/test_console_avatar.mjs.b64","s220"],["tests/test_console_soul.mjs.b64","s221"],["tests/test_console_ws_search.mjs.b64","s222"],["tests/test_console_uptime_sample.mjs.b64","s223"],["tests/test_console_position.mjs.b64","s224"],["tests/test_console_height_check.py.b64","s225"],["tests/test_console_member_browser.mjs.b64","s226"],["tests/test_console_position_ui.mjs.b64","s227"],["tests/test_console_diagnosis_snapshot.mjs.b64","s228"],["tests/test_console_overview_avatar.mjs.b64","s229"],["tests/test_console_dispatch_pause.mjs.b64","s230"],["tests/test_fleet_send_title.py.b64","s231"],["tests/test_fleet_send_title.py","s232"],["tests/test_console_title_wrap_responsive.mjs.b64","s233"],["tests/test_console_ui_design_371.mjs.b64","s234"],["tests/test_console_tokens_372.mjs.b64","s235"],["tests/test_console_theme_light_373.mjs.b64","s236"],["tests/test_console_present_376.mjs.b64","s237"],["tests/test_console_wide_377.mjs.b64","s238"],["tests/test_fleet_state_headseq.py.b64","s239"],["tests/test_bus_call.sh.b64","s240"],["tests/test_bus_call_results.txt.b64","s241"],["tests/test_394_fleet_file.sh.b64","s242"],["tests/test_385_integration_system.py.b64","s243"],["tests/test_browser_sync.py","s57"],["tests/test_420.mjs","s244"],["tests/test_423.mjs","s245"],["tests/test_console_usage_spike_refix.mjs","s246"],["tests/test_console_usage_nudge.mjs","s247"],["tests/test_430.mjs","s248"],["tests/test_428.mjs","s249"],["tests/test_437.mjs","s48"],["tests/fixtures/review-bulk-tasks.json","s183"],["tests/test_443.mjs.b64","s250"],["tests/run_fake_bus_443.mjs.b64","s251"],["tests/test_445.mjs.b64","s252"],["tests/test_445-fixture.md.b64","s253"],["tests/test_lease_expiry_reassign.mjs.b64","s254"],["tests/test_385_integration_system.py","s36"],["tests/test_flaky_first_run_log.mjs.b64","s88"],["tests/test_fleet_file_rawb64.py","s97"],["tests/fixtures/test_flaky_first_run_log.mjs","s88"],["tests/test_auto_reassign_timeout.mjs.b64","s255"],["tests/test_watch2.py.b64","s256"],["tests/test_a7a_put.sh","s257"],["tests/test_telegram_bridge.py.b64","s258"],["tests/test_console_review_owner_decision.mjs.b64","s259"],["tests/test_console_review_owner_decision_server.mjs.b64","s260"],["tests/test_fleet_file_put_conflict.py.b64","s261"],["tests/fixtures/heartbeat-log.json","s180"],["tests/test_console_heartbeat_timeline_ui.mjs","s67"],["tests/test_console_diagnosis_snapshots_ui.mjs","s262"],["tests/test_console_diagnosis_snapshots.mjs","s62"],["tests/test_ghostbus_core.mjs","s110"],["tests/test_bulk_review_retry.mjs.b64","s263"],["tests/test_auto_reassign_readback_v2.mjs.b64","s264"],["tests/test_ghostbus_put_guard.mjs.b64","s265"],["tests/README.md.b64","s266"],["tests/test_console_heartbeat_timeline.mjs","s66"],["tests/test_fleet_file_sha_prefix.py","s98"],["tests/test_fleet_file_get_3arg.py","s91"],["tests/test_fleet_file_raw.py.b64","s267"],["tests/test_fleet_file_listsha.py.b64","s268"],["tests/test_fleet_file_double_b64.py.b64","s269"],["tests/README.md","s270"],["tests/test_alert_push.py","s52"],["tests/test_round_check2.py.b64","s271"],["tests/test_fleet_file_force_overwrite.py.b64","s90"],["tests/test_385_flaky_run1.log","s33"],["tests/test_385_flaky_run2.log","s34"],["tests/test_385_flaky_run3.log","s34"],["tests/test_385_flaky_fix-run1.log","s30"],["tests/test_385_flaky_fix-run2.log","s31"],["tests/test_385_flaky_fix-run3.log","s32"],["tests/test_console_template_manual_usage_gate.mjs","s81"],["tests/test_385_frontend_interaction.mjs","s272"],["tests/test_385_flaky_diagnosis.md","s29"],["tests/test_385_flaky_546-run1.log","s273"],["tests/test_385_flaky_546-run2.log","s274"],["tests/test_385_flaky_546-run3.log","s275"],["tests/test_latency_baseline.py.b64","s276"],["tests/test_console_state_slim.mjs","s80"],["tests/test_fleet_send_dupcheck.py.b64","s277"],["tests/test_console_auto_reassign_usage_gate.mjs","s61"],["tests/test_console_state_relayfiles.mjs","s79"],["tests/test_usage_weekly_report.py","s130"]]}
+
+
+def manifest_from_pairs(pairs):
+    return {"files": [{"path": p, "bytes": 0, "sha256": s} for p, s in pairs]}
+
+
+def repo_map_from_pairs(pairs):
+    return {p: {"bytes": 0, "sha256": s} for p, s in pairs}
+
+
+def mirror_map_from_pairs(pairs):
+    return {p: {"bytes": 0, "sha256": s} for p, s in pairs}
+
+
+class TestDiffCountsSynthetic(unittest.TestCase):
+    """合成小夹具：dry-run 计数。"""
+
+    def test_counts(self):
+        repo = repo_map_from_pairs([
+            ("tests/a.py", "s1"), ("tests/b.py", "s2"), ("tests/c.py", "s3"),
+            ("tests/d.py", "s4"), ("tests/e.py", "s5"),
+        ])
+        mirror = mirror_map_from_pairs([
+            ("tests/a.py", "s1"),            # 相同
+            ("tests/b.py", "sX"),            # 原始文本、sha 不同 -> 修改
+            ("tests/c.py.b64", "sY"),        # .b64 存放、sha 不同 -> 未核实
+            ("tests/gone.py", "s9"),         # 缺失
+        ])
+        diff = diff_manifests(repo, mirror)
+        self.assertEqual(diff.counts["added"], 2)       # d.py、e.py
+        self.assertEqual(diff.counts["modified"], 1)    # b.py
+        self.assertEqual(diff.counts["missing"], 1)     # gone.py
+        self.assertEqual(diff.counts["unverified"], 1)  # c.py
+        self.assertEqual(diff.counts["unchanged"], 1)   # a.py
+
+
+class TestSha256Mismatch(unittest.TestCase):
+    """sha256 不一致判定：同名不同 sha 为修改，同名同 sha 为相同。"""
+
+    def test_same_sha_is_unchanged(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([("tests/a.py", "abc")]),
+            mirror_map_from_pairs([("tests/a.py", "abc")]))
+        self.assertEqual(diff.unchanged, ["tests/a.py"])
+        self.assertEqual(diff.modified, [])
+
+    def test_different_sha_is_modified(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([("tests/a.py", "abc")]),
+            mirror_map_from_pairs([("tests/a.py", "def")]))
+        self.assertEqual(diff.modified, ["tests/a.py"])
+        self.assertEqual(diff.unchanged, [])
+
+
+class TestB64Normalization(unittest.TestCase):
+    """镜像 tests/x.b64 对应仓库 tests/x；列表 sha 不同时记未核实，不算修改。"""
+
+    def test_b64_entry_matches_repo_path(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([("tests/x.mjs", "abc")]),
+            mirror_map_from_pairs([("tests/x.mjs.b64", "zzz")]))
+        self.assertEqual(diff.added, [])
+        self.assertEqual(diff.missing, [])
+        self.assertEqual(diff.unverified, ["tests/x.mjs"])
+        self.assertEqual(diff.modified, [])
+
+    def test_b64_entry_same_list_sha_is_unchanged(self):
+        # .b64 名存原始文本时（fleet_file.py #453）列表 sha 即内容 sha。
+        diff = diff_manifests(
+            repo_map_from_pairs([("tests/x.mjs", "abc")]),
+            mirror_map_from_pairs([("tests/x.mjs.b64", "abc")]))
+        self.assertEqual(diff.unchanged, ["tests/x.mjs"])
+
+
+class TestCollision(unittest.TestCase):
+    """同一归一化路径原始文本与 .b64 并存：告警并优先用原始文本比对。"""
+
+    def test_collision_prefers_raw(self):
+        mirror = mirror_map_from_pairs([
+            ("tests/x.py.b64", "zzz"),
+            ("tests/x.py", "abc"),
+        ])
+        normalized, collisions, _ = normalize_mirror_entries(mirror)
+        self.assertEqual(len(collisions), 1)
+        self.assertEqual(collisions[0][0], "tests/x.py")
+        self.assertFalse(normalized["tests/x.py"]["stored_b64"])
+        diff = diff_manifests(
+            repo_map_from_pairs([("tests/x.py", "abc")]), mirror)
+        self.assertEqual(diff.unchanged, ["tests/x.py"])
+        self.assertEqual(diff.counts["collisions"], 1)
+
+
+class TestVerifyFetch(unittest.TestCase):
+    """--verify-fetch：取回解码后把未核实逐项定性为相同或修改。"""
+
+    def setUp(self):
+        self.repo = repo_map_from_pairs([
+            ("tests/a.mjs", "aaa"), ("tests/b.mjs", "bbb"),
+            ("tests/c.mjs", "ccc"),
+        ])
+        self.mirror = mirror_map_from_pairs([
+            ("tests/a.mjs.b64", "zzz"),
+            ("tests/b.mjs.b64", "yyy"),
+            ("tests/c.mjs.b64", "xxx"),
+        ])
+        self.diff = diff_manifests(self.repo, self.mirror)
+        self.assertEqual(self.diff.unverified,
+                         ["tests/a.mjs", "tests/b.mjs", "tests/c.mjs"])
+
+    def test_fetch_reclassifies(self):
+        def fetch(path):
+            # a 与仓库内容相同，b 不同，c 取回失败。
+            if path == "tests/a.mjs.b64":
+                return b"content-a"  # sha 不等于 "aaa"，下面用 mock 改写
+            if path == "tests/b.mjs.b64":
+                return b"content-b"
+            raise RuntimeError("network down")
+
+        # 用真实 sha 构造可核对的内容：改写 repo 的 sha 为内容的 sha。
+        import hashlib
+        self.repo["tests/a.mjs"]["sha256"] = hashlib.sha256(b"content-a").hexdigest()
+        self.repo["tests/b.mjs"]["sha256"] = hashlib.sha256(b"other").hexdigest()
+        self.diff = diff_manifests(self.repo, self.mirror)
+        unchanged, modified, still, errors = verify_unverified(
+            self.diff, self.repo, fetch)
+        self.assertEqual(unchanged, ["tests/a.mjs"])
+        self.assertEqual(modified, ["tests/b.mjs"])
+        self.assertEqual(still, ["tests/c.mjs"])
+        self.assertIn("tests/c.mjs", errors)
+        self.assertEqual(self.diff.modified, ["tests/b.mjs"])
+        self.assertEqual(self.diff.unchanged, ["tests/a.mjs"])
+
+
+class TestApply(unittest.TestCase):
+    """--apply 写路径、缺失只列不删、--prune 保护、只碰 tests/。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = self.tmp.name
+        os.makedirs(os.path.join(self.repo_root, "tests"))
+        for name, content in (("a.py", b"aaa"), ("b.py", b"bbb")):
+            with open(os.path.join(self.repo_root, "tests", name), "wb") as f:
+                f.write(content)
+        self.repo = scan_repo_dir(self.repo_root)
+        self.mirror = mirror_map_from_pairs([
+            ("tests/a.py", "different-sha"),  # 修改
+            ("tests/gone.py", "s9"),          # 缺失
+        ])
+        self.diff = diff_manifests(self.repo, self.mirror)
+        self.puts = []
+        self.deletes = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_apply_write_paths(self):
+        result = apply_diff(self.diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p))
+        written_paths = [p for p, _ in result.written]
+        # 新增 b.py 与修改 a.py 写到 tests/<名>，缺失 gone.py 不写不删。
+        self.assertEqual(sorted(written_paths), ["tests/a.py", "tests/b.py"])
+        self.assertEqual([p for p, _ in self.puts],
+                         ["tests/b.py", "tests/a.py"])
+        self.assertEqual(dict(self.puts)["tests/a.py"], "aaa")
+        self.assertEqual(dict(self.puts)["tests/b.py"], "bbb")
+        # 修改文件先删后写（任务 #616）：写 a.py 前先删旧条目。
+        self.assertEqual(self.deletes, ["tests/a.py"])
+        self.assertEqual(result.deleted, [])
+
+    def test_missing_listed_not_deleted_without_prune(self):
+        apply_diff(self.diff, self.repo_root,
+                   lambda p, t: self.puts.append((p, t)),
+                   lambda p: self.deletes.append(p))
+        self.assertNotIn("tests/gone.py", self.deletes)
+        self.assertIn("tests/gone.py", self.diff.missing)
+
+    def test_prune_without_confirm_refused(self):
+        with self.assertRaises(MirrorSyncError):
+            apply_diff(self.diff, self.repo_root,
+                       lambda p, t: self.puts.append((p, t)),
+                       lambda p: self.deletes.append(p),
+                       prune=True, confirm=False)
+        self.assertEqual(self.deletes, [])
+
+    def test_prune_with_confirm_deletes_only_missing(self):
+        result = apply_diff(self.diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p),
+                            prune=True, confirm=True)
+        self.assertEqual(result.deleted, ["tests/gone.py"])
+        # 剪枝只删缺失的 gone.py；修改 a.py 的先删后写另记一笔删（不在
+        # result.deleted 里，那是剪枝计数），顺序在剪枝之前。
+        self.assertEqual(self.deletes,
+                         ["tests/a.py", "tests/gone.py"])
+
+    def test_non_utf8_file_skipped_not_written(self):
+        with open(os.path.join(self.repo_root, "tests", "bin.dat"), "wb") as f:
+            f.write(b"\xff\xfe\x00binary")
+        repo = scan_repo_dir(self.repo_root)
+        diff = diff_manifests(repo, self.mirror)
+        result = apply_diff(diff, self.repo_root,
+                            lambda p, t: self.puts.append((p, t)),
+                            lambda p: self.deletes.append(p))
+        self.assertNotIn("tests/bin.dat", [p for p, _ in self.puts])
+        self.assertIn("tests/bin.dat", [p for p, _ in result.skipped])
+
+    def test_apply_refuses_non_tests_path(self):
+        bad = DiffResult(added=["other/x.py"], modified=[], missing=[],
+                         unverified=[], unchanged=[], collisions=[],
+                         ignored_outside=0)
+        with self.assertRaises(MirrorSyncError):
+            apply_diff(bad, self.repo_root,
+                       lambda p, t: self.puts.append((p, t)),
+                       lambda p: self.deletes.append(p))
+
+
+class TestApplyDeleteThenWrite616(unittest.TestCase):
+    """任务 #616 回归：剪枝删实际路径、修改先删后写、.b64 修改项刷新。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = self.tmp.name
+        os.makedirs(os.path.join(self.repo_root, "tests"))
+        self.calls = []  # ("put"/"delete", path) 按调用顺序记
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_repo(self, name, content):
+        with open(os.path.join(self.repo_root, "tests", name), "wb") as f:
+            f.write(content)
+
+    def _apply(self, diff, prune=False, confirm=False):
+        return apply_diff(
+            diff, self.repo_root,
+            lambda p, t: self.calls.append(("put", p, t)),
+            lambda p: self.calls.append(("delete", p)),
+            prune=prune, confirm=confirm)
+
+    # a) 剪枝删 normalized[path][path] 实际存储路径（.b64 后缀），不是归一化路径。
+    def test_prune_deletes_b64_stored_path(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([]),
+            mirror_map_from_pairs([
+                ("tests/test_console_position.mjs.b64", "s224"),
+                ("tests/old_raw.py", "s9"),
+            ]))
+        self.assertEqual(diff.missing,
+                         ["tests/old_raw.py", "tests/test_console_position.mjs"])
+        result = self._apply(diff, prune=True, confirm=True)
+        deletes = [p for kind, p in self.calls if kind == "delete"]
+        self.assertEqual(deletes, ["tests/old_raw.py",
+                                   "tests/test_console_position.mjs.b64"])
+        self.assertEqual(result.deleted, ["tests/old_raw.py",
+                                          "tests/test_console_position.mjs.b64"])
+
+    # b) 修改文件先删后写：删在写之前，删的是旧条目，写的是归一化路径。
+    def test_modified_delete_before_write_in_order(self):
+        self._write_repo("a.py", b"aaa-new")
+        self._write_repo("b.py", b"bbb")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([
+            ("tests/a.py", "different-sha"),  # 修改
+        ])
+        diff = diff_manifests(repo, mirror)
+        result = self._apply(diff)
+        order = [(kind, p) for kind, p, *_ in self.calls]
+        self.assertEqual(order, [("put", "tests/b.py"),
+                                 ("delete", "tests/a.py"),
+                                 ("put", "tests/a.py")])
+        self.assertEqual([p for p, _ in result.written],
+                         ["tests/b.py", "tests/a.py"])
+        self.assertEqual(result.errors, [])
+
+    # b) 修改文件删失败也不中断：仍尝试 put，写成功就不记错误。
+    def test_modified_delete_failure_still_puts(self):
+        self._write_repo("a.py", b"aaa-new")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([("tests/a.py", "different-sha")])
+        diff = diff_manifests(repo, mirror)
+        puts = []
+        result = apply_diff(
+            diff, self.repo_root,
+            lambda p, t: puts.append((p, t)),
+            lambda p: (_ for _ in ()).throw(RuntimeError("not found")))
+        self.assertEqual(puts, [("tests/a.py", "aaa-new")])
+        self.assertEqual(result.written, [("tests/a.py", 7)])
+        self.assertEqual(result.errors, [])
+
+    # c) --verify-fetch 重定性为修改的 .b64 条目：先删 .b64 再以仓库原文写回。
+    def test_b64_modified_refresh_after_verify_fetch(self):
+        import hashlib
+        self._write_repo("x.mjs", b"new-content")
+        repo = scan_repo_dir(self.repo_root)
+        mirror = mirror_map_from_pairs([("tests/x.mjs.b64", "zzz")])
+        diff = diff_manifests(repo, mirror)
+        self.assertEqual(diff.unverified, ["tests/x.mjs"])
+        unchanged, modified, still, errors = verify_unverified(
+            diff, repo, lambda p: b"old-content")
+        self.assertEqual(modified, ["tests/x.mjs"])
+        self.assertEqual(still, [])
+        self.assertEqual(errors, {})
+        self.assertEqual(diff.modified, ["tests/x.mjs"])
+        result = self._apply(diff)
+        order = [(kind, p) for kind, p, *_ in self.calls]
+        self.assertEqual(order, [("delete", "tests/x.mjs.b64"),
+                                 ("put", "tests/x.mjs")])
+        self.assertEqual({c[1]: c[2] for c in self.calls if c[0] == "put"}
+                         ["tests/x.mjs"], "new-content")
+        self.assertEqual([p for p, _ in result.written], ["tests/x.mjs"])
+        self.assertEqual(result.errors, [])
+
+    # a+b) 剪枝混合路径：原始文本缺失删归一化路径，.b64 缺失删 .b64 路径。
+    def test_prune_mixed_raw_and_b64(self):
+        diff = diff_manifests(
+            repo_map_from_pairs([]),
+            mirror_map_from_pairs([
+                ("tests/a.py", "s1"),
+                ("tests/b.mjs.b64", "s2"),
+            ]))
+        result = self._apply(diff, prune=True, confirm=True)
+        self.assertEqual(result.deleted,
+                         ["tests/a.py", "tests/b.mjs.b64"])
+
+
+class TestListingFailure(unittest.TestCase):
+    """清单读失败处理：损坏/缺失的清单报错、不写任何东西。"""
+
+    def test_corrupt_manifest_raises(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json",
+                                         delete=False) as f:
+            f.write("{not json")
+            bad = f.name
+        try:
+            with self.assertRaises(MirrorSyncError):
+                load_manifest(bad)
+        finally:
+            os.unlink(bad)
+
+    def test_missing_manifest_file_returns_1(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = mirror_sync.main(["--repo-manifest", "/nonexistent/r.json",
+                                   "--mirror-listing", "/nonexistent/m.json"])
+        self.assertEqual(rc, 1)
+
+    def test_mcp_listing_failure_raises(self):
+        with mock.patch.object(mirror_sync, "mcp_call",
+                               side_effect=RuntimeError("bus down")):
+            with self.assertRaises(MirrorSyncError):
+                mirror_sync.fetch_mirror_listing("worker-02", "tok")
+
+
+class TestCliUsageErrors(unittest.TestCase):
+    """用法错误：--prune 缺 --yes、--apply 缺 --repo-dir 时退出码 2。"""
+
+    def test_prune_without_yes_exits_2(self):
+        self.assertEqual(mirror_sync.main(
+            ["--repo-dir", "/tmp", "--apply", "--prune"]), 2)
+
+    def test_apply_without_repo_dir_exits_2(self):
+        self.assertEqual(mirror_sync.main(["--apply"]), 2)
+
+
+class TestRealSnapshotCounts(unittest.TestCase):
+    """真实快照 diff 计数：与 mirror-listing.json / repo-tests-manifest.json 一致。"""
+
+    def test_counts(self):
+        repo = repo_map_from_pairs(REAL_SNAPSHOT_FIXTURE["repo"])
+        mirror = mirror_map_from_pairs(REAL_SNAPSHOT_FIXTURE["mirror"])
+        diff = diff_manifests(repo, mirror)
+        self.assertEqual(len(repo), 208)
+        self.assertEqual(len(mirror), 100)  # 共享区 tests/ 条目（含 .b64）
+        self.assertEqual(diff.counts["added"], 141)
+        self.assertEqual(diff.counts["missing"], 30)
+        self.assertEqual(diff.counts["modified"], 8)
+        self.assertEqual(diff.counts["unverified"], 31)
+        self.assertEqual(diff.counts["unchanged"], 28)
+        self.assertEqual(diff.counts["collisions"], 3)
+
+    def test_cli_report_counts(self):
+        # 把夹具写成清单文件，走一次完整命令行 dry-run，报告计数须一致。
+        with tempfile.TemporaryDirectory() as d:
+            rp = os.path.join(d, "repo.json")
+            mp = os.path.join(d, "mirror.json")
+            with open(rp, "w", encoding="utf-8") as f:
+                json.dump(manifest_from_pairs(REAL_SNAPSHOT_FIXTURE["repo"]), f)
+            with open(mp, "w", encoding="utf-8") as f:
+                json.dump(manifest_from_pairs(REAL_SNAPSHOT_FIXTURE["mirror"]), f)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = mirror_sync.main(["--repo-manifest", rp,
+                                       "--mirror-listing", mp])
+            self.assertEqual(rc, 0)
+            report = out.getvalue()
+            for expected in ("新增（仓库有、镜像无）：141 个",
+                             "修改（同名、原始文本 sha 不同）：8 个",
+                             "缺失（镜像有、仓库无，只列出、不删除）：30 个",
+                             "未核实（.b64 存放、列表 sha 不同，须取回解码才能定性）：31 个",
+                             "相同：28 个"):
+                self.assertIn(expected, report)
+
+
+if __name__ == "__main__":
+    unittest.main()

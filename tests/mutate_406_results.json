@@ -1,0 +1,52 @@
+{
+  "at": "2026-12-07T13:02:42.531Z",
+  "passed": 5,
+  "total": 5,
+  "results": [
+    {
+      "id": "M1",
+      "target": "buildAlerts 不过滤已清除告警",
+      "probe": "clearList",
+      "controlRed": false,
+      "mutantRed": true,
+      "ok": true,
+      "detail": "对照：绿；改坏后：红（已检出） — 清除后 count=2（期望 1）"
+    },
+    {
+      "id": "M2",
+      "target": "clearAlert 不写审计",
+      "probe": "audit",
+      "controlRed": false,
+      "mutantRed": true,
+      "ok": true,
+      "detail": "对照：绿；改坏后：红（已检出） — alert.clear 审计条数=0（期望 1）"
+    },
+    {
+      "id": "M3",
+      "target": "清除不存在的告警回 200",
+      "probe": "notFound",
+      "controlRed": false,
+      "mutantRed": true,
+      "ok": true,
+      "detail": "对照：绿；改坏后：红（已检出） — 清除不存在的告警 status=200（期望 404）"
+    },
+    {
+      "id": "M4",
+      "target": "clearAlert 不写历史",
+      "probe": "historyManual",
+      "controlRed": false,
+      "mutantRed": true,
+      "ok": true,
+      "detail": "对照：绿；改坏后：红（已检出） — 历史 clearedHow=undefined（期望 manual）"
+    },
+    {
+      "id": "M5",
+      "target": "visibleAlerts 不做过期清理",
+      "probe": "reappear",
+      "controlRed": false,
+      "mutantRed": true,
+      "ok": true,
+      "detail": "对照：绿；改坏后：红（已检出） — 条件消失后清除记录仍在"
+    }
+  ]
+}

@@ -15,6 +15,12 @@
   任务 #602：「自动」/automatic 移入主题停用词（TOPIC_STOPWORDS
   与 TOPIC_GENERIC_EN），与 #571 的“测试”/test 同款；只改主题
   查重一路，不动其他守门。
+  任务 #645：bus 与 bus_list_tasks 移入主题停用词
+  （TOPIC_GENERIC_EN），与 #602 同款；只改主题查重一路，不动
+  其他守门、不改多词相交。bus 是 GhostBus 工具名里的通用词，
+  单凭它会误撞所有 bus-call/bus_send 相关旧活（#644 派发时因此
+  命中 #404/#375 被拦 exit 6）；两词均为 ASCII token，进不了
+  中文 TOPIC_STOPWORDS，故只动英文通用词一处。
   任务 #573：bus_create_task 调用超时或响应丢失时自动读回确认：
   按标题加创建时间窗口查中转任务表，已建出则打印任务号与状态
   并正常退出（不重复建任务），未建出才报错退出；读回本身失败
@@ -49,7 +55,15 @@
   正文以 -- 开头则拒绝建任务并打印正确用法（exit 非零）；
   --help 与各用法行写明正确格式与“选项必须在成员名之前”。
   只动 task 参数解析与用法说明，不动守门、查重、标题截断与
-  派发调用。"""
+  派发调用。
+  任务 #645：派发主题查重通用词 bus 误拦——本轮 #644 派发时标题
+  「bus_list_tasks 分页」里的通用词 bus 被当主题词，命中 #404/
+  #375 两件旧任务拦下 exit 6，两件与分页任务主题不同。修法：bus
+  与 bus_list_tasks 移入主题停用词 TOPIC_GENERIC_EN（两词均为
+  ASCII token，分词时下划线已切分，实际命中项是 bus；TOPIC_STOPWORDS
+  只供中文分词查，两词不在其列；与 #602 的「自动」/automatic 同款，
+  只动停用词、不改多词相交）；具体词（分页、limit、offset 等）仍可
+  定位主题，真重复照样拦。"""
 import json
 import os
 import re
@@ -248,6 +262,23 @@ TOPIC_GENERIC_EN = {
     # automatic：与中文“自动”同理（任务 #602），单凭它会误撞
     # 所有自动改派/自动读回相关文件与任务。
     "automatic",
+    # bus：与 test/automatic 同理（任务 #645）：bus_send、
+    # bus_create_task、bus_list_tasks、bus_inbox 等接口名与大
+    # 量标题里都有 bus，单凭它会误撞一片——本轮 #644 派发时
+    # 标题「bus_list_tasks 分页」因此命中 #404/#375 被拦 exit 6。
+    # bus_list_tasks：一并收录（分词时下划线已切分，实际命中项
+    # 是 bus；全名留档，防将来分词口径变化）。具体词（分页、
+    # limit、offset 等）仍可定位主题。
+    "bus", "bus_list_tasks",
+    # bus：与 test/automatic 同理（任务 #645），GhostBus 工具名里
+    # 的通用词，单凭它会误撞所有 bus-call/bus_send 相关旧活
+    # （#644 派发「bus_list_tasks 分页」因此命中 #404/#375 被拦
+    # exit 6）；具体词（分页、limit/offset 等）仍可定位主题。
+    # bus_list_tasks：一并列入停用词，标题里的完整工具名也不再
+    # 算主题词（现行切词按 _ 切分，bus_list_tasks 本就会拆成
+    # bus/list/tasks 三个 token，bus 一项已起效；列出全名是为
+    # 与任务要求逐字对应、切词改动后仍有兜底）。
+    "bus", "bus_list_tasks",
 }
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")

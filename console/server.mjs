@@ -1049,6 +1049,9 @@ function readDataCached() {
 // 任务 #639：POST /api/review 的任务状态核对、GET /api/task、/api/alerts
 // 的任务/成员状态核对三处也改走同一 readDataLive 实时分支（见 applyReview、
 // taskTimelineLive、computeAlertsLive/buildAlertsLive）；其余路径仍走同步快照。
+// 任务 #647：自动改派定时器 runAutoReassign 也改走同一 readDataLive
+// 实时分支（见 readDataForAutoReassign）；问询关卡与 onDutyWorkers
+// 用同一份实时数据 d，不再各自读快照。
 // journalIsNewer：journal 文件存在且 mtimeMs 晚于快照文件 mtimeMs。
 // 无 journal 文件、或 journal 不比快照新（压实后快照已赶上）时，行为与原来一致，不调中转。
 function journalIsNewer() {
@@ -2538,6 +2541,19 @@ async function autoReassignInquiryGate(state, d, t, condition, reason, now) {
       reason: "已发进度问询，等 10 分钟" } };
 }
 
+// 任务 #647：定时器专用的实时读数。readDataLive 成功时返回新对象，
+// 回落快照时返回 readDataCached() 的同一对象；journal 比快照新且
+// 返回的是快照对象时，说明实时调用失败已回落，记一条定时器级可见
+// 日志（readDataLive 内部失败时也已记过一条），不静默用过期数据判断。
+async function readDataForAutoReassign() {
+  const snapshot = readDataCached();
+  const d = await readDataLive();
+  if (journalIsNewer() && d === snapshot) {
+    console.error("auto-reassign live read failed, falling back to snapshot data (journal is newer)");
+  }
+  return d;
+}
+
 let autoReassignRunning = false;
 async function runAutoReassign() {
   if (autoReassignRunning)
@@ -2547,7 +2563,13 @@ async function runAutoReassign() {
     const state = readAutoReassign();
     if (!state.enabled)
       return { ok: true, enabled: false, reassigned: 0, alerted: 0, failed: 0, results: [] };
-    const d = readData();
+    // 任务 #647：定时器读实时数据——任务与成员状态改走 readDataLive
+    // （与 #639 同一实时分支）：journal 新时读实时数据，问询关卡与
+    // onDutyWorkers 用同一份 d；实时调用失败时 readDataLive 回落快照，
+    // readDataForAutoReassign 再记一条定时器级可见日志，不静默用过期
+    // 数据继续判断。问询 10 分钟等待、同一任务只自动改派一次、租约
+    // 到期等既有规则一律不动。
+    const d = await readDataForAutoReassign();
     const now = Date.now();
     const claimAt = claimTimes(d);
     const results = [];
@@ -4276,6 +4298,8 @@ export { buildState, buildStateFromData, buildStateLive, readDataLive, journalIs
   relayFilesList, relayFilesSummary, relayFilesPage };
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
+// 任务 #647：导出 runAutoReassign 供 tests/test_console_auto_reassign_live.mjs 导入断言。
+export { runAutoReassign };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

@@ -1,0 +1,840 @@
+#!/usr/bin/env python3
+"""Fleet send helper: bus_send message or bus_create_task. Usage:
+  fleet_send.py msg <to> <body...>
+  fleet_send.py task [--force] [--deliverables <path[,path...]>] <assignee> <title> <body...>
+  --deliverables 可重复，值是拟交付的仓库相对路径；派发前查重，
+  已存在则拒绝建任务（exit 6），--force 可越过。
+  任务 #571：交付文件名查重之外再加一层标题/主题查重：从标题提
+  主题词，查仓库现有同主题脚本与近 30 天已派任务，命中同样拒绝
+  建任务（exit 6），--force 可越过；查重读不到仓库或任务列表时
+  按 fail closed 处理（拒绝建任务并说明原因）。
+  任务 #573：bus_create_task 调用超时或响应丢失时自动读回确认：
+  按标题加创建时间窗口查中转任务表，已建出则打印任务号与状态
+  并正常退出（不重复建任务），未建出才报错退出；读回本身失败
+  时报错并明确提示人工核对。只动派发调用与超时处理，不动用量、
+  在岗、停派、查重四道守门与标题截断。
+  任务 #579：读回确认失败时睡几秒重试一次（与 #484 同法），
+  重试成功找到已建出任务同样正常退出不重复建任务；两次读回
+  都失败才报错退出，报错里写明需人工核对中转任务表。只动读回
+  确认相关处，不动五道守门。
+  任务 #590：每次 task 派发调用的全量记录追加写进本地
+  dispatch-transcript.jsonl（仓库根，不入库，.gitignore 补一
+  行忽略规则）：一条记录含 at（UTC ISO）、命令与参数（不含令
+  牌值）、调用结果（建出的任务号或失败原因）、bus_create_task
+  原始响应或超时详情、读回确认各次尝试的结果与耗时、以及调用
+  前后中转 headSeq（调用前读一次、调用后读一次，读不到记
+  null 不阻塞派发）。只写本地文件，不发中转；不改派发行为、
+  不改现有退出码口径。只动派发调用与日志记录相关处，不动五
+  道守门、查重与标题截断。"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+BASE = "http://100.126.115.63:8377"
+HERE = os.path.dirname(os.path.abspath(__file__))
+KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
+TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
+USAGE_FILE = os.environ.get("FLEET_USAGE_FILE",
+                            os.path.join(HERE, "console", "usage.json"))
+CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
+
+
+def usage_guard(assignee):
+    """用量强制：成员本周用量到停派线就停派。返回 (blocked, info)。
+    任务 #556：停派线取 usage.json 的 pause_at_pct（缺省 95）；80% 的
+    alert_at_pct 只告警（告警逻辑不在此），不再拦派活。"""
+    try:
+        u = json.load(open(USAGE_FILE))
+    except Exception as ex:
+        return False, {"warning": f"usage data unreadable ({ex}), guard skipped"}
+    limit = u.get("pause_at_pct", 95)
+    for m in u.get("members", []):
+        if m.get("name") == assignee and isinstance(m.get("week_pct"), (int, float)):
+            if m["week_pct"] >= limit:
+                return True, {"agent": assignee, "week_pct": m["week_pct"],
+                              "pause_at_pct": limit, "asof": m.get("asof"),
+                              "reason": "weekly usage at/over pause line, dispatch blocked"}
+            return False, {"agent": assignee, "week_pct": m["week_pct"],
+                           "pause_at_pct": limit, "asof": m.get("asof")}
+    return False, {"warning": f"no usage record for {assignee}, guard skipped"}
+
+
+LIVENESS_MAX_AGE_S = 1800  # 派发前在岗预检：成员 30 分钟内无动静就停派。
+# 30 分钟的依据：看门狗每 20 分钟拉活守听，守听心跳约 4 分钟一次，
+# 轮次间隙 lastSeen 正常可停 20 分钟以上；10 分钟阈值会把在岗成员
+# 误拦（2026-12-01 实测 worker-01 静默 12.7 分钟被误拦）。40 分钟是
+# 控制台 member-silent 告警线，30 分钟留 10 分钟提前量。
+
+
+def is_silent(last_seen_iso, now=None, threshold_s=LIVENESS_MAX_AGE_S):
+    """纯函数：lastSeen 距 now 是否超过阈值。返回 (silent_bool, age_seconds|None)。
+    lastSeen 解析失败返回 (False, None)，由调用方按“只告警、不拦截”处理。"""
+    from datetime import datetime, timezone
+    if not last_seen_iso:
+        return False, None
+    try:
+        ts = datetime.fromisoformat(str(last_seen_iso).replace("Z", "+00:00"))
+    except Exception:
+        return False, None
+    now = now or datetime.now(timezone.utc)
+    return (now - ts).total_seconds() > threshold_s, round((now - ts).total_seconds())
+
+
+def liveness_guard(assignee):
+    """派发前在岗预检：读中转成员名单，lastSeen 超 30 分钟就停派。
+    返回 (blocked, info)。成员查无此人或中转读失败时只告警、不拦截。"""
+    try:
+        agents = mcp("bus_agents", {"agent": "chovy", "token": TOK})["agents"]
+    except Exception as ex:
+        return False, {"warning": f"bus_agents unreadable ({ex}), liveness guard skipped"}
+    for a in agents:
+        if a.get("name") != assignee:
+            continue
+        last = a.get("lastSeenAt") or ""
+        silent, age = is_silent(last)
+        if age is None:
+            return False, {"warning": f"no parseable lastSeen for {assignee}, guard skipped"}
+        if silent:
+            return True, {"agent": assignee, "last_seen": last,
+                          "silent_seconds": age,
+                          "reason": "member silent over 30 minutes, dispatch blocked"}
+        return False, {"agent": assignee, "last_seen": last,
+                       "silent_seconds": age}
+    return False, {"warning": f"no agent named {assignee}, liveness guard skipped"}
+def pause_guard(assignee):
+    """停派守门（任务 #363）：读控制台 /api/state，目标成员 dispatchPaused
+    为真就停派。控制台读不到或成员不在列表时只告警、不拦截（与用量、
+    在岗两道守门的失败口径一致）。返回 (blocked, info)。"""
+    try:
+        req = urllib.request.Request(CONSOLE + "/api/state", method="GET")
+        with OPENER.open(req, timeout=10) as r:
+            state = json.loads(r.read().decode())
+    except Exception as ex:
+        return False, {"warning": f"console state unreadable ({ex}), pause guard skipped"}
+    for a in state.get("agents", []):
+        if a.get("name") == assignee:
+            if a.get("dispatchPaused") is True:
+                return True, {"agent": assignee, "dispatchPaused": True,
+                              "reason": "member dispatch paused in console, dispatch blocked"}
+            return False, {"agent": assignee, "dispatchPaused": False}
+    return False, {"warning": f"no agent named {assignee} in console state, pause guard skipped"}
+
+
+TITLE_MAX_LEN = 300  # 中转任务标题上限（任务 #363 补充第 7 点，单位：字/字符）
+
+
+def prepare_title_body(title, body):
+    """标题截断防护（任务 #363 补充第 7 点）。
+
+    返回 (title_out, body_out, truncated)：标题 ≤300 字时原样返回，
+    不动正文；超 300 字时标题截到 300 字，并把完整标题全文追加进
+    任务正文开头（格式「完整标题：<全文>」另起一段），truncated 为 True。
+    与停派守门无关，调用方在守门通过后、建任务前调用。
+    """
+    if len(title) <= TITLE_MAX_LEN:
+        return title, body, False
+    truncated = title[:TITLE_MAX_LEN]
+    header = f"完整标题：{title}"
+    body_out = f"{header}\n\n{body}" if body else header
+    return truncated, body_out, True
+
+
+def check_deliverables(deliverables, work_root, shared_names):
+    """纯函数：逐项查拟交付路径是否已存在（任务 #465，取 #464 的实现思路）。
+
+    work_root：本地工作树根目录；shared_names：中转共享区文件路径集合。
+    返回 [(path, location)]，location 为 "工作树" 或 "共享区"；
+    共享区以 .b64 名存放也算同名已存在。只列出已存在的项，
+    全部不存在返回 []。
+    """
+    existing = []
+    for path in deliverables:
+        if os.path.exists(os.path.join(work_root, path)):
+            existing.append((path, "工作树"))
+        elif path in shared_names or (path + ".b64") in shared_names:
+            existing.append((path, "共享区"))
+    return existing
+
+
+def list_shared_files():
+    """读中转共享区文件列表，返回路径名集合（任务 #465）。
+    失败时抛异常，由调用方按 fail closed 处理（不建任务）。"""
+    data = mcp("workspace_list_files", {"token": TOK})
+    return {f["path"] for f in data.get("files", [])}
+
+
+# ---- 标题/主题查重（任务 #571）----
+# 背景：#567/#568 事故——交付文件名不同（usage_weekly_report.py vs
+# 仓库已有的 weekly_usage_report.py），文件名查重放行，同一主题的
+# 任务重复建出。本层只加在交付文件名查重之后、同一守门分支内
+# （有 --deliverables 且未 --force 时才跑；不改用量、在岗、停派
+# 三道守门与标题截断）。
+TOPIC_STOPWORDS = {
+    # 无区分度的中文词：单字虚词/动词与通用词。分词后剩下的才算主题词。
+    "的", "地", "得", "了", "着", "过", "是", "有", "要", "去", "来",
+    "做", "改", "修", "加", "新", "请", "帮", "给", "把", "被", "和",
+    "与", "或", "在", "上", "下", "一", "个", "第", "号", "版", "次",
+    "任务", "脚本", "算", "写", "补", "查", "读", "传", "发", "跑",
+    # “测试”太通用：仓库里到处是 test* 文件，单凭它会误撞一片；
+    # 具体词（压力、385 等）仍可定位主题（总管 2026-12-07 补）。
+    "测试",
+}
+# 中文主题词到英文同义词：仓库文件名与 docstring 多为英文，
+# 没有这张表中文标题永远撞不上英文文件名（#567 的教训）。
+# 只收 fleet 常见词；未收录的中文词仍按原词参与匹配。
+TOPIC_SYNONYMS = {
+    "用量": {"usage"}, "周报": {"weekly", "report"}, "邮件": {"mail", "email"},
+    "冒烟": {"smoke"}, "控制台": {"console"}, "成员": {"member", "agent"},
+    "头像": {"avatar"}, "告警": {"alert"}, "派发": {"dispatch"},
+    "查重": {"dupcheck", "duplicate", "check"}, "验收": {"acceptance"},
+    "模板": {"template"}, "评审": {"review"}, "报告": {"report"},
+    "修复": {"fix"}, "界面": {"ui", "frontend"},
+    "服务端": {"server", "backend"}, "归档": {"archive"},
+    "看门狗": {"watchdog"}, "守听": {"watch"}, "在岗": {"liveness"},
+    "停派": {"pause"}, "回写": {"writeback"}, "诊断": {"diagnostic"},
+    "快照": {"snapshot"}, "心跳": {"heartbeat"}, "时间线": {"timeline"},
+    "详情页": {"detail"}, "总览": {"overview"}, "轮次": {"round"},
+    "自查": {"selfcheck"}, "定位": {"locate"}, "根因": {"rootcause"},
+    "去重": {"dedupe"}, "预检": {"precheck"}, "静默": {"silent"},
+    "历史": {"history"}, "曲线": {"curve"}, "导出": {"export"},
+    "报表": {"report"}, "上传": {"upload"}, "冲突": {"conflict"},
+    "防护": {"guard"}, "版本": {"version"}, "保留": {"retain"},
+    "搜索": {"search"}, "文件": {"file"}, "备份": {"backup"},
+    "恢复": {"restore"}, "演练": {"drill"}, "核对": {"verify"},
+    "瘦身": {"slim"}, "压力": {"stress"}, "协同": {"collab"},
+    "演示": {"demo"}, "偶发": {"flaky"}, "失败": {"failure"},
+}
+# 主题词里剔掉的通用英文 token：扩展名、通用词，留着会误撞一片。
+TOPIC_GENERIC_EN = {
+    "py", "txt", "md", "js", "mjs", "sh", "html", "json", "yml", "yaml",
+    "script", "file", "task", "the", "a", "an",
+    # test：与中文“测试”同理，单凭它会误撞仓库里所有 test* 文件
+    # （总管 2026-12-07 补）。
+    "test",
+}
+_CJK = re.compile(r"[\u4e00-\u9fff]+")
+_ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
+
+
+def _segment_cjk(run):
+    """中文串按同义词表最长匹配切词；停用词作分隔符跳过；未命中词表
+    的连续片段 ≥2 字保留为主题词、单字丢弃（多为虚词/动词）。"""
+    vocab = set(TOPIC_SYNONYMS)
+    words, i = [], 0
+    while i < len(run):
+        matched = None
+        for n in (4, 3, 2):
+            if i + n <= len(run) and run[i:i + n] in vocab:
+                matched = run[i:i + n]
+                break
+        if matched:
+            words.append(matched)
+            i += len(matched)
+            continue
+        if run[i:i + 2] in TOPIC_STOPWORDS:
+            i += 2
+            continue
+        if run[i] in TOPIC_STOPWORDS:
+            i += 1
+            continue
+        j = i
+        while j < len(run):
+            if any(run[j:j + n] in vocab for n in (4, 3, 2)
+                   if j + n <= len(run)):
+                break
+            if run[j:j + 2] in TOPIC_STOPWORDS or run[j] in TOPIC_STOPWORDS:
+                break
+            j += 1
+        if j - i >= 2:
+            words.append(run[i:j])
+        i = j
+    return words
+
+
+def extract_topic_words(title):
+    """从任务标题提主题词集合（中文原词 + 英文同义词 + ASCII 词）。
+    停用词剔掉；无主题词时返回空集，调用方按“无命中”处理。"""
+    terms = set()
+    text = (title or "").lower()
+    for run in _CJK.findall(text):
+        for word in _segment_cjk(run):
+            if word in TOPIC_STOPWORDS:
+                continue
+            terms.add(word)
+            terms |= TOPIC_SYNONYMS.get(word, set())
+    for token in _ASCII_WORD.findall(text):
+        if len(token) < 2 or token.isdigit():
+            continue
+        if token in TOPIC_GENERIC_EN:
+            continue
+        terms.add(token)
+    return terms
+
+
+def filename_tokens(path):
+    """仓库文件路径切成比对用 token：去 .b64 后缀，按非字母数字切分，
+    剔扩展名与通用词。"""
+    name = os.path.basename(path)
+    if name.endswith(".b64"):
+        name = name[:-4]
+    tokens = set()
+    for token in re.split(r"[^A-Za-z0-9]+", name.lower()):
+        if len(token) < 2 or token in TOPIC_GENERIC_EN:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _first_lines_text(path, max_lines=3, max_chars=500):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            lines = []
+            for _ in range(max_lines):
+                line = f.readline()
+                if not line:
+                    break
+                lines.append(line)
+            return "".join(lines)[:max_chars].lower()
+    except Exception:
+        return ""
+
+
+TOPIC_REPO_EXTS = {".py", ".mjs", ".js", ".sh", ".html"}
+TOPIC_REPO_MAX_FILES = 500
+
+
+def check_topic_repo(topic_terms, work_root, shared_names,
+                     exclude_basenames=None):
+    """纯函数：查仓库现有同主题脚本。工作树扫脚本文件（文件名 token
+    重合，或首 3 行 docstring/注释含主题词）；共享区只比文件名
+    （读内容成本太高，且 .b64 需解码）。exclude_basenames 是拟交付
+    文件的文件名集合：改脚本本身时仓库里那个同名脚本是被改对象、
+    不是重复实现，不算命中（否则 #571 这类改脚本任务会被自己的
+    检查拦住）。返回 [(path, location, sorted(matched_terms))]。"""
+    hits = []
+    if not topic_terms:
+        return hits
+    exclude = set(exclude_basenames or [])
+    for path in sorted(shared_names):
+        base = os.path.basename(path)
+        if base.endswith(".b64"):
+            base = base[:-4]
+        if base in exclude:
+            continue
+        matched = sorted(topic_terms & filename_tokens(path))
+        if matched:
+            hits.append((path, "共享区", matched))
+    count = 0
+    for root, dirs, files in os.walk(work_root):
+        dirs[:] = [d for d in dirs
+                   if not d.startswith(".") and d != "__pycache__"
+                   and d != "node_modules"]
+        for name in sorted(files):
+            if name in exclude:
+                continue
+            if os.path.splitext(name)[1].lower() not in TOPIC_REPO_EXTS:
+                continue
+            count += 1
+            if count > TOPIC_REPO_MAX_FILES:
+                break
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, work_root)
+            matched = sorted(topic_terms & filename_tokens(name))
+            if not matched:
+                head = _first_lines_text(full)
+                matched = sorted(t for t in topic_terms if t and t in head)
+            if matched:
+                hits.append((rel, "工作树", matched))
+    return hits
+
+
+TOPIC_RECENT_DAYS = 30
+
+
+def list_recent_tasks(days=TOPIC_RECENT_DAYS, now=None):
+    """读中转任务列表，返回近 days 天内、未取消的任务
+    [(id, title, createdAt)]。读不到抛异常，由调用方 fail closed。"""
+    data = mcp("bus_list_tasks", {"token": TOK})
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    recent = []
+    for t in data.get("tasks", []):
+        if t.get("status") == "cancelled":
+            continue
+        try:
+            created = datetime.fromisoformat(
+                str(t.get("createdAt", "")).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if created >= cutoff:
+            recent.append((t.get("id"), t.get("title", ""),
+                           t.get("createdAt", "")))
+    return recent
+
+
+def check_topic_tasks(topic_terms, tasks):
+    """纯函数：查近 30 天已派任务，标题主题词重合即命中。
+    返回 [(id, title, sorted(matched_terms))]。"""
+    hits = []
+    if not topic_terms:
+        return hits
+    for task_id, title, _created in tasks:
+        matched = sorted(topic_terms & extract_topic_words(title))
+        if matched:
+            hits.append((task_id, title, matched))
+    return hits
+
+
+# ---- 派发超时自动读回确认（任务 #573）----
+# 背景：#495 与 #567 派发时 #568——bus_create_task 调用超时但任务
+# 实际已建出，现行办法靠总管人工读中转确认是否已建出再决定是否
+# 重派，靠人记、会漏。本层只动派发调用与超时处理：调用抛异常
+# （超时/响应丢失）时立即读中转任务表确认，不动用量、在岗、停派、
+# 查重四道守门与标题截断。
+CREATE_CONFIRM_WINDOW_S = 300  # 创建时间窗口：派发开始后 300 秒内建出的才算本次建出。
+CREATE_CONFIRM_SKEW_S = 60  # 时钟偏差容差：创建时间可比派发开始早 60 秒。
+# 任务 #579：读回确认失败后的重试间隔（与 #484 同法：睡几秒再
+# 重试一次，应对组网代理瞬断）。
+CREATE_CONFIRM_RETRY_DELAY_S = 5
+
+
+def confirm_created_task(title, assignee, since, now=None):
+    """读回确认：按标题加创建时间窗口查中转任务表。
+
+    since：本次派发调用开始时间（aware datetime）。
+    now：读回时间，缺省为当前时间；只用于窗口上限的参考。
+    匹配条件：标题精确相等、assignee 相等、status 不是 cancelled、
+    createdAt 落在 [since - 60 秒, since + 300 秒] 内。
+    返回最新的一条匹配任务 dict，无匹配返回 None；读不到任务表
+    时抛异常，由调用方按“读回失败、请人工核对”处理。
+    """
+    data = mcp("bus_list_tasks", {"token": TOK})
+    now = now or datetime.now(timezone.utc)
+    window_start = since - timedelta(seconds=CREATE_CONFIRM_SKEW_S)
+    # 窗口上限以 since 为锚（300 秒），同时不超出读回时间 + 60 秒
+    # （任务不可能在读回之后才建出）；超出窗口的同标题旧任务
+    # 不是本次建出的，不算命中。
+    window_end = min(since + timedelta(seconds=CREATE_CONFIRM_WINDOW_S),
+                     now + timedelta(seconds=CREATE_CONFIRM_SKEW_S))
+    matches = []
+    for t in data.get("tasks", []):
+        if t.get("title") != title:
+            continue
+        if t.get("assignee") != assignee:
+            continue
+        if t.get("status") == "cancelled":
+            continue
+        try:
+            created = datetime.fromisoformat(
+                str(t.get("createdAt", "")).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if window_start <= created <= window_end:
+            matches.append(t)
+    if not matches:
+        return None
+    matches.sort(key=lambda t: str(t.get("createdAt", "")))
+    return matches[-1]
+
+
+def create_task(title, body, assignee, since=None, transcript=None):
+    """建任务，超时/响应丢失时自动读回确认（任务 #573，#579 加一次重试）。
+
+    成功返回 bus_create_task 的结果 dict；调用抛异常时读回确认：
+    已建出返回已建出任务 dict（附加 timeout_confirmed=True 与
+    dispatch_error），并在 stderr 打印任务号与状态；未建出打印
+    JSON 错误并 SystemExit(1)；读回本身失败睡几秒重试一次
+    （任务 #579，与 #484 同法），重试成功同样按已建出处理，
+    两次读回都失败才打印 JSON 错误（含“请人工核对”提示）并
+    SystemExit(1)。不重复调用建任务。
+
+    transcript（任务 #590）：可选 dict，调用经过会填进去，供
+    调用方写派发日志：create_response（成功时的原始响应）、
+    dispatch_error（调用异常文本）、confirm_attempts（每次读回
+    尝试的 {attempt, ok, found_task_id, found_status, error,
+    duration_s}）、outcome（created | timeout_confirmed |
+    not_created | confirm_failed）、task_id、status，
+    manual_check_hint（两次读回都失败时的人工核对提示）。
+    不传则不记录，旧调用方式不受影响。
+    """
+    started = since or datetime.now(timezone.utc)
+    if transcript is not None:
+        transcript.setdefault("confirm_attempts", [])
+        transcript.setdefault("create_response", None)
+        transcript.setdefault("dispatch_error", None)
+        transcript.setdefault("outcome", None)
+        transcript.setdefault("task_id", None)
+        transcript.setdefault("status", None)
+    try:
+        result = mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+                                         "title": title, "body": body,
+                                         "assignee": assignee})
+        if transcript is not None:
+            transcript["create_response"] = result
+            transcript["outcome"] = "created"
+            transcript["task_id"] = result.get("id")
+            transcript["status"] = result.get("status")
+        return result
+    except Exception as ex:
+        if transcript is not None:
+            transcript["dispatch_error"] = str(ex)
+        print(f"派发调用超时或响应丢失：{ex}，正在读回确认…",
+              file=sys.stderr)
+        found = None
+        confirm_error = None
+        for attempt in range(2):
+            attempt_started = datetime.now(timezone.utc)
+            try:
+                found = confirm_created_task(title, assignee, started)
+                confirm_error = None
+                if transcript is not None:
+                    transcript["confirm_attempts"].append({
+                        "attempt": attempt + 1, "ok": True,
+                        "found_task_id": found.get("id") if found else None,
+                        "found_status": found.get("status") if found else None,
+                        "duration_s": round(
+                            (datetime.now(timezone.utc) - attempt_started
+                             ).total_seconds(), 3)})
+                break
+            except Exception as rex:
+                confirm_error = rex
+                if transcript is not None:
+                    transcript["confirm_attempts"].append({
+                        "attempt": attempt + 1, "ok": False,
+                        "error": str(rex),
+                        "duration_s": round(
+                            (datetime.now(timezone.utc) - attempt_started
+                             ).total_seconds(), 3)})
+                if attempt == 0:
+                    print(f"读回确认失败（{rex}），"
+                          f"{CREATE_CONFIRM_RETRY_DELAY_S} 秒后重试一次…",
+                          file=sys.stderr)
+                    time.sleep(CREATE_CONFIRM_RETRY_DELAY_S)
+        if confirm_error is not None:
+            if transcript is not None:
+                transcript["outcome"] = "confirm_failed"
+                transcript["manual_check_hint"] = (
+                    "请人工核对中转任务表，确认任务是否已建出，"
+                    "避免重复派发")
+            print(json.dumps(
+                {"error": f"派发调用超时/响应丢失后读回失败两次（{confirm_error}），"
+                          "请人工核对中转任务表，确认任务是否已建出，"
+                          "避免重复派发",
+                 "dispatch_error": str(ex), "confirm_error": str(confirm_error),
+                 "title": title, "assignee": assignee},
+                ensure_ascii=False))
+            raise SystemExit(1)
+        if found is None:
+            if transcript is not None:
+                transcript["outcome"] = "not_created"
+            print(json.dumps(
+                {"error": "派发调用超时/响应丢失，读回未发现同标题任务，"
+                          "任务未建出",
+                 "dispatch_error": str(ex),
+                 "title": title, "assignee": assignee},
+                ensure_ascii=False))
+            raise SystemExit(1)
+        print(f"已确认任务已建出：#{found.get('id')}（"
+              f"{found.get('status')}），未重复建任务",
+              file=sys.stderr)
+        if transcript is not None:
+            transcript["outcome"] = "timeout_confirmed"
+            transcript["task_id"] = found.get("id")
+            transcript["status"] = found.get("status")
+        return {**found, "timeout_confirmed": True,
+                "dispatch_error": str(ex)}
+
+
+hp = os.environ.get("HTTPS_PROXY", "")
+PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
+
+
+def mcp(name, args, timeout=30):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}}).encode()
+    req = urllib.request.Request(BASE + "/mcp", data=body, headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "x-bus-key": KEY, "x-agent-token": TOK})
+    with OPENER.open(req, timeout=30) as r:
+        d = json.loads(r.read().decode())
+    return json.loads(d["result"]["content"][0]["text"])
+
+
+# ---- 派发调用全量日志留存（任务 #590）----
+# 每条 task 派发调用追加一条记录进仓库根的 dispatch-transcript.jsonl
+# （不入库，.gitignore 补一行忽略规则）。只写本地文件，不发中转；
+# 日志写失败或 headSeq 读不到时不阻塞派发、不改退出码。
+TRANSCRIPT_FILENAME = "dispatch-transcript.jsonl"
+TRANSCRIPT_GITIGNORE_LINE = "dispatch-transcript.jsonl"
+HEADSEQ_TIMEOUT_S = 5
+_SENSITIVE_KEY_RE = re.compile(
+    r"token|secret|passwd|password|api[-_]?key|auth|credential",
+    re.IGNORECASE)
+
+
+def transcript_path():
+    """日志文件路径：缺省为脚本所在目录（仓库根）的
+    dispatch-transcript.jsonl；测试可用 FLEET_TRANSCRIPT_FILE
+    环境变量指到临时文件（与 FLEET_USAGE_FILE 同法）。"""
+    return os.environ.get("FLEET_TRANSCRIPT_FILE") or os.path.join(
+        HERE, TRANSCRIPT_FILENAME)
+
+
+def _redact_text(text):
+    """把文本里出现的令牌原文替换掉。令牌只来自密钥文件、从不进
+    命令参数；这里是纵深防御：万一正文/参数里夹带了令牌原文，
+    也不让它落进日志。"""
+    if not isinstance(text, str):
+        return text
+    for secret in (KEY, TOK):
+        if secret and secret in text:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def sanitize_for_transcript(value):
+    """递归清洗一条记录：键名含 token/secret/password/api-key/
+    auth/credential 的值记为 [REDACTED]；字符串里的令牌原文同
+    样替换。只处理 dict/list/str/数值等 JSON 友好类型。"""
+    if isinstance(value, dict):
+        return {k: ("[REDACTED]" if _SENSITIVE_KEY_RE.search(str(k))
+                    else sanitize_for_transcript(v))
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_for_transcript(v) for v in value]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
+
+
+def read_head_seq():
+    """读一次中转 headSeq：GET /api/events?limit=1（任务 #378 起
+    该接口返回 headSeq）。读不到（网络/解析失败）返回 None，
+    不抛异常、不阻塞派发。"""
+    try:
+        req = urllib.request.Request(
+            BASE + "/api/events?limit=1&agent=chovy",
+            headers={"x-bus-key": KEY, "x-agent-token": TOK})
+        with OPENER.open(req, timeout=HEADSEQ_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode())
+        head = data.get("headSeq")
+        return int(head) if head is not None else None
+    except Exception:
+        return None
+
+
+def ensure_transcript_ignored(path):
+    """保证日志文件不入库：与日志文件同目录的 .gitignore 里补
+    一行 dispatch-transcript.jsonl（已有则不动）。尽力而为，
+    失败返回 False，不抛异常。"""
+    try:
+        gitignore = os.path.join(os.path.dirname(os.path.abspath(path)),
+                                 ".gitignore")
+        line = TRANSCRIPT_GITIGNORE_LINE
+        if os.path.exists(gitignore):
+            content = open(gitignore, encoding="utf-8",
+                           errors="ignore").read()
+            if any(l.strip() == line for l in content.splitlines()):
+                return True
+            sep = "" if (not content or content.endswith("\n")) else "\n"
+            with open(gitignore, "a", encoding="utf-8") as f:
+                f.write(sep + line + "\n")
+        else:
+            with open(gitignore, "w", encoding="utf-8") as f:
+                f.write(line + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def append_transcript(record):
+    """追加一条记录进日志文件（先清洗令牌，再补 .gitignore）。
+    任何失败都只返回 False，不抛异常、不阻塞派发。"""
+    try:
+        clean = sanitize_for_transcript(record)
+        line = json.dumps(clean, ensure_ascii=False)
+        path = transcript_path()
+        ensure_transcript_ignored(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def main(argv):
+    cmd = argv[1]
+    if cmd == "msg":
+        to, body = argv[2], " ".join(argv[3:])
+        print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
+                         ensure_ascii=False))
+    elif cmd == "task":
+        args = argv[2:]
+        force = False
+        deliverables = []
+        while args and args[0].startswith("--"):
+            flag = args[0]
+            if flag == "--force":
+                force = True
+                args = args[1:]
+            elif flag == "--deliverables":
+                if len(args) < 2:
+                    raise SystemExit(
+                        "usage: --deliverables 需要至少一个路径")
+                deliverables.extend(p for p in args[1].split(",") if p)
+                args = args[2:]
+            elif flag.startswith("--deliverables="):
+                deliverables.extend(
+                    p for p in flag.split("=", 1)[1].split(",") if p)
+                args = args[1:]
+            else:
+                raise SystemExit(f"未知选项：{flag}，用法：fleet_send.py task "
+                                 "[--force] [--deliverables <路径,...>] "
+                                 "<成员> <标题> <正文>")
+        if len(args) < 3:
+            raise SystemExit("usage: fleet_send.py task [--force] "
+                             "[--deliverables <路径,...>] <成员> <标题> <正文>")
+        assignee, title, body = args[0], args[1], " ".join(args[2:])
+        blocked, info = usage_guard(assignee)
+        if blocked and not force:
+            print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
+            raise SystemExit(3)
+        live_blocked, live_info = liveness_guard(assignee)
+        if live_blocked and not force:
+            print(json.dumps({"blocked": True, "usage_guard": info,
+                              "liveness_guard": live_info}, ensure_ascii=False))
+            raise SystemExit(4)
+        pause_blocked, pause_info = pause_guard(assignee)
+        if pause_blocked and not force:
+            print(json.dumps({"blocked": True, "usage_guard": info,
+                              "liveness_guard": live_info,
+                              "pause_guard": pause_info}, ensure_ascii=False))
+            raise SystemExit(5)
+        if deliverables and not force:
+            try:
+                shared = list_shared_files()
+            except Exception as ex:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "error": f"无法确认共享区文件列表（{ex}），"
+                                           "拒绝建任务"},
+                                 ensure_ascii=False))
+                raise SystemExit(1)
+            existing = check_deliverables(deliverables, os.getcwd(), shared)
+            if existing:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "reason": "deliverables already exist, "
+                                            "dispatch blocked",
+                                  "existing": [{"path": p, "where": w}
+                                               for p, w in existing]},
+                                 ensure_ascii=False))
+                for p, w in existing:
+                    print(f"已存在：{p}（{w}）", file=sys.stderr)
+                raise SystemExit(6)
+            # 任务 #571：标题/主题查重（文件名查重之外的第二层）。
+            # 读不到仓库或任务列表时 fail closed，拒绝建任务。
+            try:
+                topic_terms = extract_topic_words(title)
+                repo_hits = check_topic_repo(
+                    topic_terms, os.getcwd(), shared,
+                    {os.path.basename(p) for p in deliverables})
+                task_hits = check_topic_tasks(
+                    topic_terms, list_recent_tasks())
+            except Exception as ex:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "error": f"无法完成主题查重（{ex}），"
+                                           "拒绝建任务"},
+                                 ensure_ascii=False))
+                raise SystemExit(1)
+            topic_hits = (
+                [{"type": "repo", "path": p, "where": w,
+                  "matched": m} for p, w, m in repo_hits] +
+                [{"type": "task", "id": i, "title": t,
+                  "matched": m} for i, t, m in task_hits])
+            if topic_hits:
+                print(json.dumps({"blocked": True, "usage_guard": info,
+                                  "liveness_guard": live_info,
+                                  "pause_guard": pause_info,
+                                  "reason": "topic already exists, "
+                                            "dispatch blocked",
+                                  "topic_hits": topic_hits},
+                                 ensure_ascii=False))
+                for h in topic_hits:
+                    if h["type"] == "repo":
+                        print(f"同主题脚本已存在：{h['path']}（{h['where']}）"
+                              f"命中：{'、'.join(h['matched'])}",
+                              file=sys.stderr)
+                    else:
+                        print(f"近 30 天已有同主题任务：#{h['id']} "
+                              f"《{h['title']}》"
+                              f"命中：{'、'.join(h['matched'])}",
+                              file=sys.stderr)
+                raise SystemExit(6)
+        orig_title_len = len(title)
+        title, body, title_truncated = prepare_title_body(title, body)
+        title_info = {"title_truncated": title_truncated}
+        if title_truncated:
+            title_info["title_warning"] = (
+                f"警告：标题共 {orig_title_len} 字，超 300 字上限，"
+                f"已截断到 {TITLE_MAX_LEN} 字；完整标题已追加进正文开头")
+        # 任务 #573：派发调用经 create_task，超时/响应丢失时自动
+        # 读回确认（已建出则正常退出不重复建，未建出/读回失败则
+        # exit 1）。守门与标题截断均在上方、保持不变。
+        # 任务 #590：派发调用全量日志留存——调用前读一次 headSeq、
+        # 调用后读一次，调用经过（含超时读回确认）追加进本地
+        # dispatch-transcript.jsonl；读不到 headSeq 记 null、
+        # 日志写失败都不阻塞派发、不改退出码与输出。
+        dispatch_started = datetime.now(timezone.utc)
+        head_before = read_head_seq()
+        transcript = {"confirm_attempts": []}
+        create_exit = None
+        try:
+            created = create_task(title, body, assignee,
+                                  since=dispatch_started,
+                                  transcript=transcript)
+        except SystemExit as ex:
+            create_exit = ex
+            created = None
+        head_after = read_head_seq()
+        append_transcript({
+            "at": dispatch_started.isoformat().replace("+00:00", "Z"),
+            "command": "task",
+            "args": {"assignee": assignee, "title": title,
+                     "title_truncated": title_truncated,
+                     "body": body, "deliverables": deliverables,
+                     "forced": force},
+            "outcome": transcript.get("outcome") or (
+                "error" if create_exit is not None else "created"),
+            "task_id": transcript.get("task_id"),
+            "status": transcript.get("status"),
+            "create_response": transcript.get("create_response"),
+            "dispatch_error": transcript.get("dispatch_error"),
+            "confirm_attempts": transcript.get("confirm_attempts", []),
+            "manual_check_hint": transcript.get("manual_check_hint"),
+            "head_seq_before": head_before,
+            "head_seq_after": head_after,
+        })
+        if create_exit is not None:
+            raise create_exit
+        print(json.dumps({"guard": info, "liveness": live_info,
+                          "pause_guard": pause_info, "forced": force,
+                          "deliverables_checked": deliverables,
+                          **title_info} | created, ensure_ascii=False))
+    else:
+        raise SystemExit("usage: fleet_send.py msg|task [--force] [--deliverables <路径,...>] ...")
+
+
+if __name__ == "__main__":
+    main(sys.argv)
