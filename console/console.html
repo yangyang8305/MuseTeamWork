@@ -62,6 +62,9 @@ a{color:var(--accent)}
 .page-grid{display:grid;gap:16px;align-items:start}
 .panel{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-card);padding:16px 16px;min-width:0}
 .panel-title{font-size:16px;font-weight:500;margin:0 0 12px}
+/* #782 用量页「最近动态」分页后每页 20 条：列表行距收紧（仅 #events 内），
+   一页完整进 1350 高度预算；行高与字号不变，只减行内边距。 */
+#events .line-item{padding:4px 0}
 /* #755 总览「最近动态」默认折叠：标题本身就是开关，复用现有卡片字号/配色（--text-2 辅助色、--accent 焦点色），不引入新配色 */
 .fold-toggle{background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:8px}
 .fold-toggle:hover .fold-toggle__label{text-decoration:underline}
@@ -654,7 +657,7 @@ canvas.chart{width:100%;display:block}
               <button class="btn" id="ws-clean-cancel">取消</button></div>
             </section>
             <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
-            <section class="panel panel--wide"><h2 class="panel-title">最近动态</h2><div id="events">—</div></section>
+            <section class="panel panel--wide"><h2 class="panel-title">最近动态</h2><div id="events">—</div><div id="events-pager" class="pager" style="margin-top:8px"></div></section>
           </div>
         </div>
 
@@ -875,9 +878,25 @@ function zhSummary(e){
 function eventLine(e){
   return `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(zhSummary(e))}</div>`;
 }
+/* #782 用量页「最近动态」分页：每页 20 条；翻页状态存模块变量，主刷新
+   重渲染不重置（v92 该列表无筛选控件，翻页即当前浏览状态）；总览折叠列表不变。 */
+let eventsPage = 0;
+const EVENTS_PAGE_SIZE = 20;
+function renderEventsPager(total, pages){
+  const box = $('events-pager');
+  if (!box) return;
+  if (total <= EVENTS_PAGE_SIZE) { box.innerHTML = ''; return; }
+  box.innerHTML = `<button class="btn" id="events-prev" ${eventsPage <= 0 ? 'disabled' : ''}>上一页</button><span class="text-dim">第 ${eventsPage + 1} / ${pages} 页（共 ${total} 条）</span><button class="btn" id="events-next" ${eventsPage >= pages - 1 ? 'disabled' : ''}>下一页</button>`;
+  $('events-prev').onclick = () => { if (eventsPage > 0) { eventsPage--; renderEvents(); } };
+  $('events-next').onclick = () => { if (eventsPage < pages - 1) { eventsPage++; renderEvents(); } };
+}
 function renderEvents(){
   const all = state.events.slice().reverse();
-  $('events').innerHTML = all.slice(0, 60).map(eventLine).join('') || '<span class="text-dim">无</span>';
+  const pages = Math.max(1, Math.ceil(all.length / EVENTS_PAGE_SIZE));
+  if (eventsPage > pages - 1) eventsPage = pages - 1;
+  if (eventsPage < 0) eventsPage = 0;
+  $('events').innerHTML = all.slice(eventsPage * EVENTS_PAGE_SIZE, (eventsPage + 1) * EVENTS_PAGE_SIZE).map(eventLine).join('') || '<span class="text-dim">无</span>';
+  renderEventsPager(all.length, pages);
   const ov = $('ov-events');
   if (ov) ov.innerHTML = all.slice(0, 80).map(eventLine).join('') || '<span class="text-dim">无</span>';
   const cnt = $('ov-events-count');
@@ -1067,6 +1086,47 @@ function diagnosisSnapshotsHtml(d){
   }).join('');
   return head + `<div class="diag-snap-list">${rows}</div>` + (snaps.length > 10 ? `<div class="text-dim" style="margin-top:8px">另有 ${snaps.length - 10} 份快照未列出</div>` : '') + '</div>';
 }
+/* #782 成员详情页区块折叠：次要区块默认收起，只留标题行；展开后内容与
+   基线逐行一致（折叠只包一层 [data-fold-body]，不改动块内 HTML，标题改
+   用既有 .fold-toggle 开关，与 #755 总览「最近动态」同款）。
+   折叠态存模块变量，重渲染（主刷新/切页回来）后保持。 */
+const MEMBER_FOLD_SECONDARY = ['头像', 'SOUL', '浏览器试点', '已完成的任务', '最近消息', '用量历史曲线', '心跳时间线', '停滞诊断快照'];
+const memberFoldOpen = new Set();
+function applyMemberFold(){
+  const box = $('member-detail');
+  if (!box) return;
+  box.querySelectorAll('.detail-block').forEach((blk) => {
+    const h = blk.querySelector(':scope > h3.sub-title');
+    if (!h) return;
+    // 标题可能带计数后缀（如「已完成的任务（12）」），按前缀认领，键用短名。
+    const rawTitle = h.textContent.trim().replace(/^▸\s*/, '');
+    const title = MEMBER_FOLD_SECONDARY.find((n) => rawTitle === n || rawTitle.startsWith(n + '（')) || null;
+    if (!title) return;
+    let body = blk.querySelector(':scope > [data-fold-body]');
+    if (!body) {
+      body = document.createElement('div');
+      body.setAttribute('data-fold-body', title);
+      while (h.nextSibling) body.appendChild(h.nextSibling);
+      blk.appendChild(body);
+      const btn = document.createElement('button');
+      btn.className = 'fold-toggle';
+      btn.setAttribute('data-fold-toggle', title);
+      btn.innerHTML = '<span class="fold-toggle__chev" aria-hidden="true">▸</span><span class="fold-toggle__label"></span>';
+      btn.querySelector('.fold-toggle__label').textContent = rawTitle;
+      btn.onclick = () => {
+        if (memberFoldOpen.has(title)) memberFoldOpen.delete(title);
+        else memberFoldOpen.add(title);
+        applyMemberFold();
+      };
+      h.textContent = '';
+      h.appendChild(btn);
+    }
+    const open = memberFoldOpen.has(title);
+    body.hidden = !open;
+    const btn = blk.querySelector('[data-fold-toggle]');
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+}
 function renderMemberDetail(d, prof, soul){
   const m = d.member || {};
   const tasks = d.tasks || {};
@@ -1132,6 +1192,7 @@ function renderMemberDetail(d, prof, soul){
   if (soulDispBtn) soulDispBtn.onclick = () => dispatchSoul(m.name || detailMember);
   const dpBtn = $('dp-toggle');
   if (dpBtn) dpBtn.onclick = () => toggleDispatchPause(m.name || detailMember, !m.dispatchPaused);
+  applyMemberFold();
 }
 $('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
