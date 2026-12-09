@@ -3179,3 +3179,22 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 15%（asof 2026-12-08 08:12 任务 620 回报）、worker-02 13%（asof 2026-12-08 08:18 任务 622 回报）；轮末 usage_freshness.py 实测三号均新鲜，stale_members 空，但两号 asof 已约 23.9 小时、接近 24 小时线，过期后由控制台自动催报处理。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 08:49–09:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v125.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v126.md 清单。
+- 本机 VM 本轮初又重启过（uptime 8 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）8/9：④ 用量新鲜度 FAIL（worker-01/02 asof 超 24 小时，age 24.65/24.55 小时），其余 8 项 PASS：headSeq 4963，任务 688（open 0、done 612、cancelled 76），控制台 seq 4963 与中转一致，告警 2 条 warning、0 critical，待审 pending 2（#687/#688）。
+- 轮次开头验收（上一轮 07:49 派出的任务均已在上轮内过审；本轮开头核对 #687/#688）：控制台自动催报（用量超 24 小时未更新）建出的用量自报任务，worker-01 35%（消息 #799）、worker-02 27%（消息 #800），数字与任务完成一致；台账已手工更新（console/usage.json members 行＋history 第 26/27 个点）并同步 A7A（两边 sha d2003a1a… 一致）；现网 /api/state 显示 35%/27%，告警更新为用量突增 15→35、13→27 两条 warning；控制台评审 200 过审。轮初④ FAIL 随台账更新闭合。
+- 本轮新派两件（守门均通过）：
+  - #689（冒烟，worker-02）：约 40 秒内完成；源文件 smoke-20261209i.txt（38 字节，sha256 e8b00d67…），回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（65 字节，sha256 dbf38bb1…），源文件未改动；控制台评审 200 过审。
+  - #690（用量自报回执自动写回台账，worker-01）：本轮新提功能，见下；基线共享区 console/server-v75.mjs.b64（267904 字节，sha256 325f6721…，即现网 v75，总管已核对 A7A live 一致）；领取后进行中，验收交下一轮开头。
+- 本轮新功能推进一项：队列「用量自报回执自动写回台账」#690 已派（新提即本项；根因：自动催报只建任务不写回台账，#687/#688 回报后 40 分钟台账仍是旧值 15%/13%，须总管手工更新；修法：定时器节拍内扫描最近完成的 console 建用量自报任务，解析回报消息写回 usage.json，asof 新于台账才写，解析失败只记日志）。
+- 本轮核对闭合两条漏改的缺陷复选框（见 PRODUCT.md 缺陷清单）：① 成员同一消息三连发——#588 折叠已随控制台 v66 上线，现网 console/console.html 与 A7A live 文件 sha256 a1b6e99a… 一致、foldInboxMessages 在列并被 renderInbox 调用；上线后收件箱未再出现同文三连发（最新消息 #796–#801 无重复）；注：仓库根 console.html 是 12 月 2 日旧基线，不含该函数， live 文件以 console/console.html 为准。② fleet_send.py 派发参数防串位——修法已随 #628 落地并于 2026-12-08 10:49 轮过审；tests/test_fleet_send_arg_guard.py 总管独立复跑 8/8，#672 首派即被防串位拦下，现网生效。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 首跑 767 项、766 过 1 失败（test_run_tests_timeout_detection 的 test_timeout_does_not_block_later_suites，全套负载下时序偶发，同 2026-12-08 15:49 轮与 07:49 轮同款；重跑 767/767 全过，83.9 秒）；node-verify 408/408（25.9 秒）；tests-stubs 446/446 全过（156.8 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（全套跑完后，不并行写）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0（复核前 24 个未核实项取回解码后定性为相同）、相同 195；新增 63 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：23:57:56Z bus 468.8ms、mcp 191.9ms、console 814.0ms、connect_tls 276.9ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增 15→35、13→27），0 critical，不推邮件。
+- 待审队列：pending 0（#687/#688/#689 已过审）；#690 进行中，验收交下一轮。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 690，open 1（#690 claimed），done 613，cancelled 76。headSeq 4974；控制台 seq 4974 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 35%（asof 2026-12-08 23:15 任务 687 回报）、worker-02 27%（asof 2026-12-08 23:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过：④ 用量新鲜度 PASS（三号 age 18.77/9.81/9.76 小时，stale 空），轮初④ FAIL 随台账更新闭合。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
