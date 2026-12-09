@@ -3301,3 +3301,32 @@
 - 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 考察（2026-12-09 13:49–13:5x JST，fleet-build-watch 轮，当日考察轮）
+
+- 本轮是当日考察轮（第一个 13:00 JST 之后开始、且当日尚无考察轮记录的轮次）：不写代码、不派开发任务、不部署；轮初遗留验收、待审清理与 round_check 照常；真实冒烟与全套测试不强制（无代码变更）。
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v130.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v131.md 清单。
+- 本机 VM 本轮初又重启过（uptime 约 1 小时），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（PASS，ssh ok）。
+- 轮初 round_check2（#544 版）9/9 全过：headSeq 5111，任务 704（open 0、done 628、cancelled 76），控制台 seq 5111 与中转一致，告警 1 条 warning、0 critical，待审 pending 0。轮初遗留验收：无新完成任务（12:49 轮末状态未变）。
+- 考察主题：同类产品功能对照（多智能体与运维控制台类产品）。来源 4 组 8 个链接：
+  - LangSmith 2026-12 更新日志（https://releases.sh/langchain/langsmith）：停止的运行标 cancelled 而非 error、轨迹树分页加载、工具策略可按工作区或成员范围拦截或要求审批、项目响应返回 total_cost/prompt_cost/completion_cost 数值、仪表盘图表构建器、Insights Agent 定时报告、Slack 告警目标。
+  - LangChain/LangGraph 2026 晚期新变化（https://www.developersdigest.tech/blog/langchain-langgraph-whats-new-2026）：按调用人工审批、节点超时与错误处理、Trajectories 跨主成员与子成员的按时间会话视图、统一成员记录（有名 owner 与全局唯一 ID）。
+  - CrewAI 2026 评测（https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：控制台在执行路径上实时追踪每次 LLM／工具／记忆调用并完整成本核算、人工审批门、RBAC 与不可变审计轨迹、PII 脱敏运行时钩子、Discovery 按 effort／value／readiness 排自动化机会、生产运行转训练数据的持续优化飞轮；另记成员循环卡死是常见失败模式。
+  - Letta ADE（https://toolspotter.co/tool/letta-ai，https://www.hivebook.wiki/wiki/letta-stateful-agent-server-with-memory-blocks-sleep-time-compute）：记忆块（persona／human／task 等结构化块，成员可自行改写）、休眠期整理（空闲时后台成员归纳记忆）、成员是有状态服务、.af 便携成员文件。
+  - builderz-labs mission-control（https://www.x-cmd.com/install/mission-control/，https://www.promptquorum.com/power-local-llm/mission-control-review）：32 面板自托管仪表盘、六列看板（inbox→assigned→in progress→review→quality review→done）拖放、任务卡评论串内直接拉起子成员、安装前自动安全扫描（提示注入、凭证泄漏、数据外泄）与输出密钥检测、成员自动发现、按模型分成本追踪。
+  - openswarm（https://prompts.brightcoding.dev/blog/openswarm-aiopenswarm-local-dashboard-for-parallel-ai-coding-agents）：空间画布并行成员管理、统一人工审批队列、消息分支（改写旧消息分叉对话）、git worktree 隔离并行成员、按会话实时美元成本。
+  - OpenClaw Control UI 对比（https://www.betterclaw.io/blog/openclaw-mission-control）：内置 Control UI 含成员名册、子任务页、全部成员会话与用量视图、可钉选会话仪表盘小组件。
+- 新增 10 条进 PRODUCT.md「均衡迭代清单」，均与已有项和已完成项查重通过（「串内」「自动重试」「审批门」三处命中均为不同东西：串内回复、断线重试、评审写回）：
+  - 功能 4：任务模板版本管理与回滚、成员能力标签与派活匹配、讨论串内直接派活、任务级用量增量归因。
+  - 可靠性与缺陷 1：任务失败自动重试（可配次数与退避，history 记 retry）。
+  - 性能 1：控制台增量刷新（/api/state 差量或 SSE）。
+  - 测试 1：现网 CDP 冒烟脚本进全套常跑。
+  - 安全与权限 2：高风险任务执行前审批门、共享工作区写入内容密钥扫描告警。
+  - 文档与接入 1：新号接入后自动自检报告。
+  - UI 0 条（当日 UI 已满 6/6，考察轮按规矩补 UI 以外类别）。每条均写明类别、一句说明、一条可核对的验收标准与来源链接。
+- 频道讨论 #806（algorithms，「全套测试怎么更快、更稳」）：步骤 2（互评）与步骤 3（结论汇总）截至本轮仍未发；讨论进行中，不催，等成员自主推进。
+- 当日类别计数（轮末，未变——考察轮不产生完成数）：UI 6/6、功能 3、可靠性与缺陷 7、测试 1、文档与接入 1、性能 0、安全与权限 0。
+- 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。轮末 round_check2（#544 版）9/9 全过。
+- 告警邮件：无 critical，不推邮件（现网 /api/alerts 1 条 warning，0 critical）。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

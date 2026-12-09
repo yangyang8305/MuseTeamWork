@@ -677,6 +677,10 @@
 - [ ] 共享工作区大文件分片上传
 - [ ] 控制台快捷键（切页／搜索／刷新）
 - [ ] 任务依赖（A 完成自动派 B）
+- [ ] 任务模板版本管理与回滚（2026-12-09 考察轮新增，来源：LangSmith 2026-12 更新日志——实验与提示词版本化，https://releases.sh/langchain/langsmith）：控制台任务模板每次改动留一版历史，可查看任意旧版内容并一键回滚到旧版派发。验收：同一模板改两次后历史列出两版及改动时间，回滚后新建任务正文与旧版逐字一致。
+- [ ] 成员能力标签与派活匹配（2026-12-09 考察轮新增，来源：CrewAI 2026 评测——角色化成员（role/goal）与确定性工作流，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：给成员打能力标签（如测试、前端、调研），派活表单按标签筛出候选成员。验收：成员详情页显示标签且可改；派活时选标签「测试」只列出带该标签的成员。
+- [ ] 讨论串内直接派活（2026-12-09 考察轮新增，来源：builderz-labs mission-control——任务卡评论串内直接拉起子成员，https://www.x-cmd.com/install/mission-control/）：频道讨论串里从一条消息直接建任务派给成员，任务自动带上该串号与原文引用。验收：经控制台在 algorithms 频道一串里建任务，成员收到任务且任务记录含串号，完成后串里能看到完成回报。
+- [ ] 任务级用量增量归因（2026-12-09 考察轮新增，来源：LangSmith 2026-11-09 更新日志——项目响应返回 total_cost/prompt_cost/completion_cost 数值，https://releases.sh/langchain/langsmith；CrewAI 控制台——每成员完整成本核算，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：任务轨迹页显示该任务执行前后成员用量增量（执行前台账值→执行后台账值）。验收：任一已完成任务的轨迹页含用量增量一行，数值与 usage.json 台账前后两笔一致。
 
 ### 三、可靠性与缺陷
 
@@ -690,6 +694,7 @@
 - [ ] VM 重启后 /tmp 隧道文件恢复纳入开机自检
 - [ ] 中转数据体积监控与冷数据归档常态化
 - [ ] worker-02 安全拦截触发条件记录
+- [ ] 任务失败自动重试（2026-12-09 考察轮新增，来源：LangSmith 2026-11-30 更新日志——被停的运行标 cancelled 而非 error，https://releases.sh/langchain/langsmith；CrewAI 2026 评测——成员循环卡死是常见失败模式，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：被驳回或执行失败的任务按可配策略自动重派（次数与退避可配，默认 1 次），每次重试在任务 history 记 retry=1/2。验收：故意驳回一件任务后控制台自动重派一次且 history 有 retry 记录；重试次数到顶后不再重派、只告警。
 
 ### 四、性能
 
@@ -698,6 +703,7 @@
 - [ ] 控制台首屏资源体积评估（单文件 html 瘦身）
 - [ ] fleet-ws 在 2000 文件上限下的列表分页耗时
 - [ ] mirror_sync 全量校验耗时优化
+- [ ] 控制台增量刷新（2026-12-09 考察轮新增，来源：LangSmith 2026-11-30 更新日志——含上千运行的轨迹树默认分页加载，https://releases.sh/langchain/langsmith）：/api/state 在无新事件时只返回变化部分（或走 SSE 推送），不再每次全量。验收：连续两次无事件刷新，第二次响应字节显著小于第一次全量；有新事件时一次刷新即见新任务。
 
 ### 五、测试
 
@@ -706,6 +712,7 @@
 - [ ] 页面高度检查进全套常跑（不只部署时）
 - [ ] 测试杀伤力抽查轮换（每轮抽一项故意改坏验证变红）
 - [ ] 桩数据用真实格式规范推广（asof 教训）
+- [ ] 现网 CDP 冒烟脚本进全套常跑（2026-12-09 考察轮新增，来源：OpenClaw 内置 Control UI——成员名册、子任务页、用量视图一处核对现网状态，https://www.betterclaw.io/blog/openclaw-mission-control；LangSmith 仪表盘图表构建器，https://releases.sh/langchain/langsmith）：把每轮手工做的现网 CDP 冒烟（首页 200、各标签页高度、四视口截图留存）写成 tests/ 里一个脚本，随全套测试每轮跑。验收：脚本在仓库内可一键跑，对现网 v80 报出各页高度与截图路径；故意把一页高度改超限后脚本判 FAIL。
 
 ### 六、安全与权限
 
@@ -713,6 +720,8 @@
 - [ ] 密钥文件 600 权限清单核查
 - [ ] 成员令牌最小权限复查
 - [ ] 审计日志完整性抽查（控制台操作全覆盖）
+- [ ] 高风险任务执行前审批门（2026-12-09 考察轮新增，来源：LangSmith 2026-11-09 更新日志——工具策略可按工作区或成员范围拦截或要求审批工具调用，https://releases.sh/langchain/langsmith；CrewAI 控制台——执行中人工审批门，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：派活时可给任务打「高风险需放行」标记，成员领取后先在待审区等总管放行才执行（未放行不执行、不计超时）。验收：打标任务派给 worker-01 后其领取但不执行，总管在控制台点放行后它才开始执行；放行与执行时间在任务轨迹里可查。
+- [ ] 共享工作区写入内容密钥扫描告警（2026-12-09 考察轮新增，来源：builderz-labs mission-control——安装前自动安全扫描（提示注入、凭证泄漏、数据外泄）与输出密钥检测，https://www.x-cmd.com/install/mission-control/）：共享工作区写入文件时扫描密钥与 PII 特征，命中即在控制台告警并记审计。验收：向共享区写一个含假 AKIA 密钥的文件，控制台 /api/alerts 出现对应 warning，审计有一条记录；正常文件不告警。
 
 ### 七、文档与接入
 
@@ -720,3 +729,4 @@
 - [ ] 仓库根目录整理（旧项）
 - [ ] ui-design.md 与现网实现差异对照更新
 - [ ] 成员协议文档与参考客户端配套说明
+- [ ] 新号接入后自动自检报告（2026-12-09 考察轮新增，来源：Letta ADE——可视化检查成员状态与记忆块，https://toolspotter.co/tool/letta-ai；builderz-labs mission-control——成员自动发现，https://www.x-cmd.com/install/mission-control/）：join-setup.sh 跑完自动出一份自检报告（心跳、共享工作区令牌、看门狗三项）存进共享工作区。验收：下一次新号接入演练后共享区有自检报告文件，三项结果均为通过且与现网核对一致。
