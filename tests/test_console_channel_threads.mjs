@@ -7,11 +7,13 @@
 // to==="*"；直发消息 to===人名不是频道帖，必须排除。
 //
 // 用法（被测模块在 tests/ 上一级；仓库布局默认测版本化文件
-// server-v84.mjs，即 #722 落地版；共享区布局可用 STATE_MODULE
-// 指回 ../server.mjs）：
+// server-v87.mjs，即 #741 落地版——#741 给串摘要与整串视图加了
+// lastActivityAt 与 stale 两字段，本文件 4 处期望已同步到新形状；
+// 仓库根 server.mjs 是 12 月 3 日钉住的旧版共享夹具，绝不覆盖；
+// 共享区布局可用 STATE_MODULE 指回 ../server.mjs）：
 //   node --test tests/test_console_channel_threads.mjs
-// 换被测模块（同套测试跑 v83 基线，应失败——基线无新导出）：
-//   STATE_MODULE=../server-v83.mjs node --test tests/test_console_channel_threads.mjs
+// 换被测模块（同套测试跑 v85 基线，应失败——基线无新字段，4 处期望对不上）：
+//   STATE_MODULE=../server-v85.mjs node --test tests/test_console_channel_threads.mjs
 // 测试只调导出的纯函数与编排函数，bus 全部用桩，不碰真实中转。
 // 被测模块按 #711 同款做法复制进临时目录再导入：DIR 指向临时目录，
 // 与运行位置无关；其兄弟 import ./server-usage-nudge-writeback.mjs
@@ -25,7 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const MODULE_URL = new URL(process.env.STATE_MODULE || "../server-v84.mjs", import.meta.url);
+const MODULE_URL = new URL(process.env.STATE_MODULE || "../server-v87.mjs", import.meta.url);
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "console-channel-threads-722-"));
 fs.copyFileSync(fileURLToPath(MODULE_URL), path.join(TMP, "server-under-test.mjs"));
 fs.writeFileSync(path.join(TMP, "server-usage-nudge-writeback.mjs"),
@@ -37,7 +39,15 @@ const {
   summarizeChannelThread,
   listChannelThreads,
   getChannel,
+  isThreadStale,
 } = await import(pathToFileURL(path.join(TMP, "server-under-test.mjs")).href);
+
+// 任务 #741：串摘要与整串视图新增 lastActivityAt 与 stale 两个字段；
+// stale 与运行时间有关（夹具末条在 2026-12-09，距今不足 24 小时为 false，
+// 超 24 小时后为 true），期望值用被测模块的 isThreadStale 现算，不写死。
+// 旧服务端无此导出时 isThreadStale 为 undefined，staleOf 回 false，
+// deepEqual 仍因缺字段而失败（杀伤力保留）。
+const staleOf = (t) => (typeof isThreadStale === "function" ? isThreadStale(t) : false);
 
 // 桩 bus：按工具名分发到 handlers，记下每次调用（工具名与参数原文）。
 function stubBus(handlers) {
@@ -134,6 +144,8 @@ test("串列表：algorithms 回串列表且含 806（标题/首末时间/消息
     title: "全套测试怎么更快、更稳",
     firstAt: "2026-12-09T01:43:22.003Z",
     lastAt: "2026-12-09T01:44:58.957Z",
+    lastActivityAt: "2026-12-09T01:44:58.957Z",
+    stale: staleOf("2026-12-09T01:44:58.957Z"),
     count: 3,
   });
   // 直发消息 900 与 general 串 100 不属于 algorithms；幽灵根 999 被跳过。
@@ -152,6 +164,8 @@ test("串列表：console-e2e 回串列表且含 838（标题/首末时间/消�
     title: "频道讨论端到端验证",
     firstAt: "2026-12-09T07:56:45.266Z",
     lastAt: "2026-12-09T08:13:52.832Z",
+    lastActivityAt: "2026-12-09T08:13:52.832Z",
+    stale: staleOf("2026-12-09T08:13:52.832Z"),
     count: 6,
   } ]);
 });
@@ -169,6 +183,8 @@ test("分发：带 thread 经 getChannel 仍回整串（readChannelThread 行为
   assert.deepEqual(await getChannel("algorithms", "806", bus), {
     name: "algorithms",
     thread: 806,
+    lastActivityAt: "2026-12-09T01:44:58.957Z",
+    stale: staleOf("2026-12-09T01:44:58.957Z"),
     messages: [
       { id: 806, from: "chovy", body: "全套测试怎么更快、更稳", at: "2026-12-09T01:43:22.003Z" },
       { id: 807, from: "worker-01", body: "我先看一眼", at: "2026-12-09T01:44:10.000Z" },
@@ -214,7 +230,9 @@ test("串摘要：多行标题只取首行（去空白），空标题回空串",
   ] };
   assert.deepEqual(summarizeChannelThread("algorithms", 806, view), {
     thread: 806, title: "首行标题",
-    firstAt: "2026-12-09T01:43:22.003Z", lastAt: "2026-12-09T01:44:10.000Z", count: 2,
+    firstAt: "2026-12-09T01:43:22.003Z", lastAt: "2026-12-09T01:44:10.000Z",
+    lastActivityAt: "2026-12-09T01:44:10.000Z",
+    stale: staleOf("2026-12-09T01:44:10.000Z"), count: 2,
   });
   const emptyTitle = { name: "algorithms", thread: 806, messages: [
     { id: 806, from: "chovy", body: "   \n正文", at: "2026-12-09T01:43:22.003Z" },

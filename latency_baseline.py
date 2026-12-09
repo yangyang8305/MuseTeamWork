@@ -14,7 +14,8 @@ traced to the segment that grew:
   host through the proxy: the proxy ``CONNECT`` handshake, plus the TLS
   handshake when the relay URL is ``https`` (plain ``http`` targets have
   no TLS step, so this is the CONNECT time alone). Measured with separate
-  probes (same sample count) against the relay host.
+  probes (same sample count) against the relay host. Floored at 0.1 ms,
+  like ``mcp_ms``, so the segment stays positive after rounding.
 - ``mcp_ms`` — median MCP call time inside the tunnel: ``bus_ms`` minus
   ``connect_tls_ms``, floored at 0.1 ms so the segment stays positive.
 - ``console_http_ms`` — median console ``GET /api/state`` time; the same
@@ -272,7 +273,12 @@ def measure_connect_tls_ms(proxy_url, target_url, count=SAMPLES, timeout=30):
                 except OSError:
                     pass
         samples.append((time.perf_counter() - start) * 1000.0)
-    return median_ms(samples)
+    # Floor at SEGMENT_FLOOR_MS: a loopback CONNECT median can be under
+    # 0.05 ms and would round to 0.0 in the record, breaking the
+    # "segments stay positive" invariant the end-to-end test asserts
+    # (2026-12-09: test_run_end_to_end_stub flaked 5/12 parallel runs
+    # with connect_tls_ms 0.0; same flake seen 2026-12-06/07/08 rounds).
+    return max(median_ms(samples), SEGMENT_FLOOR_MS)
 
 
 def split_bus_segments(bus_ms, connect_tls_ms):

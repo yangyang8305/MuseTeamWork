@@ -269,6 +269,17 @@ class LatencyBaselineTest(unittest.TestCase):
             count=3, timeout=5)
         self.assertGreater(value, 0)
 
+    # 14b. CONNECT probe is floored at SEGMENT_FLOOR_MS: a loopback
+    # median under 0.05 ms must not round to 0.0 in the record
+    # (2026-12-09: test_run_end_to_end_stub flaked 5/12 parallel runs
+    # with connect_tls_ms 0.0 before the floor was added).
+    def test_measure_connect_floored(self):
+        for _ in range(5):
+            value = lb.measure_connect_tls_ms(
+                None, f"http://127.0.0.1:{self.port}/mcp",
+                count=5, timeout=5)
+            self.assertGreaterEqual(value, lb.SEGMENT_FLOOR_MS)
+
     # 15. CONNECT probe through a proxy returns a positive median
     def test_measure_connect_via_proxy(self):
         with ConnectProxyServer(("127.0.0.1", 0),
@@ -349,11 +360,20 @@ class LatencyBaselineTest(unittest.TestCase):
             output = buf.getvalue()
             first = json.loads(output.splitlines()[0])
             self.assertEqual(first["regression"], ["bus_ms", "console_ms"])
+            # The named bus segment is whichever segment measured larger
+            # in this run; on loopback both are sub-millisecond noise and
+            # either can win (2026-12-09: hard-coding "mcp_ms" flaked
+            # 2/12 parallel runs once connect_tls_ms was floored at 0.1).
+            # The fixed mapping itself is covered by test_regression_segments.
+            expected_bus = ("connect_tls_ms"
+                            if first["connect_tls_ms"]
+                            >= first["mcp_ms"]
+                            else "mcp_ms")
             self.assertEqual(first["regression_segments"]["bus_ms"],
-                             "mcp_ms")
+                             expected_bus)
             self.assertEqual(first["regression_segments"]["console_ms"],
                              "console_http_ms")
-            self.assertIn("segment: mcp_ms", output)
+            self.assertIn(f"segment: {expected_bus}", output)
             self.assertIn("segment: console_http_ms", output)
 
     # 20. sampling failure at the connect step exits non-zero, appends

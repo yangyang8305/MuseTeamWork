@@ -19,6 +19,12 @@
 //   console-agent-token.txt），不另存 chovy 令牌。中转把 from 记为 agent
 //   参数值；现网归属以总管下一轮部署端到端验证为准。只改频道相关处，
 //   不动其他接口；不部署。
+// 任务 #741：频道讨论串停滞提醒服务端（见 STALE_THREAD_HOURS、
+//   isThreadStale、channelThreadActivity、summarizeChannelThread 与
+//   computeAlertsFromData 内 thread-stale 一段）：串摘要与整串视图加
+//   stale 与 lastActivityAt；/api/alerts 对停滞串出一条 warning
+//   （kind thread-stale，指纹 warning:thread-stale:<频道>:<串号>）。
+//   只动停滞提醒相关处，不动其他告警逻辑；不部署。
 // 任务 #706：高风险任务执行前审批门（见 buildGateListFromData 与
 //   GET /api/gate、POST /api/gate/:id/release）。fleet_send.py --high-risk
 //   建任务时在正文头加「【高风险·待放行】」标记（只放正文，不放标题，
@@ -2204,6 +2210,10 @@ const SILENT_MS = 40 * 60 * 1000;
 const STUCK_MS = 30 * 60 * 1000;
 const QUEUED_MS = 15 * 60 * 1000;
 const LEASE_WARN_MS = 30 * 60 * 1000;
+// 任务 #741：频道讨论串停滞阈值（小时）：串内最后一条消息距今超此时
+// 判停滞；频道串摘要（summarizeChannelThread / buildChannelThreadView）
+// 与 /api/alerts 的 thread-stale 告警共用此一处常量，不在别处另写 24。
+const STALE_THREAD_HOURS = 24;
 // 任务 #309：只算当前告警集，不写历史（供 buildAlerts 与主动采样共用）。
 // 任务 #639：computeAlerts 抽成 computeAlertsFromData(d, usage)（纯函数，
 // 只算不读），同步 computeAlerts() 保持原行为（读快照）；新增
@@ -2293,6 +2303,26 @@ function computeAlertsFromData(d, usage) {
         alerts.push({ level: "warning", kind: "lease-expiring", agent: t.claimedBy || t.assignee,
           title: `任务 #${t.id} 租约 ${Math.max(0, Math.round((Date.parse(t.claimExpiresAt) - now) / 60000))} 分钟后过期`,
           detail: `${t.title}，领取者 ${t.claimedBy || t.assignee}`, at: t.claimExpiresAt });
+    }
+  }
+  // 任务 #741：频道讨论串停滞——d.messages 里每串最后活动时间距今超
+  // STALE_THREAD_HOURS 小时，出一条 warning（kind thread-stale，含频道、
+  // 串号、最后活动时间、静默小时数）。指纹带频道名与串号（如
+  // warning:thread-stale:algorithms:806，见 alertFingerprint 的 #716
+  // 口径：自带 fingerprint 直接用）；每次计算都从消息重算，串里有新回复
+  // 后下一次计算即不再停滞，不依赖清除记录。只读 d.messages，不改其他
+  // 告警逻辑。
+  for (const t of channelThreadActivity(d.messages || [])) {
+    const lastMs = Date.parse(t.lastActivityAt);
+    const silentMs = now - lastMs;
+    if (silentMs > STALE_THREAD_HOURS * 3600 * 1000) {
+      const silentHours = Math.floor(silentMs / 3600000);
+      alerts.push({ level: "warning", kind: "thread-stale", agent: "console",
+        channel: t.channel, thread: t.thread, lastActivityAt: t.lastActivityAt, silentHours,
+        fingerprint: `warning:thread-stale:${t.channel}:${t.thread}`,
+        title: `频道「${t.channel}」讨论串 #${t.thread} 已静默 ${silentHours} 小时`,
+        detail: `最后活动 ${t.lastActivityAt}，超 ${STALE_THREAD_HOURS} 小时无新回复`,
+        at: t.lastActivityAt });
     }
   }
   // 任务 #640：共享区文件数配额告警——files 段条目数达上限 80% 时 warning、
@@ -3779,6 +3809,45 @@ const CHANNEL_NAME_MAX = 100; // 频道名上限（字符）
 const CHANNEL_TITLE_MAX = 200; // 串标题上限（字符）
 const CHANNEL_BODY_MAX = 100000; // 串正文/回复上限（字符）
 const CHANNEL_INVITE_MAX = 50; // 一次发串最多邀请人数
+// 任务 #741：串是否停滞——最后活动时间距今超 STALE_THREAD_HOURS 小时。
+// lastActivityAt 非法或缺失时不判停滞（无活动记录不等于停滞）。
+function isThreadStale(lastActivityAt, now = Date.now()) {
+  const t = Date.parse(lastActivityAt || "");
+  if (!t) return false;
+  return now - t > STALE_THREAD_HOURS * 3600 * 1000;
+}
+// 任务 #741：从消息列表按（频道，串号）汇总每串最后活动时间。
+// 根消息特征与 extractChannelThreadRoots 一致（channel 非空、threadId
+// 为空、to "*"，串号即根消息 id）；回复 threadId 指根消息 id，归入同串；
+// 直发消息（to 非 "*" 且 threadId 为空）不是频道串，跳过。
+// lastActivityAt 取该串全部消息 createdAt 的最大值（ISO 原文）；
+// 串内无合法时间时该串不进入结果（判不了停滞也不误报）。
+// 串里有新回复时下一次汇总即取新时间——停滞与否每次重算，不依赖清除记录。
+function channelThreadActivity(messages) {
+  const byKey = new Map();
+  const list = Array.isArray(messages) ? messages : [];
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue;
+    const channel = typeof m.channel === "string" ? m.channel : "";
+    if (!channel) continue;
+    let thread = null;
+    if (m.threadId !== null && m.threadId !== undefined) {
+      const n = Number(m.threadId);
+      if (Number.isFinite(n) && Math.floor(n) >= 1) thread = Math.floor(n);
+    } else if (m.to === "*") {
+      const n = Number(m.id);
+      if (Number.isFinite(n) && Math.floor(n) >= 1) thread = Math.floor(n);
+    }
+    if (!thread) continue;
+    const t = Date.parse(m.createdAt || "");
+    if (!t) continue;
+    const key = JSON.stringify([channel, thread]);
+    const prev = byKey.get(key);
+    if (!prev || t > Date.parse(prev.lastActivityAt))
+      byKey.set(key, { channel, thread, lastActivityAt: m.createdAt });
+  }
+  return [...byKey.values()].sort((a, b) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : a.thread - b.thread));
+}
 function channelNameOk(name) {
   return typeof name === "string" && name.trim().length > 0
     && name.trim().length <= CHANNEL_NAME_MAX
@@ -3806,7 +3875,7 @@ function parseChannelsResponse(res) {
 // createdAt, ...}]}（根消息在首位，其后为回复，时间顺序），转任务书形状
 // {name, thread, messages:[{id, from, body, at}]}。根消息频道与 name
 // 不符、或串为空时返回 null（调用方按 404 处理）。
-function buildChannelThreadView(name, thread, res) {
+function buildChannelThreadView(name, thread, res, now = Date.now()) {
   const msgs = Array.isArray(res?.messages) ? res.messages : [];
   if (!msgs.length) return null;
   const root = msgs[0];
@@ -3818,11 +3887,13 @@ function buildChannelThreadView(name, thread, res) {
     if (ta !== tb) return ta - tb;
     return (Number(a?.id) || 0) - (Number(b?.id) || 0);
   });
-  return { name, thread,
-    messages: sorted.map((m) => ({ id: Number(m?.id) || 0,
-      from: typeof m?.from === "string" ? m.from : "",
-      body: typeof m?.body === "string" ? m.body : "",
-      at: typeof m?.createdAt === "string" ? m.createdAt : "" })) };
+  // 任务 #741：整串视图加最后活动时间与停滞标记（最后一条消息的时间）。
+  const messages = sorted.map((m) => ({ id: Number(m?.id) || 0,
+    from: typeof m?.from === "string" ? m.from : "",
+    body: typeof m?.body === "string" ? m.body : "",
+    at: typeof m?.createdAt === "string" ? m.createdAt : "" }));
+  const lastActivityAt = messages.length ? messages[messages.length - 1].at : "";
+  return { name, thread, lastActivityAt, stale: isThreadStale(lastActivityAt, now), messages };
 }
 // 邀请名单：只要非空字符串成员名，去空白、去重、保序；非数组回 []。
 function channelInviteRecipients(invite) {
@@ -3965,16 +4036,19 @@ function extractChannelThreadRoots(name, messages) {
 // {name, thread, messages:[{id, from, body, at}...]}（已按时间排好）。
 // title 取根消息 body 首行（去空白，空则 ""）；firstAt/lastAt 取排序后
 // 首末条的 at；count 为消息数。view 非法回 null。
-function summarizeChannelThread(name, threadId, view) {
+// 任务 #741：加 lastActivityAt（即 lastAt，串内最后一条消息时间）与
+// stale（最后活动距今超 STALE_THREAD_HOURS 小时为真）。
+function summarizeChannelThread(name, threadId, view, now = Date.now()) {
   if (!view || view.name !== name || view.thread !== threadId) return null;
   const msgs = Array.isArray(view.messages) ? view.messages : [];
   if (!msgs.length) return null;
   const root = msgs.find((m) => m.id === threadId) || msgs[0];
   const body = typeof root?.body === "string" ? root.body : "";
   const title = body.split("\n")[0].trim();
+  const lastAt = typeof msgs[msgs.length - 1].at === "string" ? msgs[msgs.length - 1].at : "";
   return { thread: threadId, title,
     firstAt: typeof msgs[0].at === "string" ? msgs[0].at : "",
-    lastAt: typeof msgs[msgs.length - 1].at === "string" ? msgs[msgs.length - 1].at : "",
+    lastAt, lastActivityAt: lastAt, stale: isThreadStale(lastAt, now),
     count: msgs.length };
 }
 // GET /api/channel（不带 thread）编排：非法频道名回 {error, status:400}；
@@ -5362,6 +5436,9 @@ export { HIGH_RISK_MARK, isHighRiskTask, hasGateReleaseComment,
 // 任务 #722：导出频道串列表纯函数与编排供 tests/test_console_channel_threads.mjs
 // 导入断言；其余导出与 v83 相同。
 export { extractChannelThreadRoots, summarizeChannelThread, listChannelThreads, getChannel };
+// 任务 #741：导出停滞阈值常量、停滞判定与串活动汇总供
+// tests/test_console_thread_stale.mjs 导入断言；其余导出与 v85 相同。
+export { STALE_THREAD_HOURS, isThreadStale, channelThreadActivity };
 export { CHANNEL_SPEAKER_AGENT, parseChannelsResponse, buildChannelThreadView,
   buildChannelSendParams, channelInviteRecipients, buildChannelInviteBody,
   buildChannelReplyParams, extractSentMessageId, listChannels,
