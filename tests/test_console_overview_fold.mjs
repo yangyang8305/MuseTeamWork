@@ -1,0 +1,240 @@
+// #755 总览首屏收敛：折叠功能测试（7 项）
+// 自包含：内置桩服务（/api/state 拟真数据：3 成员 / 80 条动态 / 2 告警）与 CDP 驱动，
+// 不依赖 tests/ 以外的任何本地文件（除被测的 console/console.html 与基线）。
+// 运行：node tests/test_console_overview_fold.mjs（仓库布局）
+//   （Chrome 路径默认取 Playwright 缓存，可用 CHROME_PATH 覆盖；
+//    被测文件默认取仓库现行 console/console.html，可用 CONSOLE_HTML 覆盖；
+//    基线默认取仓库根 console-v88.html，可用 CONSOLE_BASELINE 覆盖，
+//    基线不在身边时第 4 项跳过与基线的逐行对照，只验展开态本身。）
+// 语法检查：node --check tests/test_console_overview_fold.mjs
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const HTML = process.env.CONSOLE_HTML || path.join(DIR, '..', 'console', 'console.html');
+const BASELINE = process.env.CONSOLE_BASELINE || path.join(DIR, '..', 'console-v88.html');
+const HAS_BASELINE = fs.existsSync(BASELINE);
+const CHROME = process.env.CHROME_PATH
+  || path.join(os.homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
+const CHROME_CANDS = [CHROME,
+  path.join(os.homedir(), '.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell'),
+  '/opt/meta-chromium/chrome']; // /opt/meta-chromium/chrome 带 Hatch 策略锁，本机跑测试起不来，放最后兜底
+const CHROME_BIN = CHROME_CANDS.find((c) => fs.existsSync(c));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- 桩数据（与实测一致：3 成员 / 80 条动态 / 2 告警） ----------
+const now = Date.now();
+const iso = ms => new Date(ms).toISOString();
+const summaries = [
+  i => `task #${700 + i} completed`,
+  i => `task #${700 + i} claimed by worker-01`,
+  i => `task #${700 + i}: UI 收敛与折叠复核`,
+  i => `worker-01 wrote demo/fleetcalc/main.py (${1200 + i * 7} chars)`,
+  i => `chovy -> worker-01 (#${800 + i})`,
+  i => `task #${700 + i} cancelled`,
+];
+const actors = ['chovy', 'worker-01', 'worker-02'];
+const state = {
+  seq: 812,
+  counts: { total: 755, queued: 11, claimed: 4, done: 700, cancelled: 40 },
+  agents: [
+    { name: 'chovy', displayName: 'chovy', present: true, lastSeenAt: iso(now - 60e3), currentTasks: [{ id: 754, title: '协调舰队任务' }], role: 'coordinator', position: '总管', dispatchPaused: false, avatarUrl: null },
+    { name: 'worker-01', displayName: 'worker-01', present: true, lastSeenAt: iso(now - 120e3), currentTasks: [{ id: 755, title: 'UI：总览首屏收敛' }], role: 'worker', position: '技术', dispatchPaused: false, avatarUrl: null },
+    { name: 'worker-02', displayName: 'worker-02', present: true, lastSeenAt: iso(now - 300e3), currentTasks: [], role: 'worker', position: '', dispatchPaused: false, avatarUrl: null },
+  ],
+  usage: {
+    alert_at_pct: 80,
+    members: [
+      { name: 'chovy', week_pct: 12, extra: '0', reset: '2026-12-06 23:09', asof: '2026-12-10 00:30' },
+      { name: 'worker-01', week_pct: 4, extra: '0', reset: '2026-12-06 23:09', asof: '2026-12-10 00:30' },
+      { name: 'worker-02', week_pct: 6, extra: '0', reset: '2026-12-06 23:09', asof: '2026-12-10 00:30' },
+    ],
+  },
+  events: Array.from({ length: 80 }, (_, k) => {
+    const i = 79 - k;
+    return { at: iso(now - (80 - i) * 7 * 60 * 1000 - 3 * 60 * 1000), actor: actors[i % 3], summary: summaries[i % summaries.length](i), type: 'task' };
+  }),
+};
+const alerts = { alerts: [
+  { level: 'critical', title: 'worker-02 用量接近警戒线', detail: '本周用量 82%' },
+  { level: 'warning', title: '中转延迟偏高', detail: '最近 10 分钟平均 1.8s' },
+] };
+
+function startStub() {
+  return new Promise(resolve => {
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (u.pathname === '/api/state') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(state)); return; }
+      if (u.pathname === '/api/alerts') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(alerts)); return; }
+      if (u.pathname.startsWith('/api/')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); return; }
+      const fp = u.pathname === '/console-755.html' ? HTML : u.pathname === '/console-v88.html' ? BASELINE : null;
+      if (!fp || !fs.existsSync(fp)) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      fs.createReadStream(fp).pipe(res);
+    });
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+// ---------- 最小 CDP 驱动（Node 内置 WebSocket，无外部依赖） ----------
+async function openPage(url, w, h) {
+  const port = 9400 + Math.floor(Math.random() * 200);
+  if (!CHROME_BIN) throw new Error('未找到可用的 Chromium：已查 CHROME_PATH、Playwright chromium-1255、/opt/meta-chromium/chrome、headless-shell 缓存');
+  const chrome = spawn(CHROME_BIN, ['--headless=new', `--remote-debugging-port=${port}`, '--no-sandbox',
+    '--disable-gpu', '--hide-scrollbars', `--window-size=${w},${h}`, 'about:blank'], { stdio: 'ignore' });
+  let ws, id = 0;
+  const pending = new Map();
+  try {
+    let targets;
+    for (let i = 0; i < 40; i++) {
+      try { const r = await fetch(`http://127.0.0.1:${port}/json/list`); if (r.ok) { targets = await r.json(); break; } } catch {}
+      await sleep(250);
+    }
+    if (!targets) throw new Error('CDP endpoint not ready');
+    const page = targets.find(t => t.type === 'page');
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+    ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+    const send = (method, params = {}) => new Promise((res, rej) => {
+      const i = ++id;
+      pending.set(i, m => (m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result)));
+      ws.send(JSON.stringify({ id: i, method, params }));
+    });
+    const evaluate = async expr => {
+      const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error('page eval error: ' + JSON.stringify(r.exceptionDetails).slice(0, 400));
+      return r.result.value;
+    };
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w <= 500 });
+    await send('Page.navigate', { url });
+    for (let i = 0; i < 40; i++) {
+      const n = await evaluate(`document.querySelectorAll('#ov-events .line-item').length`).catch(() => 0);
+      if (n > 0) break;
+      await sleep(250);
+    }
+    const shot = async file => {
+      const s = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(file, Buffer.from(s.data, 'base64'));
+    };
+    return { evaluate, shot, close: () => { try { ws.close(); } catch {} chrome.kill('SIGKILL'); } };
+  } catch (e) {
+    try { ws && ws.close(); } catch {}
+    chrome.kill('SIGKILL');
+    throw e;
+  }
+}
+
+const PROBE = `(() => {
+  const q = s => document.querySelector(s);
+  const de = document.documentElement, content = q('.content');
+  const ev = q('#ov-events'), tgl = q('#ov-events-toggle');
+  return {
+    contentScrollHeight: content?.scrollHeight ?? null,
+    docScrollWidth: de.scrollWidth, docClientWidth: de.clientWidth,
+    contentScrollWidth: content?.scrollWidth ?? null, contentClientWidth: content?.clientWidth ?? null,
+    evHidden: ev?.hidden ?? null, evDisplay: ev ? getComputedStyle(ev).display : null,
+    evCount: ev?.querySelectorAll('.line-item').length ?? 0,
+    evPanelH: ev?.closest('section')?.offsetHeight ?? null,
+    expanded: tgl?.getAttribute('aria-expanded') ?? null,
+    countText: q('#ov-events-count')?.textContent ?? null,
+    toggleInTitle: !!tgl?.closest('h2.panel-title'),
+    kpisVisible: (q('#kpis')?.offsetHeight ?? 0) > 0,
+    gridVisible: (q('.overview-grid')?.offsetHeight ?? 0) > 0,
+    evTexts: [...(ev?.querySelectorAll('.line-item') || [])].map(el => el.textContent),
+  };
+})()`;
+const clickToggle = `(() => { const t = document.querySelector('#ov-events-toggle'); if (!t) return 'MISSING'; t.click(); return 'clicked'; })()`;
+
+// ---------- 用例 ----------
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok: !!ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  —  ${detail}`);
+}
+
+const { server, port } = await startStub();
+const base = `http://127.0.0.1:${port}`;
+try {
+  // 1. 高度断言：1600x900 折叠态 scrollHeight ≤ 1080
+  const p1 = await openPage(`${base}/console-755.html`, 1600, 900);
+  const m1 = await p1.evaluate(PROBE);
+  check('1 高度断言 1600x900', m1.contentScrollHeight <= 1080,
+    `.content scrollHeight=${m1.contentScrollHeight}（基线 3696，目标 ≤1080）`);
+  await p1.shot(path.join(os.tmpdir(), 'shot-1600x900-folded.png'));
+  p1.close();
+
+  // 2. 折叠态：默认折叠，aria 正确
+  check('2 折叠态默认折叠', m1.evHidden === true && m1.expanded === 'false' && m1.evDisplay === 'none',
+    `hidden=${m1.evHidden} aria-expanded=${m1.expanded} display=${m1.evDisplay} 面板高=${m1.evPanelH}px`);
+  // 3. 折叠不丢数据：DOM 内仍有 80 条，且标题计数可见，KPI/成员区仍在
+  check('3 折叠态不丢数据', m1.evCount === 80 && m1.countText.includes('80') && m1.kpisVisible && m1.gridVisible,
+    `折叠态仍有 ${m1.evCount} 条动态，标题计数=${JSON.stringify(m1.countText)}，KPI/成员区可见`);
+
+  // 4. 展开态：点标题展开，内容与基线一致（基线不在身边时只验展开态本身）
+  const p2 = await openPage(`${base}/console-755.html`, 1600, 900);
+  await p2.evaluate(clickToggle);
+  await sleep(400);
+  const m2 = await p2.evaluate(PROBE);
+  let sameTexts = true, basePanelH = m2.evPanelH;
+  if (HAS_BASELINE) {
+    const pb = await openPage(`${base}/console-v88.html`, 1600, 900);
+    const mb = await pb.evaluate(PROBE);
+    sameTexts = JSON.stringify(m2.evTexts) === JSON.stringify(mb.evTexts);
+    basePanelH = mb.evPanelH;
+    pb.close();
+  }
+  check('4 展开态内容与基线一致', m2.evHidden === false && m2.expanded === 'true' && m2.evCount === 80 && sameTexts
+    && Math.abs(m2.evPanelH - basePanelH) <= 2,
+    HAS_BASELINE
+      ? `展开后 hidden=${m2.evHidden} aria-expanded=${m2.expanded} 行数=${m2.evCount} 面板高=${m2.evPanelH}px（基线 ${basePanelH}px）逐行文本一致=${sameTexts}`
+      : `展开后 hidden=${m2.evHidden} aria-expanded=${m2.expanded} 行数=${m2.evCount} 面板高=${m2.evPanelH}px（基线不在身边，跳过逐行对照）`);
+  await p2.shot(path.join(os.tmpdir(), 'shot-1600x900-expanded.png'));
+  p2.close();
+
+  // 5. 窄屏 390：无横向溢出
+  const p3 = await openPage(`${base}/console-755.html`, 390, 844);
+  const m3 = await p3.evaluate(PROBE);
+  check('5 窄屏 390 无横向溢出', m3.docScrollWidth <= m3.docClientWidth && m3.contentScrollWidth <= m3.contentClientWidth,
+    `document scrollWidth=${m3.docScrollWidth}/${m3.docClientWidth}，.content ${m3.contentScrollWidth}/${m3.contentClientWidth}`);
+  await p3.shot(path.join(os.tmpdir(), 'shot-390.png'));
+  p3.close();
+
+  // 6. 宽屏 2560：无横向溢出
+  const p4 = await openPage(`${base}/console-755.html`, 2560, 1440);
+  const m4 = await p4.evaluate(PROBE);
+  check('6 宽屏 2560 无横向溢出', m4.docScrollWidth <= m4.docClientWidth && m4.contentScrollWidth <= m4.contentClientWidth,
+    `document scrollWidth=${m4.docScrollWidth}/${m4.docClientWidth}，.content ${m4.contentScrollWidth}/${m4.contentClientWidth}`);
+  await p4.shot(path.join(os.tmpdir(), 'shot-2560.png'));
+  p4.close();
+
+  // 7. 折叠控件与现有卡片风格一致：开关在标题内、复用现有变量（无内联新色）、计数与 chevron 齐全
+  const p5 = await openPage(`${base}/console-755.html`, 1600, 900);
+  const m5 = await p5.evaluate(`(() => {
+    const t = document.querySelector('#ov-events-toggle');
+    const cs = getComputedStyle(t);
+    const chev = getComputedStyle(t.querySelector('.fold-toggle__chev'));
+    return { inTitle: !!t.closest('h2.panel-title'), font: cs.fontFamily + '/' + cs.fontSize,
+      color: cs.color, chevColor: chev.color, hasCount: !!document.querySelector('#ov-events-count'),
+      hasChev: !!t.querySelector('.fold-toggle__chev'), controls: t.getAttribute('aria-controls') };
+  })()`);
+  const css = fs.readFileSync(HTML, 'utf8');
+  const foldCss = (css.match(/\/\* #755[\s\S]*?\.fold-toggle__count\{[^}]*\}/) || [''])[0];
+  // 先去掉注释（含 #755 任务号本身）与 var(--*) 变量引用，再查是否还有硬编码色值
+  const foldCssBare = foldCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/var\(--[^)]+\)/g, '');
+  const noNewColor = !/#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)/.test(foldCssBare);
+  check('7 折叠控件风格一致', m5.inTitle && m5.hasCount && m5.hasChev && m5.controls === 'ov-events' && noNewColor,
+    `开关位于 h2.panel-title 内，字体 ${m5.font}，颜色继承卡片（${m5.color}），chevron 辅助色 ${m5.chevColor}，CSS 只用 var(--*) 变量、无新增色值`);
+  p5.close();
+} finally {
+  server.close();
+}
+
+const failed = results.filter(r => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} 通过`);
+if (failed.length) { console.log('失败：' + failed.map(f => f.name).join('；')); process.exit(1); }

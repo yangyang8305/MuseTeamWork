@@ -9,8 +9,11 @@
 // thread-stale、列表渲染挂标记、串详情标题挂标记、页面高度不回归、内联 JS
 // 语法通过、基线对照。
 // 运行（在 task-747 目录下）：node --test tests/test_console_thread_stale_ui.mjs
+// 仓库布局下默认测 console/console.html（现行控制台源码）；共享区布局可用
+// CONSOLE_HTML 指回另一份 HTML。跑 v86 基线应在抽取处失败（基线无停滞标记函数）。
 // CONSOLE_HTML / CONSOLE_BASELINE 可指定另一份 HTML 跑同一套用例：
-// 跑 v86 基线应在抽取处失败（基线无停滞标记函数）。只用 Node 自带测试器
+// 注意：仓库根 console.html 是 2026-12-02 的旧副本，不要再用它当默认路径
+// （2026-12-10 00:49 轮全套测试因此红过一次）。
 // 与本地桩，不连现网、不读真实凭证文件。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const HTML_PATH = process.env.CONSOLE_HTML || path.join(HERE, "..", "console.html");
+const HTML_PATH = process.env.CONSOLE_HTML || path.join(HERE, "..", "console", "console.html");
 const BASELINE_PATH = process.env.CONSOLE_BASELINE || path.join(HERE, "..", "work", "console-v86.html");
 const HTML = fs.readFileSync(HTML_PATH, "utf8");
 let BASELINE = null;
@@ -138,7 +141,10 @@ test("列表渲染：stale 串挂标记，非 stale 串不挂", () => {
   ]);
   s.renderChannelThreads();
   const html = s.boxHtml();
-  assert.match(html, /#806.*停滞 26 小时/s);
+  // renderChannelThreads 内部用真实 Date.now()，不以固定 NOW 为准：
+  // 期望小时数按真实时钟算，不写死 26，避免 15:00Z 之后跑就漂移变红。
+  const want = Math.floor((Date.now() - Date.parse(hoursAgo(26))) / 3600000);
+  assert.match(html, new RegExp("#806.*停滞 " + want + " 小时", "s"));
   assert.doesNotMatch(html, /#807.*停滞/s);
 });
 

@@ -1,0 +1,2 @@
+{"suite": "python", "total": 1, "passed": 0, "failed": 1, "skipped": 0, "elapsed_seconds": 0.165, "timestamp": "2026-12-09T10:53:25Z", "exit_code": 1, "failed_tests": ["test_probe_console_live_wiring (unittest.loader._FailedTest.test_probe_console_live_wiring)"]}
+{"suite": "python", "total": 8, "passed": 8, "failed": 0, "skipped": 0, "elapsed_seconds": 24.782, "timestamp": "2026-12-09T10:53:38Z", "exit_code": 0}

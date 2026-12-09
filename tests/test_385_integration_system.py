@@ -246,7 +246,9 @@ def check(layer, name, ok, detail=""):
 
 
 def curl_json(method, path, data=None, timeout=30):
-    proxy = (os.environ.get("HTTPS_PROXY", "").rsplit(":", 1)[0] + ":3130") if os.environ.get("HTTPS_PROXY") else None
+    _hp = os.environ.get("HTTPS_PROXY", "")
+    _host = _hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if _hp else ""
+    proxy = "http://%s:3130" % _host if _host else None
     cmd = ["curl", "-sS", "--max-time", str(timeout)]
     if proxy:
         cmd += ["--proxy", proxy]

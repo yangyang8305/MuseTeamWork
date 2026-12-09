@@ -78,3 +78,4 @@
 {"ts": "2026-12-09T22:01:00+09:00", "op": "api_state", "bytes": 56050, "ms_mean": 1292.4, "ms_p95": 1714.1, "delta_bytes": null, "round": "21:49"}
 {"at": "2026-12-09T14:42:52Z", "bus_ms": 774.4, "console_ms": 1276.9, "connect_tls_ms": 315.0, "mcp_ms": 459.5, "console_http_ms": 1276.9}
 {"at": "2026-12-09T15:13:47Z", "bus_ms": 570.6, "console_ms": 1205.8, "connect_tls_ms": 386.2, "mcp_ms": 184.4, "console_http_ms": 1205.8}
+{"at": "2026-12-09T16:30:41Z", "bus_ms": 405.0, "console_ms": 845.8, "connect_tls_ms": 210.3, "mcp_ms": 194.7, "console_http_ms": 845.8}

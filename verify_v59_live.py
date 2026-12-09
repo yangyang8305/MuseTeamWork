@@ -15,7 +15,8 @@ def proxy_url():
     hp = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
     if not hp:
         return None
-    return hp.rsplit(":", 1)[0] + ":3130"
+    _host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
+    return "http://%s:3130" % _host if _host else None
 
 
 def call(method, path, body=None, timeout=30):

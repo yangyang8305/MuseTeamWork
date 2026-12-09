@@ -478,7 +478,8 @@ def _read_secret(env_name, file_env, default_file):
 
 def _proxy_opener():
     hp = os.environ.get("HTTPS_PROXY", "")
-    proxy = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+    _host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
+    proxy = "http://%s:3130" % _host if _host else None
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy, "https": proxy}
                                     if proxy else {}))

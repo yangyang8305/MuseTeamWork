@@ -1,0 +1,96 @@
+# 任务 #741：频道讨论串停滞提醒（服务端）
+
+## 基线
+
+- 基线：共享区 `server-v85.mjs.b64`，解码后 `server.mjs` 312551 字节，
+  sha256 `7fe134c5f458fea410a596400db08e78c0b4ac136f96cc3636f99b3d4837de8c`
+  （即现网 v85 `server.mjs`），`node --check` 通过。
+- 交付：改动后的 `server.mjs` 全文（317442 字节，
+  sha256 `85222f763a426cd0cdfa1eadfdc8ce82e85ef3fac0a0135254578a41fee5ce64`）
+  ＋新测试 `tests/test_console_thread_stale.mjs`（10349 字节，
+  sha256 `8d2c453d4764e62d506c8dd67c6b6571db8a8066a9cc4841beca2d644143618d`）。
+- 只动停滞提醒相关处，不动其他告警逻辑；未部署到现网，未改现网文件。
+
+## 改了哪些函数
+
+| 位置 | 改动 |
+|---|---|
+| `STALE_THREAD_HOURS`（新增常量，见下） | 阈值 24 小时，唯一定义处 |
+| `isThreadStale(lastActivityAt, now)`（新增，纯函数） | 最后活动时间距今超 `STALE_THREAD_HOURS` 小时为真；非法/缺失时间不判停滞 |
+| `channelThreadActivity(messages)`（新增，纯函数） | 从消息列表按（频道，串号）汇总每串最后活动时间：根消息特征与 `extractChannelThreadRoots` 一致（channel 非空、threadId 为空、to `"*"`，串号即根消息 id）；回复按 threadId 归入同串；直发消息跳过；`lastActivityAt` 取该串全部消息 `createdAt` 的最大值（ISO 原文）；串内无合法时间时不进入结果 |
+| `buildChannelThreadView(name, thread, res, now)` | 整串视图（GET /api/channel 带 thread）加 `lastActivityAt` 与 `stale`；`now` 参数可选，缺省 `Date.now()`，旧调用不变 |
+| `summarizeChannelThread(name, threadId, view, now)` | 串摘要（GET /api/channel 不带 thread 的列表）加 `lastActivityAt`（即 `lastAt`）与 `stale`；其余字段与顺序不变 |
+| `computeAlertsFromData(d, usage)` | 新增 thread-stale 一段：对 `channelThreadActivity(d.messages)` 的每串，最后活动超阈值即推一条 warning；每次计算都从消息重算，串里有新回复后下一次计算即不再停滞，不依赖清除记录 |
+| 导出 | 新增 `export { STALE_THREAD_HOURS, isThreadStale, channelThreadActivity }`；其余导出与 v85 相同 |
+
+`/api/channels` 本身只列频道与消息数（无串），无串可加字段；每串的
+`stale`/`lastActivityAt` 落在 GET /api/channel 的两种形状里（串列表的
+摘要与整串视图）。`listChannelThreads` 与 `getChannel` 编排未改，
+只经 `summarizeChannelThread`/`buildChannelThreadView` 透传新字段。
+
+## 告警指纹格式
+
+- kind：`thread-stale`；level：`warning`；agent：`console`（系统级告警）。
+- 指纹（自带 `fingerprint` 字段，沿用 #716 口径，`alertFingerprint`
+  直接采用）：`warning:thread-stale:<频道名>:<串号>`，
+  例如 `warning:thread-stale:algorithms:806`。
+- 告警字段：`channel`（频道名）、`thread`（串号）、
+  `lastActivityAt`（ISO，最后活动时间）、`silentHours`（整数小时，
+  向下取整）、`title`（如「频道「algorithms」讨论串 #806 已静默 30 小时」）、
+  `detail`（最后活动时间与阈值）、`at`（即 `lastActivityAt`）。
+- 重新出现语义：指纹不带静默小时数，同一串持续停滞时指纹不变，
+  不重复推、不重复记历史；有新回复后告警消失（清除记录随之过期），
+  之后若再次停滞，同一指纹可重新出现。
+
+## 阈值位置
+
+- 唯一定义：`const STALE_THREAD_HOURS = 24;`（`server.mjs` 约 2216 行，
+  与 `SILENT_MS`/`STUCK_MS`/`QUEUED_MS`/`LEASE_WARN_MS` 同一阈值块）。
+- 两处使用都走常量：`isThreadStale`（串摘要/整串视图）与
+  `computeAlertsFromData`（thread-stale 告警）；文件内无其他写死的
+  24 小时停滞阈值。
+
+## 数据来源与口径说明
+
+- 告警数据源为 `computeAlertsFromData` 的入参 `d.messages`（与
+  member-silent、task-stuck 等告警同一份数据；同步分支读快照，
+  实时分支 `computeAlertsLive` 经 `readDataLive` 读 journal 合并）。
+  因此停滞判定看到的消息范围与 /api/alerts 其余告警一致；注意
+  `readDataLive` 的 journal 合并只保留最新 50 条消息，极端情况下
+  （50 条内全是新消息）过旧的串根可能不在视野内、报不出来——
+  这是现有数据口径的局限，本任务未另开中转调用。
+
+## 测试
+
+新测试 `tests/test_console_thread_stale.mjs`（`node:test`，无外部依赖，
+沿用 #722 的做法：被测模块复制进临时目录再导入，兄弟模块用桩补齐；
+`STATE_MODULE` 环境变量可换被测模块）：
+
+| # | 测试 | 断言 |
+|---|---|---|
+| 1 | 阈值常量一处 | `STALE_THREAD_HOURS === 24`；源码中定义恰一次；两处使用都走常量；恰 24 小时不判 stale、多 1 毫秒判 stale；非法时间不判 |
+| 2 | 串摘要：超 24 小时无新消息判 stale | 末条 29 小时前 → `stale` 真，`lastActivityAt` 为末条时间 |
+| 3 | 串摘要：24 小时内不判 | 末条 1 小时前 → `stale` 假 |
+| 4 | 整串视图带字段 | `buildChannelThreadView` 的 `lastActivityAt`/`stale` 取排序后末条 |
+| 5 | 告警：停滞串出 warning | 指纹 `warning:thread-stale:algorithms:806`，含 `channel`/`thread`/`lastActivityAt`/`silentHours`（30） |
+| 6 | 告警：24 小时内不报；有新回复后消失 | 新回复追加后重算，告警条数为 0 |
+| 7 | 告警：两串各一条不串扰 | 同频道 806 停滞、810 新鲜 → 只报 806；别频道 general:100 各自一条；直发消息不成串；`channelThreadActivity` 分组正确 |
+| 8 | 串列表经桩 bus 带字段 | `listChannelThreads` 的 806 `stale` 真、810 `stale` 假，串仍按串号倒序 |
+
+运行结果（Node v24.22.1）：
+
+- 改后 `server.mjs`：`node --check` 通过；新测试 **8 项全过**。
+- 同套测试跑 v85 基线（`STATE_MODULE=../server-v85.mjs`）：**8 项全失败**
+  （0 通过），证明测到了新行为。
+
+## 旧测试影响（需跟进，非本任务改动范围）
+
+`tests/test_console_channel_threads.mjs`（#722）有 4 处 `deepEqual`
+按旧形状断言串摘要/整串视图，跑改后 `server.mjs` 时 4 处失败
+（其余 5 项通过）：串列表 806、串列表 838、带 thread 的 `getChannel`、
+串摘要首行标题。失败原因只是期望对象缺 `lastActivityAt` 与 `stale`
+两个新字段（形状变化是本任务要求的）。部署时请同步更新该文件
+4 处期望：`lastActivityAt` 取对应 `lastAt`；`stale` 与运行时间有关
+（#722 夹具最后活动在 2026-12-09，运行时早已超 24 小时，故为 `true`），
+建议改为按字段断言或给 `summarizeChannelThread`/`buildChannelThreadView`
+传固定 `now`。

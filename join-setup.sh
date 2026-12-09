@@ -42,7 +42,7 @@ mkdir -p "$DIR"
 printf '%s' "$TOK2" > "$DIR/fleet-ws-token.txt"
 chmod 600 "$DIR/fleet-ws-token.txt"
 PROXY=""
-[ -n "${HTTPS_PROXY:-}" ] && PROXY="${HTTPS_PROXY%:*}:3130"
+[ -n "${HTTPS_PROXY:-}" ] && { _H="${HTTPS_PROXY#*://}"; _H="${_H#*@}"; _H="${_H%%:*}"; PROXY="http://${_H}:3130"; }
 if [ -n "$PROXY" ]; then
 R=$(curl -s --max-time 15 --proxy "$PROXY" "$WS_BASE/list?dir=." -H "x-fleet-token: $TOK2" || echo "__FAIL__")
 else
@@ -71,7 +71,7 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "缺工具: $1"; exit 2;};}
 need curl; need python3
 
 PROXY=""
-[ -n "${HTTPS_PROXY:-}" ] && PROXY="${HTTPS_PROXY%:*}:3130"
+[ -n "${HTTPS_PROXY:-}" ] && { _H="${HTTPS_PROXY#*://}"; _H="${_H#*@}"; _H="${_H%%:*}"; PROXY="http://${_H}:3130"; }
 curl_proxy() { if [ -n "$PROXY" ]; then curl -s --proxy "$PROXY" "$@"; else curl -s "$@"; fi;}
 
 mcp() { # mcp <工具名> <json参数> -> 输出结果 content 的 text（已是 JSON 文本）

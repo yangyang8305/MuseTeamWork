@@ -2,7 +2,10 @@ import os, sys, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HTML = open("/tmp/vrf/console-v36-p1p2fix.html.b64", "rb").read()
 hp = os.environ.get("HTTPS_PROXY", "")
-PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+# 3130 组网口不需 egress 凭证：只取 host（2026-12-09 22:49 轮定位：凭证轮换后
+# 过期凭证会被拒；urllib 会把代理 URL 里的 userinfo 转成 Proxy-Authorization 头）。
+_host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
+PROXY = "http://%s:3130" % _host if _host else None
 OP = urllib.request.build_opener(urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
 LIVE = "http://100.126.115.63:8380"
 class H(BaseHTTPRequestHandler):

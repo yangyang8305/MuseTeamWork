@@ -1,0 +1,1082 @@
+#!/usr/bin/env python3
+"""run_tests.py — 仓库测试三套合跑并写摘要（任务 #604）。
+
+背景：15:49 与 17:49 两轮 Python 全套首跑摘要都没抓到（tail 截断、
+进程中途被回收），跑过的证据随进程一起丢了。本脚本依次跑三套，
+每套跑完把一行摘要追加进 tests/run-summary.jsonl，单套失败不中断
+后续套件，最后汇总退出码（任一套失败则非 0）。
+
+三套（python 与 tests-stubs 在仓库根运行，node-verify 在
+<root>/verify 运行；命令与计数口径一律沿用现有跑法，本脚本不改
+任何现有测试的行为与计数）：
+  python      Python 全套：python3 -m unittest discover -s tests
+              （tests/ 内全部 Python 测试，按 tests/README.md 的跑法；
+              tests/ 无 __init__.py，故不用 -t；根目录
+              test_ghostbus_archive*.py 是归档校验单文件，
+              不计入全套口径。）
+  node-verify node verify 层：在 <root>/verify 目录下跑
+              node --test test_*.mjs（只含 test_*.mjs；verify/ 内
+              非测试实现文件不交给 node --test。任务 #605 返工：
+              旧版把根目录 test_*.mjs 与 verify/*.mjs 全交给
+              node --test，其中 3 个实现文件会挂住进程。）
+  tests-stubs tests/ 桩合跑：node --test tests/test_*.mjs
+              （tests/ 内全部 test_*.mjs 展开、排序后逐个传给
+              node --test，与 node-verify 同法；目录不能直接交给
+              node --test，Node 24 会把目录当模块加载而报
+              Cannot find module。tests/*.py 归 Python
+              全套，tests/*.sh 按 README 单跑。）
+
+摘要行（JSONL，每行一个对象，追加不覆盖）字段：
+  suite（套件名）、total（总数）、passed（通过）、failed（失败）、
+  skipped（跳过）、elapsed_seconds（耗时秒）、timestamp（UTC ISO 8601）、
+  exit_code（该套命令退出码）。子集跑或异常时另有可选 note 字段说明。
+  python 套件有失败时另有 failed_tests 字段：unittest 输出里
+  FAIL:/ERROR: 行提取的失败用例名清单（全过时无该字段）；只改摘要，
+  不改计数口径（任务 #636）。node-verify 与 tests-stubs 套件有失败
+  时同样有 failed_tests 字段：node --test 输出里 "✖ <名> (<耗时>)"
+  行（spec 式）或 "not ok N - <名>" 行（TAP 式）提取的失败用例名
+  清单（全过时无该字段；只改摘要，不改计数口径，任务 #654）。
+  逐文件跑的聚合路径（任务 #651 的 _run_suite_per_file）已汇总各
+  文件的 failed_tests，不另起一套。
+计数来源：unittest 取最后一个 "Ran N tests" 及其后的 OK/FAILED 行
+（任务 #605：旧版取首个，子集跑时测试自身的打桩输出会抢先）；
+node --test 取结尾的计数行，TAP 式（"# tests N"）与 Node 24 默认
+spec 式（"ℹ tests N"）两种格式都认；node 失败用例名取 "✖ <名>
+(<耗时>)" 行（spec 式，含缩进的子用例与失败的父用例；文件级失败
+时该行是文件名）或 "not ok N - <名>" 行（TAP 式），首次出现顺序、
+去重。
+
+用法：
+  python3 run_tests.py [--only SUITE ...] [--file NAME]
+                       [--root DIR] [--summary PATH] [--timeout SECONDS]
+                       [--file-timeout SECONDS] [--workers N]
+  不带 --only 即跑三套。--file NAME 为小规模验证用：只跑文件名等于
+  NAME 的测试文件（摘要行带 note 标注子集跑）；--root 默认当前目录；
+  --summary 默认 <root>/tests/run-summary.jsonl。
+
+单套超时保护（任务 #607）：每套命令有超时上限，默认 900 秒，可用
+--timeout 秒数或环境变量 RUN_TESTS_TIMEOUT 改（命令行优先）。超时
+时先 terminate，5 秒后仍不退出再 kill；摘要行 exit_code 记 124
+（与 timeout(1) 的超时退出码一致），note 写明 timeout、套件名与
+超时秒数，计数记为未知（total/passed/failed/skipped 保持 0），不
+阻塞后续套件，汇总退出码非 0。无超时时行为与之前完全一致。
+
+单文件超时（任务 #651）：在 #607 单套超时之外，每层套件再按文件
+设超时，逐文件跑、逐文件汇总计数：
+  node-verify 与 tests-stubs：逐文件调 node --test，汇总各文件计数
+  （total/passed/failed/skipped 相加）；python 层逐文件调
+  unittest discover -p，同样汇总。只汇总已完成文件的输出；每个文
+  件的输出照常打印，便于留证。无用例文件（如只含现网脚本、无
+  TestCase 的 test_385_integration_system.py）单跑时报 "Ran 0
+  tests"、退出码 5，计 0、不影响套件退出码（整套跑时它同样无害）。
+语义：单文件超时只杀该文件进程，该文件记入摘要新字段
+timed_out_files（每项含 file 文件名、timeout_seconds 超时秒数、
+last_output_lines 最后输出行），不计入 failed 计数、不影响套件
+与整轮退出码；其余文件与后续套件继续跑。原因：挂住多为瞬态环境
+问题（如 15:49 的端口竞态），超时本身不判整轮失败，但文件失败状
+态与证据必须在摘要里单独可见。
+单文件超时值可配：--file-timeout 秒数或环境变量
+RUN_TESTS_FILE_TIMEOUT（命令行优先，缺省用每层默认值）；整套上限
+仍沿用 --timeout / RUN_TESTS_TIMEOUT。#607 的整套超时（默认 900
+秒）作为外层兜底：整套设一个 deadline，每个文件分到的超时取
+min(单文件超时, 套件剩余时间)；整套 deadline 耗尽仍按旧行为
+（exit 124、note 写 timeout、计数未知、不阻塞后续套件）。
+单文件超时默认值（实测依据见各层常量注释）：
+  node-verify 180 秒（建议下限 120 秒；正常单文件约 1 至 20 秒，
+  15:49 挂住超 9 分钟）；python 层与 tests-stubs 层按现网实测留余
+  量（见 DEFAULT_FILE_TIMEOUT_SECONDS）。
+只改超时相关处，不改计数口径、套件行为与预检逻辑。
+摘要文件不入库：部署时在仓库根 .gitignore 补一行 tests/run-summary.jsonl。
+（共享区根目前没有 .gitignore；本次只交付脚本与测试，不部署，部署与
+现网验收交下一轮；见任务 #604 回报。）
+逐文件有界并发（任务 #656）：#651 的逐文件串行跑让全套耗时由约
+6.3 分钟涨到 12.2 分钟（tests-stubs 层 198.1 秒→547.6 秒）。
+逐文件跑时加有界并发：默认同时跑 4 个文件，可用 --workers N 或
+环境变量 RUN_TESTS_WORKERS 改（命令行优先；workers=1 即串行，
+与 #651 一致）。每个文件仍是独立子进程，单文件超时只杀该文件、
+摘要列名、其余继续；逐文件输出仍按文件顺序汇总，不乱序；每个
+文件分到的超时仍是 min(单文件超时, 套件剩余时间），整套
+deadline 耗尽仍按 #607 旧行为（exit 124、note 写 timeout、计数
+未知、不阻塞后续套件）。单文件超时默认值不变（每层 180 秒）。
+只用标准库；不联网、不读令牌、不写共享区以外的文件。
+
+夹具预检（任务 #648，#650 返工）：跑套件前先扫 tests/test_*.mjs 与
+verify/test_*.mjs 里约定引用的外部夹具文件（仓库根 server-*.mjs、
+core.mjs、tools.mjs、server-v*.mjs.b64），缺失时在套件开始前就报缺
+哪一个文件、哪一行引用它，不进套件；夹具齐全时不影响正常跑。只改
+预检相关处，不改计数口径与套件行为。#650 返工（总管已核实 #648 的
+基线错版判断误报）：①引用旧版本号不是错版——旧版本基线是合法的
+diff 目标，不再拿引用版本与仓库最高版本比；②server.mjs 不与最新
+版本基线比对内容——它是 12 月 3 日钉住的旧版共享夹具；③候选列表
+（如 resolveBaseline 的候选）按“任一存在即通过”判，只有同一组候
+选全部不存在才报缺失，并报全部候选与引用行。
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+SUITES = ("python", "node-verify", "tests-stubs")
+DEFAULT_SUMMARY = os.path.join("tests", "run-summary.jsonl")
+
+# 单套超时保护（任务 #607）：默认上限 900 秒；超时退出码 124 与
+# timeout(1) 一致；terminate 后等 TERMINATE_GRACE_SECONDS 再 kill。
+DEFAULT_TIMEOUT_SECONDS = 900
+TIMEOUT_EXIT_CODE = 124
+TERMINATE_GRACE_SECONDS = 5
+TIMEOUT_ENV_VAR = "RUN_TESTS_TIMEOUT"
+
+# 单文件超时（任务 #651）：每层默认值（秒），--file-timeout /
+# RUN_TESTS_FILE_TIMEOUT 未给时用。实测依据（2026-12-08 复刻仓库
+# 逐文件实测，64 个文件全跑完、无超时；见任务 #651 回报）：
+#   node-verify：单文件 180 秒（任务指定；建议下限 120 秒，正常
+#   单文件约 1 至 20 秒，15:49 挂住超 9 分钟；复刻内唯一文件
+#   test_ghostbus_events_headseq.mjs 实测 0.3 秒）。
+#   python：180 秒（总管 2026-12-08 18:49 轮修正：#651 的 60 秒是
+#   复刻仓库数字，真实仓库里 test_console_height_check.py 单跑
+#   79.6 秒、9 项，60 秒下被误杀、9 项静默漏计；180 秒留 2 倍余量）。
+#   tests-stubs：180 秒（实测 55 个文件最慢 66.7 秒
+#   test_bulk_review_retry.mjs、次慢 66.6 秒
+#   test_auto_reassign_readback_v2.mjs，余量约 2.7 倍）。
+DEFAULT_FILE_TIMEOUT_SECONDS = {"node-verify": 180,
+                                "python": 180,
+                                "tests-stubs": 180}
+FILE_TIMEOUT_ENV_VAR = "RUN_TESTS_FILE_TIMEOUT"
+# 有界并发（任务 #656）：逐文件跑时同时在跑的文件数上限。
+# --workers N / RUN_TESTS_WORKERS 未给时用 DEFAULT_WORKERS；
+# workers=1 即逐文件串行（与 #651 行为一致）。
+DEFAULT_WORKERS = 4
+WORKERS_ENV_VAR = "RUN_TESTS_WORKERS"
+# 超时文件摘要里留的最后输出行数。
+LAST_OUTPUT_LINES = 10
+
+REQUIRED_FIELDS = ("suite", "total", "passed", "failed", "skipped",
+                   "elapsed_seconds", "timestamp", "exit_code")
+
+_UNIT_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
+_UNIT_FAILED = re.compile(r"^FAILED \(([^)]*)\)", re.M)
+_UNIT_OK = re.compile(r"^OK(?: \(([^)]*)\))?", re.M)
+# unittest 失败详情段的段首行（任务 #636）：
+# "FAIL: test_foo (tests.test_x.TestX)" / "ERROR: test_bar (...)"。
+_UNIT_FAIL_NAME = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
+_NODE_COUNT = re.compile(
+    r"^[#\u2139] (tests|pass|fail|skipped|cancelled|todo) (\d+)", re.M)
+# node --test 失败用例名（任务 #654）：spec 式每行 "✖ <名> (<耗时>)"
+# （子用例缩进、失败的父用例也有一行；结尾 "✖ failing tests:" 详情段
+# 重复同一行，去重后只留一次；"✖ failing tests:" 本身无耗时后缀，
+# 不会误入）与 TAP 式 "not ok N - <名>"。仓库内自带 TAP 形回显
+# （test_fleet_ws_*.mjs 的 "not ok N <名>"）没有 " - " 分隔符，
+# 不会误入。
+_NODE_FAIL_SPEC = re.compile(r"\s*✖ (.+) \([^)]*\)$")
+_NODE_FAIL_TAP = re.compile(r"\s*not ok \d+ - (.+)$")
+
+
+# ---- 夹具预检（任务 #648，#650 返工） ----
+# 测试文件约定引用的外部夹具文件：仓库根的 server-*.mjs、core.mjs、
+# tools.mjs、server-v*.mjs.b64。引用通常出现在 path.join(HERE, "..",
+# "server-....mjs")、fs.readFileSync("../server.mjs")、BASELINE_*
+# 的默认候选路径等引号字符串里；import 语句的模块名（如 "node:test"）
+# 不是夹具，不扫。
+_FIXTURE_BASENAME = re.compile(
+    r"^(?:server(?:-[^/\\]+)?\.mjs(?:\.b64)?|core\.mjs|tools\.mjs)$")
+_FIXTURE_VERSIONED = re.compile(r"^server-v(\d+)\.mjs(?:\.b64)?$")
+_QUOTED_STRING = re.compile(r"""["']([^"'\n]{1,200})["']""")
+_FIXTURE_SCAN_GLOBS = (
+    os.path.join("tests", "test_*.mjs"),
+    os.path.join("verify", "test_*.mjs"),
+)
+
+
+def _fixture_basename(reference):
+    """引号字符串的 basename 是夹具文件名时返回它，否则返回 None。"""
+    name = reference.replace("\\", "/").rstrip("/").split("/")[-1]
+    return name if _FIXTURE_BASENAME.match(name) else None
+
+
+def _resolve_fixture_path(root, test_file, reference):
+    """按引用解析夹具文件的实际路径；找不到返回 None。
+
+    依次尝试：相对测试文件所在目录、相对仓库根、basename 落在仓库根、
+    basename 落在测试文件所在目录。只认文件，不认目录。
+    """
+    test_dir = os.path.dirname(os.path.abspath(test_file))
+    candidates = [
+        os.path.join(test_dir, reference),
+        os.path.join(root, reference),
+        os.path.join(root, os.path.basename(reference)),
+        os.path.join(test_dir, os.path.basename(reference)),
+    ]
+    for cand in candidates:
+        path = os.path.normpath(cand)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _decode_b64_file(path):
+    """读 .b64 文件并解码；解码失败返回 None。"""
+    try:
+        import base64
+        with open(path, "rb") as f:
+            return base64.b64decode(f.read().strip(), validate=False)
+    except Exception:
+        return None
+
+
+def _check_fixture_baseline(root, resolved_path, basename):
+    """已找到的夹具文件做基线核对；无问题返回 None，否则返回说明。
+
+    任务 #650：只剩一条核对——引用 server-v<N>.mjs 时，若同名 .b64
+    基线存在且解码内容与该文件不一致，即基线错版。以下两条旧判断
+    已删（总管已核实为误报）：
+    1. 引用旧版本号即错版：旧版本基线是合法的 diff 目标（quota
+       测试以 server-v68.mjs 为基线），不再拿引用版本与仓库最高
+       版本比。
+    2. server.mjs 与最新版本基线比对内容：仓库根 server.mjs 是
+       12 月 3 日钉住的旧版共享夹具，多处测试故意用它当旧基线或
+       被测服务端。
+    非版本化夹具（server-auto-reassign-live.mjs、core.mjs 等）只查
+    存在，不做基线核对。
+    """
+    versioned = _FIXTURE_VERSIONED.match(basename)
+    if versioned and not basename.endswith(".b64"):
+        b64_path = os.path.join(root, basename + ".b64")
+        if os.path.isfile(b64_path):
+            expected = _decode_b64_file(b64_path)
+            if expected is not None:
+                with open(resolved_path, "rb") as f:
+                    actual = f.read()
+                if actual != expected:
+                    return ("基线版本不对：%s 与同名 .b64 基线解码内容不一致"
+                            % basename)
+    return None
+
+
+def _fixture_stem(basename):
+    """候选组的键：去掉末尾 .b64 后的夹具名。
+
+    同一测试文件里引用同一 stem 的 .mjs 与 .mjs.b64（如
+    resolveBaseline 的候选 server-v64.mjs / server-v64.mjs.b64）
+    视为同一组候选：任一存在即通过，只有全部不存在才报缺失。
+    """
+    if basename.endswith(".b64"):
+        return basename[:-len(".b64")]
+    return basename
+
+
+def collect_fixture_references(root):
+    """扫测试文件，返回约定的夹具引用清单。
+
+    每条为 dict：test_file（相对仓库根的路径）、line（1 起的引用行）、
+    reference（引号里的原串）、basename（夹具文件名）。同一测试文件
+    对同一引用的多次出现只记首次出现行；import 行不扫。
+
+    只认指向仓库根的引用：引号串本身含 ../，或同行有 ".." 父目录段
+    （如 path.join(HERE, "..", "server-....mjs")）。运行时临时文件
+    （如 path.join(tmp, "server-under-test.mjs")）不是仓库根夹具，
+    不认——否则 #647 这类测试在夹具齐全时也会被误拦。
+    """
+    refs = []
+    seen = set()
+    for pattern in _FIXTURE_SCAN_GLOBS:
+        for test_file in sorted(glob.glob(os.path.join(root, pattern))):
+            try:
+                with open(test_file, encoding="utf-8",
+                          errors="replace") as f:
+                    lines = f.readlines()
+            except OSError:
+                continue
+            rel = os.path.relpath(test_file, root)
+            for lineno, line in enumerate(lines, 1):
+                if line.lstrip().startswith("import "):
+                    continue
+                if ('"../"' not in line and "'../'" not in line
+                        and '".."' not in line and "'..'" not in line
+                        and "../" not in line):
+                    continue
+                for m in _QUOTED_STRING.finditer(line):
+                    raw = m.group(1)
+                    if "${" in raw or raw.startswith(("http://",
+                                                      "https://")):
+                        continue
+                    basename = _fixture_basename(raw)
+                    if basename is None:
+                        continue
+                    if ("../" not in raw and '".."' not in line
+                            and "'..'" not in line):
+                        continue
+                    key = (rel, raw)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    refs.append({"test_file": rel, "line": lineno,
+                                 "reference": raw, "basename": basename})
+    return refs
+
+
+def check_fixtures(root):
+    """夹具预检：返回问题清单，每条为 dict。
+
+    kind 为 "missing"（夹具文件不存在）或 "baseline_mismatch"
+    （存在但基线版本不对）。每条带 test_file、line、reference、
+    message；夹具齐全时返回空清单。
+
+    候选组（任务 #650）：同一测试文件里同一 stem 的引用（如
+    server-v64.mjs 与 server-v64.mjs.b64）是同一组候选，任一存在
+    即通过，不做基线核对；只有同一组候选全部不存在才报一条缺失，
+    message 里列出全部候选与各自的引用行。直接引用（组内只有一个
+    成员）缺失时照旧报缺失文件名与引用行。
+    """
+    problems = []
+    groups = {}
+    order = []
+    for ref in collect_fixture_references(root):
+        key = (ref["test_file"], _fixture_stem(ref["basename"]))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(ref)
+    for test_file, _stem in order:
+        members = groups[(test_file, _stem)]
+        resolved = None
+        for ref in members:
+            resolved = _resolve_fixture_path(
+                root, os.path.join(root, ref["test_file"]),
+                ref["reference"])
+            if resolved is not None:
+                break
+        if resolved is None:
+            if len(members) == 1:
+                ref = members[0]
+                message = ("缺失夹具文件 %s（被 %s 第 %d 行引用）"
+                           % (ref["basename"], ref["test_file"],
+                              ref["line"]))
+            else:
+                rendered = "、".join(
+                    "%s（第 %d 行）" % (m["basename"], m["line"])
+                    for m in members)
+                message = ("缺失夹具文件：候选 %s 均不存在"
+                           "（被 %s 引用）" % (rendered, test_file))
+            problems.append({
+                "kind": "missing",
+                "test_file": test_file, "line": members[0]["line"],
+                "reference": members[0]["reference"],
+                "candidates": [{"reference": m["reference"],
+                                "basename": m["basename"],
+                                "line": m["line"]} for m in members],
+                "message": message})
+            continue
+        if len(members) == 1:
+            ref = members[0]
+            detail = _check_fixture_baseline(
+                root, resolved, ref["basename"])
+            if detail:
+                problems.append({
+                    "kind": "baseline_mismatch",
+                    "test_file": ref["test_file"], "line": ref["line"],
+                    "reference": ref["reference"],
+                    "message": ("%s（被 %s 第 %d 行引用）"
+                                % (detail, ref["test_file"], ref["line"]))})
+    return problems
+
+
+def format_fixture_problems(problems):
+    """把预检问题清单格式化为一行一条的可读文本。"""
+    return "\n".join("run_tests: 夹具预检：%s" % p["message"]
+                     for p in problems)
+
+
+def _kv_pairs(fragment):
+    """Parse 'failures=2, errors=1, skipped=3' into a dict of ints."""
+    out = {}
+    for part in fragment.split(","):
+        part = part.strip()
+        if "=" in part:
+            key, value = part.split("=", 1)
+            try:
+                out[key.strip()] = int(value.strip())
+            except ValueError:
+                pass
+    return out
+
+
+def _failed_test_names(text, runs):
+    """Failed test names from the last run block's FAIL:/ERROR: lines.
+
+    In unittest output the FAIL:/ERROR: detail sections print after
+    the tests finish and before the final 'Ran N tests' line. Only the
+    segment after the previous block's summary line (the last OK/FAILED
+    line before the final 'Ran N tests' line, if any) is read, so an
+    earlier look-alike block echoed by a stub test cannot leak stale
+    names in. The summary search is bounded to the text before the
+    final 'Ran' line: an unbounded search could match the final
+    summary line itself and push the segment start past the detail
+    sections. Returns names in first-seen order, deduplicated; the
+    name keeps its class qualifier, e.g.
+    'test_foo (tests.test_x.TestX)'.
+    """
+    last = runs[-1]
+    head = text[:last.start()]
+    summaries = list(_UNIT_FAILED.finditer(head)) + list(
+        _UNIT_OK.finditer(head))
+    start = max((m.end() for m in summaries), default=0)
+    seen = set()
+    names = []
+    for name in _UNIT_FAIL_NAME.findall(text[start:last.start()]):
+        name = name.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def parse_unittest_output(text):
+    """Parse unittest discover output -> counts dict, or None if unparseable.
+
+    Counts follow unittest's own summary: total from the LAST
+    'Ran N tests' line and the OK/FAILED line after it, failed =
+    failures + errors, skipped from that line. Taking the last block
+    matters: a test run's own output may contain earlier look-alike
+    summary blocks (e.g. stub tests echoing fake summaries), only the
+    trailing block is the real result. When the last block has
+    failures, the dict also carries 'failed_tests': the failing test
+    names taken from that block's FAIL:/ERROR: lines (task #636);
+    when nothing failed the key is absent, so the counts shape is
+    unchanged for passing runs.
+    """
+    text = text or ""
+    runs = list(_UNIT_RAN.finditer(text))
+    if not runs:
+        return None
+    total = int(runs[-1].group(1))
+    tail = text[runs[-1].end():]
+    failed = _UNIT_FAILED.search(tail)
+    if failed:
+        kv = _kv_pairs(failed.group(1))
+        n_failed = kv.get("failures", 0) + kv.get("errors", 0)
+        skipped = kv.get("skipped", 0)
+    else:
+        ok = _UNIT_OK.search(tail)
+        if not ok:
+            return None
+        kv = _kv_pairs(ok.group(1) or "") if ok.group(1) else {}
+        n_failed = 0
+        skipped = kv.get("skipped", 0)
+    counts = {"total": total, "passed": total - n_failed - skipped,
+              "failed": n_failed, "skipped": skipped}
+    if n_failed:
+        names = _failed_test_names(text, runs)
+        if names:
+            counts["failed_tests"] = names
+    return counts
+
+
+def _failed_node_test_names(text):
+    """Failed test names from `node --test` output (task #654).
+
+    spec 式取每行 "✖ <名> (<耗时>)"（含缩进的子用例与失败的父用
+    例；文件级失败时该行是文件名，如 "✖ boom.mjs (90ms)"），TAP
+    式取 "not ok N - <名>"。Returns names in first-seen order,
+    deduplicated; the detail section after the summary repeats the
+    same lines, so they collapse to one entry each. Only call when
+    the summary reports failures; an empty result means "no names
+    found", never a substitute for the counts.
+    """
+    seen = set()
+    names = []
+    for line in (text or "").splitlines():
+        match = _NODE_FAIL_SPEC.match(line) or _NODE_FAIL_TAP.match(line)
+        if not match:
+            continue
+        name = match.group(1).strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def parse_node_output(text):
+    """Parse `node --test` summary -> counts dict, or None if unparseable.
+
+    Accepts both the TAP summary ('# tests N') and Node 24's default
+    spec summary ('ℹ tests N'). When the summary reports failures,
+    the dict also carries 'failed_tests': the failing test names
+    taken from the '✖ <name> (<duration>)' lines (spec) or the
+    'not ok N - <name>' lines (TAP) (task #654, same convention as
+    #636's Python layer); when nothing failed the key is absent, so
+    the counts shape is unchanged for passing runs. When failures
+    are reported but no name line is found (e.g. a fixture with
+    counts only), the key is likewise absent and the counts stand.
+    """
+    counts = {}
+    for key, value in _NODE_COUNT.findall(text or ""):
+        counts[key] = int(value)
+    if "tests" not in counts or "pass" not in counts:
+        return None
+    result = {"total": counts["tests"], "passed": counts["pass"],
+              "failed": counts.get("fail", 0),
+              "skipped": counts.get("skipped", 0)}
+    if result["failed"]:
+        names = _failed_node_test_names(text)
+        if names:
+            result["failed_tests"] = names
+    return result
+
+def suite_cwd(suite, root):
+    """Working directory for one suite's command.
+
+    node-verify runs inside <root>/verify (its test files live there);
+    the other suites run at the repo root.
+    """
+    if suite == "node-verify":
+        return os.path.join(root, "verify")
+    return root
+
+
+def build_command(suite, root, file_filter=None):
+    """Build the command list for one suite, or None to skip it.
+
+    file_filter is an exact test filename (e.g. 'test_alert_push.py');
+    a suite is skipped when the file does not belong to it.
+    node-verify commands are relative to suite_cwd(): only the
+    test_*.mjs basenames under <root>/verify are passed (never the
+    verify/ implementation files, never repo-root test files).
+    tests-stubs commands likewise expand tests/test_*.mjs (sorted,
+    full paths) instead of passing the tests/ directory (Node 24
+    loads a directory argument as a module and fails).
+    """
+    if suite == "python":
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+        if file_filter:
+            if not file_filter.endswith(".py"):
+                return None
+            cmd += ["-p", file_filter]
+        return cmd
+    if suite == "node-verify":
+        files = sorted(glob.glob(
+            os.path.join(root, "verify", "test_*.mjs")))
+        if file_filter:
+            files = [f for f in files
+                     if os.path.basename(f) == file_filter]
+        if not files:
+            return None
+        return ["node", "--test"] + [os.path.basename(f) for f in files]
+    if suite == "tests-stubs":
+        if file_filter:
+            if not file_filter.endswith(".mjs"):
+                return None
+            target = os.path.join(root, "tests", file_filter)
+            if not os.path.isfile(target):
+                return None
+            return ["node", "--test", target]
+        files = sorted(glob.glob(
+            os.path.join(root, "tests", "test_*.mjs")))
+        if not files:
+            return None
+        return ["node", "--test"] + files
+    raise ValueError("unknown suite: %r" % (suite,))
+
+
+def build_file_commands(suite, root, file_filter=None):
+    """Expand one suite into per-file (label, cmd, cwd) triples (#651).
+
+    Returns None when the suite's command is not expandable into
+    per-file runs: the caller then falls back to the single-command
+    path with the suite-level timeout only (#607 behaviour). Real
+    commands expand as:
+      python: one `unittest discover -s tests -p <file>` per test_*.py
+      node-verify / tests-stubs: one `node --test <file>` per test file
+      (the file argument keeps the form build_command produced:
+      basenames for node-verify, full paths for tests-stubs).
+    The expansion is derived from build_command's own result, so a
+    stubbed or otherwise non-standard command is never expanded.
+    """
+    cmd = build_command(suite, root, file_filter)
+    if cmd is None:
+        return None
+    cwd = suite_cwd(suite, root)
+    if suite == "python":
+        base = [sys.executable, "-m", "unittest", "discover", "-s",
+                "tests"]
+        if cmd == base:
+            names = sorted(os.path.basename(p) for p in glob.glob(
+                os.path.join(root, "tests", "test_*.py")))
+            if not names:
+                return None
+        elif (len(cmd) == len(base) + 2 and cmd[:len(base)] == base
+                and cmd[-2] == "-p"):
+            names = [cmd[-1]]
+        else:
+            return None
+        return [(name,
+                 base + ["-p", name],
+                 cwd) for name in names]
+    if suite in ("node-verify", "tests-stubs"):
+        if len(cmd) < 3 or cmd[:2] != ["node", "--test"]:
+            return None
+        expanded = []
+        for arg in cmd[2:]:
+            path = arg if os.path.isabs(arg) else os.path.join(cwd, arg)
+            if not os.path.isfile(path):
+                return None
+            expanded.append((os.path.basename(path),
+                             ["node", "--test", arg], cwd))
+        if not expanded:
+            return None
+        return expanded
+    return None
+
+
+def resolve_timeout(cli_value=None):
+    """Resolve the per-suite timeout in seconds.
+
+    Precedence: --timeout value > RUN_TESTS_TIMEOUT env var >
+    DEFAULT_TIMEOUT_SECONDS (900). An unset or unparseable env var
+    falls back to the default (with a stderr warning when unparseable).
+    """
+    if cli_value is not None:
+        return cli_value
+    raw = os.environ.get(TIMEOUT_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        return float(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (TIMEOUT_ENV_VAR, raw, DEFAULT_TIMEOUT_SECONDS),
+              file=sys.stderr)
+        return DEFAULT_TIMEOUT_SECONDS
+
+
+def resolve_file_timeout(suite, cli_value=None):
+    """Resolve the per-file timeout in seconds for one suite (#651).
+
+    Precedence: --file-timeout value > RUN_TESTS_FILE_TIMEOUT env var
+    > per-suite default in DEFAULT_FILE_TIMEOUT_SECONDS. An unset or
+    unparseable env var falls back to the suite default (with a stderr
+    warning when unparseable).
+    """
+    if cli_value is not None:
+        return cli_value
+    raw = os.environ.get(FILE_TIMEOUT_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_FILE_TIMEOUT_SECONDS[suite]
+    try:
+        return float(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (FILE_TIMEOUT_ENV_VAR, raw,
+                 DEFAULT_FILE_TIMEOUT_SECONDS[suite]),
+              file=sys.stderr)
+        return DEFAULT_FILE_TIMEOUT_SECONDS[suite]
+
+
+def resolve_workers(cli_value=None):
+    """Resolve the bounded-parallel worker count (#656).
+
+    Precedence: --workers value > RUN_TESTS_WORKERS env var >
+    DEFAULT_WORKERS (4). An unset or unparseable env var falls back
+    to the default (with a stderr warning when unparseable); a value
+    <= 0 likewise falls back to the default.
+    """
+    if cli_value is not None:
+        if cli_value > 0:
+            return cli_value
+        print("run_tests: warning: --workers=%r is not positive; "
+              "using %s" % (cli_value, DEFAULT_WORKERS), file=sys.stderr)
+        return DEFAULT_WORKERS
+    raw = os.environ.get(WORKERS_ENV_VAR)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_WORKERS
+    try:
+        value = int(raw)
+    except ValueError:
+        print("run_tests: warning: %s=%r is not a number; using %s"
+              % (WORKERS_ENV_VAR, raw, DEFAULT_WORKERS),
+              file=sys.stderr)
+        return DEFAULT_WORKERS
+    if value <= 0:
+        print("run_tests: warning: %s=%r is not positive; using %s"
+              % (WORKERS_ENV_VAR, raw, DEFAULT_WORKERS),
+              file=sys.stderr)
+        return DEFAULT_WORKERS
+    return value
+
+
+def _format_timeout(timeout):
+    """Format a timeout value for notes ('900' not '900.0')."""
+    return "%g" % (timeout,)
+
+
+def _terminate_process(proc, grace_seconds=TERMINATE_GRACE_SECONDS):
+    """Terminate a hung process; kill it if still alive after the grace.
+
+    SIGTERM first so the suite can clean up; SIGKILL only when it
+    does not exit within `grace_seconds`.
+    """
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _run_command(cmd, cwd, timeout=None):
+    """Run one suite command; return (code, output, elapsed, timed_out).
+
+    timeout=None means no limit (the pre-#607 behaviour: wait forever).
+    On timeout the process is terminated (then killed after the grace
+    period), code is TIMEOUT_EXIT_CODE (124) and timed_out is True.
+    """
+    start = datetime.now(timezone.utc)
+    timed_out = False
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+    except FileNotFoundError as exc:
+        output = "run_tests: cannot start %s: %s\n" % (cmd[0], exc)
+        code = 127
+    except OSError as exc:
+        output = "run_tests: cannot start %s: %s\n" % (cmd[0], exc)
+        code = 127
+    else:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _terminate_process(proc)
+            stdout, stderr = proc.communicate()
+            output = (stdout or "") + (stderr or "")
+            output += ("run_tests: timed out after %s seconds; "
+                       "process terminated\n" % _format_timeout(timeout))
+            code = TIMEOUT_EXIT_CODE
+        else:
+            output = (stdout or "") + (stderr or "")
+            code = proc.returncode
+    elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+    return code, output, elapsed, timed_out
+
+
+def run_command(cmd, cwd, timeout=None):
+    """Run one suite command; return (exit_code, combined_output, elapsed).
+
+    timeout=None means no limit. On timeout exit_code is
+    TIMEOUT_EXIT_CODE (124); see _run_command for the kill sequence.
+    """
+    code, output, elapsed, _timed_out = _run_command(cmd, cwd, timeout)
+    return code, output, elapsed
+
+
+def _last_output_lines(output, limit=LAST_OUTPUT_LINES):
+    """Last `limit` lines of a timed-out file's output, for the summary.
+
+    The 'run_tests: timed out after ...' trailer _run_command appends
+    is not evidence from the test itself, so it is dropped; the
+    remaining tail is what the hung file last printed.
+    """
+    lines = [ln for ln in (output or "").splitlines()
+             if not ln.startswith("run_tests: timed out after")]
+    return lines[-limit:]
+
+
+def _is_no_tests_output(output):
+    """True when unittest ran zero tests ('Ran 0 tests' + NO TESTS RAN).
+
+    Some test_*.py files are live scripts, not test modules (e.g.
+    test_385_integration_system.py): run alone they print 'Ran 0
+    tests', contribute nothing, and exit 5, while the whole-suite run
+    treats them as harmless. A zero-test file is not a failure: it
+    contributes no counts and must not fail the suite.
+    """
+    runs = list(_UNIT_RAN.finditer(output or ""))
+    return (bool(runs) and int(runs[-1].group(1)) == 0
+            and "NO TESTS RAN" in (output or ""))
+
+
+def _run_suite_per_file(suite, root, record, file_commands, timeout,
+                        file_timeout, workers=None):
+    """Run one suite file by file (#651) with bounded parallelism
+    (#656); return (record, output).
+
+    `timeout` is the #607 per-suite limit (None = no limit) and acts
+    as the suite deadline: each file gets
+    min(file timeout, suite time left). A file that times out is
+    killed, listed in the record's timed_out_files (file name, timeout
+    seconds, last output lines), contributes no counts, and does not
+    fail the suite; the remaining files and later suites still run.
+    Counts are summed over the files that finished; the suite exit
+    code is the first non-zero per-file exit code, or 0. The combined
+    output of all files is returned so run_all prints every file's
+    output as before. When the suite deadline is exhausted between
+    files, the old #607 behaviour applies: exit 124, note timeout,
+    counts unknown (0); timed_out_files collected so far is kept.
+
+    Bounded parallelism (#656): at most `workers` files run at once
+    (default 4; --workers / RUN_TESTS_WORKERS; 1 means serial, as in
+    #651). Files are dispatched in file order and each file's
+    effective timeout is min(per-file timeout, suite time left when
+    it starts); a file is not started once the deadline has passed.
+    Results are still processed strictly in file order, so the
+    combined output, the summed counts, the failed-test list, the
+    first non-zero exit code and timed_out_files all come out exactly
+    as in the serial run. A file that reports success but ran longer
+    than its effective timeout (only possible when the runner does
+    not honour its timeout) means real work ran past the suite
+    deadline, so the suite is reported as timed out as well.
+    """
+    from datetime import timedelta
+    per_file = resolve_file_timeout(suite, file_timeout)
+    n_workers = resolve_workers(workers)
+    deadline = None
+    if timeout is not None:
+        deadline = (datetime.now(timezone.utc)
+                    + timedelta(seconds=timeout))
+    parser = parse_unittest_output if suite == "python" \
+        else parse_node_output
+    totals = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
+    failed_names = []
+    timed_out_files = []
+    outputs = []
+    suite_code = 0
+    suite_timed_out = False
+    start = datetime.now(timezone.utc)
+
+    def _run_one(index, label, cmd, cwd):
+        """Run one file; return (index, code, output, elapsed,
+        timed_out, effective, started).
+
+        `started` is False when the suite deadline had already passed
+        when this file's turn came: the file never ran. `effective`
+        is the timeout this file was given.
+        """
+        if deadline is not None:
+            remaining = (deadline
+                         - datetime.now(timezone.utc)).total_seconds()
+            if remaining <= 0:
+                return (index, None, "", 0.0, False, 0.0, False)
+            effective = min(per_file, remaining)
+        else:
+            effective = per_file
+        code, output, elapsed, timed_out = _run_command(
+            cmd, cwd, effective)
+        return (index, code, output, elapsed, timed_out, effective,
+                True)
+
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        futures = [pool.submit(_run_one, i, label, cmd, cwd)
+                   for i, (label, cmd, cwd)
+                   in enumerate(file_commands)]
+        results = [f.result() for f in futures]
+    for index, code, output, elapsed, timed_out, effective, started \
+            in results:
+        label = file_commands[index][0]
+        if not started:
+            suite_timed_out = True
+            continue
+        outputs.append(output)
+        if timed_out:
+            timed_out_files.append({
+                "file": label,
+                "timeout_seconds": round(effective, 3),
+                "last_output_lines": _last_output_lines(output)})
+            continue
+        if elapsed > effective:
+            # 成功返回却跑过了分到的超时：分到的超时已是 min(单文件
+            # 超时, 套件剩余时间），跑过它意味着真实工作已越过整套
+            # deadline（正常 _run_command 会按时杀进程，不会走到
+            # 这里；只在桩不遵守超时时触发，如 #651 的 deadline
+            # 测试）。按 #607 旧行为记整套超时。
+            suite_timed_out = True
+            continue
+        counts = parser(output)
+        if counts is None and _is_no_tests_output(output):
+            # 无用例文件（如只含现网脚本的 test_385_integration_system.py）：
+            # 计 0，不记 note、不影响套件退出码（整套跑时它同样无害）。
+            continue
+        if counts is None:
+            record["note"] = (record.get("note", "") + " | "
+                              if "note" in record else "") + (
+                "unparseable output for %s; counts unknown" % label)
+        else:
+            for key in totals:
+                totals[key] += counts[key]
+            failed_names.extend(counts.get("failed_tests", []))
+        if code != 0 and suite_code == 0:
+            suite_code = code
+    elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+    record["elapsed_seconds"] = round(elapsed, 3)
+    if suite_timed_out:
+        timeout_note = ("timeout after %s seconds (suite %s)"
+                        % (_format_timeout(timeout), suite))
+        record["note"] = ((record.get("note", "") + " | ")
+                          if "note" in record else "") + timeout_note
+        record["exit_code"] = TIMEOUT_EXIT_CODE
+    else:
+        record.update(totals)
+        record["exit_code"] = suite_code
+        if failed_names:
+            record["failed_tests"] = failed_names
+    if timed_out_files:
+        record["timed_out_files"] = timed_out_files
+    return record, "".join(outputs)
+
+
+def run_suite(suite, root, file_filter=None, runner=run_command,
+              timeout=None, file_timeout=None, workers=None):
+    """Run one suite and return its summary record (not yet written).
+
+    timeout is the per-suite limit in seconds (None = no limit). When
+    the default runner is used and the suite times out, the record's
+    exit_code is TIMEOUT_EXIT_CODE (124) and its note says timeout with
+    the suite name and the timeout seconds; counts stay 0 (unknown).
+    Stub runners keep the two-argument runner(cmd, cwd) protocol from
+    task #605 and are never passed a timeout.
+    With the default runner and an expandable command, the suite runs
+    file by file instead (#651), with bounded parallelism (#656): see
+    _run_suite_per_file. A non-expandable command (e.g. a stubbed
+    command in tests) keeps the single-command path above.
+    file_timeout is the per-file limit (None = resolve from
+    --file-timeout / RUN_TESTS_FILE_TIMEOUT / per-suite default);
+    workers is the parallel worker count (None = resolve from
+    --workers / RUN_TESTS_WORKERS / default 4).
+    """
+    record = {"suite": suite, "total": 0, "passed": 0, "failed": 0,
+              "skipped": 0, "elapsed_seconds": 0.0,
+              "timestamp": datetime.now(timezone.utc).isoformat(
+                  timespec="seconds").replace("+00:00", "Z"),
+              "exit_code": 0}
+    if file_filter:
+        record["note"] = "subset run: file=%s" % file_filter
+    cmd = build_command(suite, root, file_filter)
+    if cmd is None:
+        record["exit_code"] = 2
+        record["note"] = (record.get("note", "") + " | " if file_filter
+                          else "") + "no matching test files; suite skipped"
+        return record, None
+    if runner is run_command:
+        expanded = build_file_commands(suite, root, file_filter)
+        if expanded is not None:
+            return _run_suite_per_file(suite, root, record, expanded,
+                                       timeout, file_timeout, workers)
+        code, output, elapsed, timed_out = _run_command(
+            cmd, suite_cwd(suite, root), timeout)
+    else:
+        code, output, elapsed = runner(cmd, suite_cwd(suite, root))
+        timed_out = False
+    record["elapsed_seconds"] = round(elapsed, 3)
+    record["exit_code"] = code
+    if timed_out:
+        timeout_note = ("timeout after %s seconds (suite %s)"
+                        % (_format_timeout(timeout), suite))
+        record["note"] = ((record.get("note", "") + " | ")
+                          if "note" in record else "") + timeout_note
+    parser = parse_unittest_output if suite == "python" else parse_node_output
+    counts = parser(output)
+    if counts is None:
+        record["note"] = (record.get("note", "") + " | " if "note" in record
+                          else "") + "unparseable output; counts unknown"
+    else:
+        record.update(counts)
+    return record, output
+
+
+def append_summary(summary_path, record):
+    """Append one summary record as a JSONL line (never overwrite)."""
+    parent = os.path.dirname(os.path.abspath(summary_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def run_all(selected, root, summary_path, file_filter=None,
+            runner=run_command, timeout=None, file_timeout=None,
+            workers=None):
+    """Run the selected suites in order; return the aggregate exit code.
+
+    A failing suite never stops the later ones; every suite appends
+    exactly one summary line. Aggregate exit code is 0 only when every
+    suite exited 0 (a suite that could not start counts as failed).
+    A timed-out suite counts as failed (exit_code 124) and the later
+    suites still run. A suite with timed-out files but no failing file
+    exits 0 (#651), so it does not fail the aggregate.
+    """
+    aggregate = 0
+    for suite in selected:
+        record, output = run_suite(suite, root, file_filter, runner,
+                                   timeout, file_timeout, workers)
+        append_summary(summary_path, record)
+        if output:
+            sys.stdout.write(output)
+            if not output.endswith("\n"):
+                sys.stdout.write("\n")
+        print("run_tests: %s" % json.dumps(record, ensure_ascii=False))
+        if record["exit_code"] != 0:
+            aggregate = 1
+    return aggregate
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Run the repo test suites and append one summary "
+                    "line per suite to tests/run-summary.jsonl.")
+    parser.add_argument("--only", nargs="+", choices=list(SUITES),
+                        default=list(SUITES),
+                        help="suites to run (default: all three)")
+    parser.add_argument("--file", default=None, metavar="NAME",
+                        help="small-scale check: only run the test file "
+                             "named NAME in each suite")
+    parser.add_argument("--root", default=os.getcwd(),
+                        help="repo root (default: current directory)")
+    parser.add_argument("--summary", default=None,
+                        help="summary JSONL path (default: "
+                             "<root>/tests/run-summary.jsonl)")
+    parser.add_argument("--timeout", type=float, default=None,
+                        metavar="SECONDS",
+                        help="per-suite timeout in seconds (default: 900; "
+                             "or set the %s environment variable)"
+                        % TIMEOUT_ENV_VAR)
+    parser.add_argument("--file-timeout", type=float, default=None,
+                        metavar="SECONDS",
+                        help="per-file timeout in seconds (default: "
+                             "180 for node-verify, "
+                             "%s for python, %s for tests-stubs; "
+                             "or set the %s environment variable)"
+                        % (DEFAULT_FILE_TIMEOUT_SECONDS["python"],
+                           DEFAULT_FILE_TIMEOUT_SECONDS["tests-stubs"],
+                           FILE_TIMEOUT_ENV_VAR))
+    parser.add_argument("--workers", type=int, default=None,
+                        metavar="N",
+                        help="max test files running at once (default: "
+                             "%s; or set the %s environment variable; "
+                             "1 means serial, as in #651)"
+                        % (DEFAULT_WORKERS, WORKERS_ENV_VAR))
+    args = parser.parse_args(argv)
+    root = os.path.abspath(args.root)
+    summary_path = (os.path.abspath(args.summary) if args.summary
+                    else os.path.join(root, DEFAULT_SUMMARY))
+    timeout = resolve_timeout(args.timeout)
+    # 夹具预检（任务 #648，#650 返工）：套件开始前先做；有问题时报缺
+    # 哪一个文件、哪一行引用它，套件不启动，退出码 2。夹具齐全时
+    # 不影响正常跑。
+    problems = check_fixtures(root)
+    if problems:
+        sys.stderr.write(format_fixture_problems(problems) + "\n")
+        sys.stderr.write(
+            "run_tests: 夹具预检失败：%d 个问题，套件未启动\n"
+            % len(problems))
+        return 2
+    return run_all(args.only, root, summary_path, args.file,
+                   timeout=timeout, file_timeout=args.file_timeout,
+                   workers=args.workers)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,8 +3,8 @@
 
 fleet-ws 是 A7A 上的共享工作区 HTTP 服务（默认 http://100.126.115.63:8378），
 与 GhostBus 中转共享区（MCP workspace）是两个不同的存储，不要混淆：
-  fleet-ws：      GET /list?dir= 列目录、GET /files/<路径> 读、PUT /files/<路径> 写，
-                  请求头 x-fleet-token。
+  fleet-ws：      GET /list?dir= 列目录、GET /files/<路径> 读、PUT /files/<路径> 写、
+                  DELETE /files/<路径> 删，请求头 x-fleet-token。
   中转共享区：    走 GhostBus MCP workspace_* 工具，与 fleet-ws 无关。
 
 令牌从成员本机接入时存下的共享工作区令牌文件读（默认
@@ -19,6 +19,7 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
                   [--base-url URL] [--token-file PATH]
   fleet_ws.py put <路径> <本地文件> [--no-verify]
                   [--base-url URL] [--token-file PATH]
+  fleet_ws.py delete <路径> [--base-url URL] [--token-file PATH]
   fleet_ws.py --help
 
   --fallback-bus（只对 get / list 有效）：fleet-ws 拿不到时走第二路——
@@ -51,6 +52,10 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
         "bytes: N sha256: <hex>"；读回不一致时延迟重试再判
         （任务 #738：3 次、间隔 2/5/10 秒），重试后仍不一致
         报错退出 1。
+  delete  删 fleet-ws 指定文件：先 GET 取字节数（不存在时报
+        "delete <路径>: no such file (HTTP 404)" 退出 1），再 DELETE；
+        成功在 stderr 打印 "deleted <路径> (<N> bytes)"。
+        只删指定文件，不动其他文件；不接受 --fallback-bus。
   任何失败（令牌文件缺失、连接失败、服务端非 2xx、核对不一致）都打印
   明确错误到 stderr 并退出非零码，不静默成功。
 """
@@ -397,6 +402,31 @@ def cmd_put(opener, base_url, token, path, local_file, verify):
     return 0
 
 
+def cmd_delete(opener, base_url, token, path):
+    """删 fleet-ws 指定文件（任务 #758）。
+
+    先 GET 取服务端所存字节数（口径与 put 的 "bytes: N" 一致，
+    即文件本身的字节；.b64 文件不解码）。文件不存在时 GET 报 404，
+    转为明确的 delete 报错退出 1，不发 DELETE。再 DELETE，
+    成功在 stderr 打印 "deleted <路径> (<N> bytes)"。
+    """
+    try:
+        _, body = request(opener, base_url, token, "GET",
+                          "/files/" + _quote_path(path))
+    except FleetWsError as ex:
+        if ex.status == 404:
+            raise FleetWsError("delete %s: no such file (HTTP 404)" % path)
+        raise
+    size = len(body)
+    status, _ = request(opener, base_url, token, "DELETE",
+                        "/files/" + _quote_path(path))
+    if status not in (200, 201, 204):
+        raise FleetWsError("delete %s: unexpected HTTP status %s"
+                           % (path, status))
+    print("deleted %s (%d bytes)" % (path, size), file=sys.stderr)
+    return 0
+
+
 USAGE = __doc__.split("用法：", 1)[1].strip().split("\n\n行为：", 1)[0]
 
 
@@ -406,8 +436,8 @@ def _parse(argv):
         print("用法：" + USAGE)
         return None, {}, []
     cmd = argv[0]
-    if cmd not in ("list", "get", "put"):
-        raise FleetWsError("unknown command %r (want list/get/put); "
+    if cmd not in ("list", "get", "put", "delete"):
+        raise FleetWsError("unknown command %r (want list/get/put/delete); "
                            "run with --help" % cmd)
     opts = {"dir": "", "out": None, "sha256": None, "no-verify": False,
             "base-url": None, "token-file": None, "fallback-bus": False}
@@ -477,6 +507,13 @@ def main(argv=None):
                 raise FleetWsError("put needs <path> and <local file>")
             return cmd_put(opener, base_url, token, pos[0], pos[1],
                            not opts["no-verify"])
+        if cmd == "delete":
+            if opts["fallback-bus"]:
+                raise FleetWsError(
+                    "--fallback-bus is only for get/list")
+            if len(pos) != 1:
+                raise FleetWsError("delete needs exactly one <path>")
+            return cmd_delete(opener, base_url, token, pos[0])
     except FleetWsError as ex:
         print("fleet_ws: error: %s" % ex, file=sys.stderr)
         return 1

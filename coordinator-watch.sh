@@ -5,7 +5,8 @@ set -u
 DIR="$HOME/workspace/muse-fleet"
 KEY="$(cat "$DIR/relay-key.txt")"
 TOKEN="$(cat "$DIR/chovy-agent-token.txt")"
-PROXY="${HTTPS_PROXY%:*}:3130"
+# 只取 host（egress 凭证会轮换，带 userinfo 的代理 URL 会被拒）；见 fleet_send.py 同款修法。
+_H="${HTTPS_PROXY#*://}"; _H="${_H#*@}"; _H="${_H%%:*}"; PROXY="http://${_H}:3130"
 BASE="http://100.126.115.63:8377"
 SEQ_FILE="$DIR/chovy-seq.txt"
 [ -f "$SEQ_FILE" ] || echo 0 > "$SEQ_FILE"

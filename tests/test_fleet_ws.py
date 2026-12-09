@@ -217,7 +217,8 @@ class TestFleetWs(FleetWsTestBase):
             self.assertIn(word, proc.stdout)
 
     def test_unknown_command_fails(self):
-        proc = self.run_cli("delete", "a.txt")
+        # #758 后 delete 已是合法子命令，改用仍不存在的子命令测未知命令路径。
+        proc = self.run_cli("frobnicate", "a.txt")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn(b"unknown command", proc.stderr)
 

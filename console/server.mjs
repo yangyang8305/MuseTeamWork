@@ -3668,6 +3668,134 @@ async function runUsageAutoNudge(nowMs) {
   }
 }
 
+// 任务 #757：领取静默催报——任务被领取后 15 分钟内成员没有任何动作
+// （无消息、无文件、无状态变化），控制台定时器发一次催报消息给该成员。
+// 与 runUsageAutoNudge 同一 tick（4 分钟 setInterval）里跑；只认 status
+// 为 claimed 的任务（已完成/已取消不催）；领取时间取 claimTimes
+// （task.claim 事件），无事件时按 updatedAt 计（与自动改派同口径）；
+// 成员动作认 d.events 里领取之后该成员名下的 file.put / message.send /
+// task.claim / task.complete（与 #661 近期进度同口径），领取后有任何
+// 一次动作即不再催（静默只按“领取后 15 分钟内无动作”判定，不顺延）。
+// 同一任务只催一次：催过任务 id 持久记在 claim-silence-nudge.json
+// （重启后仍有效），另查审计 task.nudge（claim-silence）兜底；
+// bus_send 失败不记催报标记、不记审计，下轮再试。
+// 总管不催：持有人为 chovy 或成员表 role 为 coordinator /“总管”时跳过
+// （#600 总管排除口径；任务书称 #690，基线里总管排除在 #600）。
+const CLAIM_SILENCE_NUDGE_FILE = path.join(DIR, "claim-silence-nudge.json");
+const CLAIM_SILENCE_MS = 15 * 60 * 1000;
+const CLAIM_SILENCE_ACTIVITY_EVENT_TYPES = new Set(["file.put", "message.send", "task.claim", "task.complete"]);
+function readClaimSilenceNudge() {
+  try {
+    const v = JSON.parse(fs.readFileSync(CLAIM_SILENCE_NUDGE_FILE, "utf8"));
+    if (v && typeof v === "object" && v.nudgedAt
+      && typeof v.nudgedAt === "object" && !Array.isArray(v.nudgedAt))
+      return { nudgedAt: v.nudgedAt };
+  } catch {}
+  return { nudgedAt: {} };
+}
+function writeClaimSilenceNudge(state) {
+  fs.writeFileSync(CLAIM_SILENCE_NUDGE_FILE, JSON.stringify(state, null, 2));
+}
+// 审计兜底：此前是否已对该任务记过领取静默催报（task.nudge，含 claim-silence）。
+function hasClaimSilenceNudgeAudit(taskId) {
+  try {
+    return readAudit().some((e) => e && e.action === "task.nudge"
+      && e.target === `task:${taskId}`
+      && typeof e.detail === "string" && e.detail.includes("claim-silence"));
+  } catch { return false; }
+}
+// 领取之后该成员名下最新的一条动作事件；没有返回 null。
+// 领取事件本身 at 等于领取时间，不计入（只认严格晚于领取时间的事件）。
+function findClaimSilenceActivity(d, holder, claimMs) {
+  if (!holder || !Number.isFinite(claimMs)) return null;
+  let latest = null;
+  for (const e of d.events || []) {
+    if (!e || e.actor !== holder || !CLAIM_SILENCE_ACTIVITY_EVENT_TYPES.has(e.type)) continue;
+    const at = Date.parse(e.at || "");
+    if (!Number.isFinite(at) || at <= claimMs) continue;
+    if (!latest || at > latest.ms) latest = { ms: at, type: e.type, at: e.at };
+  }
+  return latest ? { type: latest.type, at: latest.at } : null;
+}
+// 领取静默催报正文：写明任务号与已静默时长。
+function buildClaimSilenceNudgeMessage({ taskId, silentMinutes }) {
+  return `任务 #${taskId} 领取后已静默 ${silentMinutes} 分钟：领取后一直没有消息、文件或状态变化，请回复一下进度或继续执行；不用完成任务，只需说明进展。`;
+}
+let claimSilenceNudgeRunning = false;
+async function runClaimSilenceNudge(nowMs) {
+  if (claimSilenceNudgeRunning)
+    return { ok: true, skipped: "already-running", nudged: 0, results: [] };
+  claimSilenceNudgeRunning = true;
+  try {
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const state = readClaimSilenceNudge();
+    // 任务 #647：定时器读实时数据（与 runAutoReassign 同一路；
+    // journal 不新或实时失败时回落快照）。
+    const d = await readDataForAutoReassign();
+    const claimAt = claimTimes(d);
+    const results = [];
+    for (const t of d.tasks || []) {
+      if (t.status !== "claimed") continue;
+      const taskId = t.id;
+      const holder = t.claimedBy || t.assignee;
+      if (!holder) {
+        results.push({ taskId, skipped: "no-holder" });
+        continue;
+      }
+      // 任务 #600：总管领取的任务不走催报。
+      const agent = (d.agents || []).find((a) => a.name === holder) || null;
+      if (holder === "chovy" || holder === CONSOLE_AGENT
+        || (agent && (agent.role === "coordinator" || agent.role === "总管"))) {
+        results.push({ taskId, holder, skipped: "coordinator" });
+        continue;
+      }
+      const cAt = claimAt[taskId] || t.updatedAt;
+      const claimMs = Date.parse(cAt || "");
+      if (!Number.isFinite(claimMs) || claimMs <= 0) {
+        results.push({ taskId, holder, skipped: "no-claim-time" });
+        continue;
+      }
+      const silentMs = now - claimMs;
+      if (silentMs < CLAIM_SILENCE_MS) {
+        results.push({ taskId, holder, skipped: "not-yet",
+          silentMinutes: Math.floor(silentMs / 60000) });
+        continue;
+      }
+      const silentMinutes = Math.floor(silentMs / 60000);
+      const activity = findClaimSilenceActivity(d, holder, claimMs);
+      if (activity) {
+        results.push({ taskId, holder, skipped: "active",
+          via: activity.type, at: activity.at, silentMinutes });
+        continue;
+      }
+      const key = String(taskId);
+      if (state.nudgedAt[key] || hasClaimSilenceNudgeAudit(taskId)) {
+        results.push({ taskId, holder, skipped: "already-nudged", silentMinutes });
+        continue;
+      }
+      let sent;
+      try {
+        sent = await busCall("bus_send", { agent: CONSOLE_AGENT, to: holder,
+          body: buildClaimSilenceNudgeMessage({ taskId, silentMinutes }) });
+      } catch (e) {
+        console.error("claim-silence nudge failed:", taskId, e.message);
+        results.push({ taskId, holder, skipped: "send-failed",
+          error: e.message, silentMinutes });
+        continue;
+      }
+      state.nudgedAt[key] = new Date(now).toISOString();
+      writeClaimSilenceNudge(state);
+      appendAudit("task.nudge", `task:${taskId}`,
+        `领取静默催报：任务 #${taskId} 被 ${holder} 领取后 ${silentMinutes} 分钟无消息、无文件、无状态变化（触发原因 claim-silence），已发催报消息`, "系统");
+      results.push({ taskId, holder, nudged: true, silentMinutes,
+        messageId: sent && (sent.id ?? (sent.message && sent.message.id)) || null });
+    }
+    return { ok: true, nudged: results.filter((r) => r.nudged).length, results };
+  } finally {
+    claimSilenceNudgeRunning = false;
+  }
+}
+
 // 任务 #436：批量评审服务端——单项评审抽成 applyReview，供 POST /api/review 与
 // POST /api/review/bulk 共用同一路写回、去重（#433）与审计；单项接口的
 // 请求校验、状态码与成功回包形状保持不变。返回 { id, ok, deduped, error, rec }，
@@ -4537,6 +4665,16 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/usage/auto-nudge/run" && req.method === "POST") {
     readJsonBody(req, res, 10000, async () => {
       const r = await runUsageAutoNudge();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    });
+    return;
+  }
+  // 领取静默催报（任务 #757）：POST /api/claim-silence-nudge/run 立刻跑一次
+  // 检查（供控制台手动触发与测试），回 runClaimSilenceNudge 的汇总。
+  if (url.pathname === "/api/claim-silence-nudge/run" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async () => {
+      const r = await runClaimSilenceNudge();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(r));
     });
@@ -5425,6 +5563,10 @@ export { buildState, buildStateFromData, buildStateLive, buildStateDelta, buildS
   relayFilesList, relayFilesSummary, relayFilesPage };
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
+// 任务 #757：导出 runClaimSilenceNudge 与领取静默催报纯函数供
+// tests/test_server_claim_silence_nudge.mjs 导入断言。
+export { runClaimSilenceNudge, buildClaimSilenceNudgeMessage,
+  findClaimSilenceActivity, CLAIM_SILENCE_MS };
 // 任务 #647：导出 runAutoReassign 供 tests/test_console_auto_reassign_live.mjs 导入断言。
 export { runAutoReassign };
 // 任务 #664：导出评审列表实时分支供 tests/test_console_review_live.mjs 断言。
@@ -5465,6 +5607,8 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
     sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
     runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
     runUsageAutoNudge().catch((e) => console.error("usage auto-nudge check failed:", e.message));
+    // 任务 #757：领取静默催报（与自动催报同节拍；失败只记日志）。
+    runClaimSilenceNudge().catch((e) => console.error("claim-silence nudge check failed:", e.message));
     // 任务 #690：用量自报完成回报自动写回台账（与自动催报同节拍；
     // 只扫 console 建的「用量自报」已完成任务，解析回报写回 usage.json）。
     (async () => {

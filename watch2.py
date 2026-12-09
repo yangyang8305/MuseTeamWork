@@ -46,9 +46,11 @@ TOKEN = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt")
 PROXY = None
 hp = os.environ.get("HTTPS_PROXY", "")
 if hp:
-    # fleet tunnel proxy is the runtime egress proxy host on port 3130
-    base = hp.rsplit(":", 1)[0]
-    PROXY = base + ":3130"
+    # fleet tunnel proxy is the runtime egress proxy host on port 3130;
+    # only the host is kept (egress credentials rotate; userinfo in the
+    # proxy URL becomes a Proxy-Authorization header and gets 407s).
+    _host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0]
+    PROXY = "http://%s:3130" % _host if _host else None
 OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {})
 )

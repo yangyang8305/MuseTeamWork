@@ -62,6 +62,13 @@ a{color:var(--accent)}
 .page-grid{display:grid;gap:16px;align-items:start}
 .panel{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-card);padding:16px 20px;min-width:0}
 .panel-title{font-size:14px;font-weight:500;margin:0 0 12px}
+/* #755 总览「最近动态」默认折叠：标题本身就是开关，复用现有卡片字号/配色（--text-2 辅助色、--accent 焦点色），不引入新配色 */
+.fold-toggle{background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:6px}
+.fold-toggle:hover .fold-toggle__label{text-decoration:underline}
+.fold-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+.fold-toggle__chev{color:var(--text-2);font-size:12px;line-height:1;transition:transform .15s ease}
+.fold-toggle[aria-expanded="true"] .fold-toggle__chev{transform:rotate(90deg)}
+.fold-toggle__count{color:var(--text-2);font-weight:400}
 .panel-title-row{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .panel-title-row .panel-title{margin:0}
 .sub-title{font-size:13px;font-weight:500;color:var(--text-2);margin:16px 0 8px}
@@ -224,7 +231,10 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .task-card{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 10px;margin-bottom:8px;cursor:pointer;background:var(--surface-1);min-width:0}
 .task-card:hover{border-color:var(--accent)}
 .task-card__title{display:flex;align-items:flex-start;gap:8px}
-.task-card__title .t{flex:1;font-weight:500;overflow-wrap:anywhere}
+/* #756 看板长标题单行省略：标题只占一行、超长加省略号，悬停 title 看全文
+   （与 #410 #17 项目文件名单行省略同款做法）；徽章与改派按钮不参与压缩 */
+.task-card__title .t{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-card__title .btn,.task-card__title .badge{flex-shrink:0}
 .task-card__meta{color:var(--text-2);font-size:12px;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
 .task-card__meta span{min-width:0}
 /* #702 任务卡片耗时两段式：排队／执行各为一段带标签的独立片段，沿用现有
@@ -415,7 +425,7 @@ canvas.chart{width:100%;display:block}
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
             <section class="panel"><h2 class="panel-title">当前告警</h2><div>当前告警 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条 <button class="link-button" id="alert-goto">查看告警 →</button></div><div id="ov-alert-list"></div></section>
           </div>
-          <section class="panel"><h2 class="panel-title">最近动态</h2><div id="ov-events">—</div></section>
+          <section class="panel" id="ov-events-panel"><h2 class="panel-title"><button class="fold-toggle" id="ov-events-toggle" aria-expanded="false" aria-controls="ov-events"><span class="fold-toggle__chev" aria-hidden="true">▸</span><span class="fold-toggle__label">最近动态</span><span class="fold-toggle__count" id="ov-events-count"></span></button></h2><div id="ov-events" hidden>—</div></section>
         </div>
 
         <div class="page" data-pane="alerts">
@@ -850,7 +860,20 @@ function renderEvents(){
   $('events').innerHTML = all.slice(0, 60).map(eventLine).join('') || '<span class="text-dim">无</span>';
   const ov = $('ov-events');
   if (ov) ov.innerHTML = all.slice(0, 80).map(eventLine).join('') || '<span class="text-dim">无</span>';
+  const cnt = $('ov-events-count');
+  if (cnt) cnt.textContent = all.length ? `（${all.length} 条）` : '';
 }
+/* #755 总览「最近动态」默认折叠：折叠态只隐藏展示层，列表数据照常渲染不丢；
+   10 秒主刷新只重渲染列表，不重置折叠态；点标题展开/收起。 */
+let ovEventsOpen = false;
+function renderOvEventsToggle(){
+  const tgl = $('ov-events-toggle'), box = $('ov-events');
+  if (!tgl || !box) return;
+  tgl.setAttribute('aria-expanded', ovEventsOpen ? 'true' : 'false');
+  box.hidden = !ovEventsOpen;
+}
+$('ov-events-toggle').onclick = () => { ovEventsOpen = !ovEventsOpen; renderOvEventsToggle(); };
+renderOvEventsToggle();
 
 /* ---------- 成员详情 ---------- */
 let memberReq = 0;
@@ -1098,7 +1121,7 @@ function taskLine(t, meta, res, reassign){
   const ar = autoReassignedIds.has(Number(t.id)) ? '<span class="badge">已自动改派</span>' : '';
   const who = t.claimedBy || t.assignee;
   const av = who ? avatarHtml(who) : '';
-  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title"><span class="t">#${t.id} ${esc(t.title)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
+  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title"><span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
 }
 function reassignTargets(current){
   const fromState = (state.agents || []).map(a => a.name).filter(n => n && n !== current && n !== 'console');
@@ -2291,7 +2314,7 @@ async function loadProject(name){
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
     const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
-    const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task-card" data-task="${t.id}"><div class="task-card__title"><span class="t">#${t.id} ${esc(t.title)}</span><span class="badge">${statusMap[t.status] || t.status}</span></div><div class="task-card__meta"><span>${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</span></div>${t.result ? `<div class="task-card__result">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="text-dim">无相关任务</span>';
+    const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task-card" data-task="${t.id}"><div class="task-card__title"><span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span><span class="badge">${statusMap[t.status] || t.status}</span></div><div class="task-card__meta"><span>${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</span></div>${t.result ? `<div class="task-card__result">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="text-dim">无相关任务</span>';
     const msgHtml = p.messages.length ? p.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub-title">文件（${p.files.length}）</h3>${filesHtml}
       <h3 class="sub-title">相关任务（${p.tasks.length}）</h3>${tasksHtml}

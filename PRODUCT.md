@@ -184,7 +184,11 @@
 - 0.2 秒套件超时在合跑负载下误杀正常腿（2026-12-09 19:49 轮总管部署后跑全套发现，已修）：test_timeout_does_not_block_later_suites 在合跑里失败（node-verify 腿 exit 124，期望 0），单跑通过。根因：run_all 的套件超时 0.2 秒，合跑负载下 python -c 启动可超 0.2 秒。总管把该测试的套件超时改 1.0 秒（其余 0.2 秒断言测试不动），复跑 3 项全过。教训与 SHORT_TIMEOUT 同款：亚秒级超时断言须留负载余量。
 - [x] #731 接线测试断言与夹具设计矛盾（2026-12-09 20:49 轮总管跑全套发现，已修）：tests/test_probe_console_live_wiring.py 的 test_over_limit_stub_fails 断言全部十页高度 >1350，但 stub_tall.html 夹具按 #707 设计只有总览页是 2000px 高页、其余九页均为 900（README-707 原文：“其余九页均为 900”），首跑即失败（Python 885/886）。探针本身正确——实测 failures 含 `1600x900 overview 2000>1080`。总管直接修测试：第 120 行改断言总览页 >1350、其余九页 ≤1080；接线文件复跑 8/8、Python 一腿复跑 886/886。另记：19:49 轮“全套 874/874 全绿”是在接线测试文件落进 tests/ 之前跑的，该测试此前从未实际跑过。
 - 代理凭证随 3130 URL 带出致请求被拒（2026-12-09 22:49 轮总管定位，已修 5 个高频文件＋review_task.py）：fleet_send.py、fleet_state.py、fleet_ws.py、round_check2.py、bus-call.sh、review_task.py 把 HTTPS_PROXY 的 host 端口换成 3130 时保留了 egress userinfo；urllib 把 userinfo 转成 Proxy-Authorization 头，egress 凭证轮换（14:00–14:10 UTC 内见过三个不同密码）后过期凭证的请求被拒（407／空响应），无凭证的请求始终通过（curl 无凭证 200、urllib 无凭证 50KB PUT 通过）。修法：只取 host、拼 `http://<host>:3130`，不带 userinfo；修后 50KB PUT 两次、100KB、102400、112640 字节 PUT 均通过（修后紧接一次 50KB 失败为单次偶发，未复现）。其余约 20 处同款写法（watch2.py、stress_*.py、dispatch_*.py、alert_push.py 等）待扫尾，见新队列项。另：test_round_check2.py 的 test_tunnel_proxy_port_3130 原断言带 userinfo 的旧行为，已随修法改断言为剥离后形式并加一例。
+  - 2026-12-10 01:49 轮扫尾闭合：总管直接修 31 个在用文件（#752 取消后接手），回归测试 tests/test_proxy_no_userinfo.py 8/8；verify/ 与 incoming/ 下 4 处同款写法属归档／夹具、按测试文件口径不在扫尾范围。
 - 中转 MCP 大 PUT 请求体上限约 114KB（2026-12-09 22:49 轮总管定位，未修）：从本机经 3130 代理向中转 POST /mcp，JSON 请求体超 ~114KB 即空响应失败（112640 字节文本可、117760 字节败、128000 字节败）；同代理下 fleet-ws PUT 131072 字节成功，故上限在中转侧，不在代理。中转 handler.mjs 的 MAX_BODY_BYTES=1,000,000，实际卡点未定位。后果：总管侧 MCP 大写操作（如 --refresh-baseline 放 126KB base64 基线）失败，过去多起“写操作落地、响应丢失”可能同根因；另 21:49 轮称 server-v87.mjs.b64 已放“双路”，实测中转路 workspace_get_file 报 file not found（2026-12-09 ~14:05 UTC 查），只有 fleet-ws 路有，很可能同因。本轮变通：大基线改走 fleet-ws 放、成员侧验 sha 再改（#749/#750 已用此法）。另记：bus_cancel_task 调用漏 agent 参数时返回空响应、任务未取消（#745 第一次取消失败），按 dispatch_reassign2.py 既有形状补 agent=chovy 后一次成功；调用者须带 agent。修复见新队列项。
+  - 2026-12-10 01:49 轮闭合（#751）：根因不是字节上限，是 handler.mjs 的 body deadline（requestMs 默认 30 秒）超时后直接 socket.destroy() 不发响应；所谓约 114KB 上限 = 30 秒 × 当时路径速率约 3.8KB/s。补丁改为超时回 HTTP 408 可读错误再断 socket，已部署 A7A 并现网复核通过。
+- console_height_check.py 在 390 视口下误用 1600×900 高度限值（2026-12-10 01:49 轮总管发现，未修）：工具对任何视口都套用总览 1080／其余 1350 的限值，390 下 workspace 28637px、board 10358px 等长列表页必然超限；高度限值只定义在 1600×900 视口，390 只查无横向溢出（本轮探针腿 390 各页 scrollWidth=390 全过、#755 套件 390 scrollWidth 390/390 通过）。修法：工具按视口区分判定（非 1600×900 时只报高度、不判上限），或窄屏只查 scrollWidth。
+- #758 交付使旧测试 test_unknown_command_fails 失效（2026-12-10 01:49 轮总管发现，已修）：该测试用 `delete` 当未知命令断言 stderr 含 "unknown command"，#758 后 delete 成了合法子命令，合跑 Python 939/940 唯一失败。总管直接修测试：改测仍不存在的 `frobnicate`，断言与意图不变；tests/test_fleet_ws 13/13、test_fleet_ws_delete 6/6，全套重跑 Python 940/940。
 
 ## 已知边界（写进说明，不藏着）
 - 成员本地进程全停时远程拉不起来，系统靠改派保任务
@@ -638,12 +642,17 @@
 - [x] 派活 --force 越过审计记录（2026-12-09 21:49 轮新提，本轮现网发现）：fleet_send 主题查重误拦频发，每轮总管多次 --force 越过（如 #737/#738/#739 三件同轮越过），越过理由只散在 STATUS.md 文字里、无结构记录，下一次扩通用词表时无据可查。修法：fleet_send.py --force 建任务时把越过记录追加进仓库 fleet_send_overrides.jsonl（一行一条：时间、标题、命中清单、越过原因），--check-topic 被拦时提示该记录的存在；不改守门逻辑与 exit 码。验收：--force 建任务后日志多一行且字段齐全；同一标题再次 --check-topic 时提示已有越过记录；测试不少于 4 项。本轮只写进队列，不派发——容量已满，交下轮。
   - 进行中（2026-12-09 22:49 轮）：#749 已派 worker-02（22:20 JST 派发、3 秒后领取），基线 fleet_send-v749.py.b64（仓库现行版 fleet_send.py，94763 字节 sha ead6555201c6…；注意：本轮因中转 MCP ~114KB 请求体上限，基线只能放 fleet-ws 路，未走 --refresh-baseline，任务正文已写明成员侧验 sha 再改）。首派 --check-topic 被拦（命中为通用词与旧任务，无一是 --force 审计本身），核对后 --force 越过。验收交下一轮。
   - 2026-12-09 23:49 轮闭合：#749（worker-02）已过审——交付 fleet_send.py（102453 字节，sha a2e605b3…）、新测试 15513 字节（sha ede4c8d2…）、README-749.md（8545 字节，sha 95eb95d9…），双路取回与回报逐字一致；diff 196 行只动越过记录相关处（--override-reason 解析、记录读写、--check-topic 提示、--force 追加打印）；新测试总管独立复跑 18/18（旧版基线 12 项失败对照一致）；既有 fleet_send 10 套测试全过（arg_guard 2 项旧文案断言由总管随新用法行同步更新后通过，check_topic 亦通过）；总管现网验证通过：#751 派发 --check-topic 被拦（121 仓库命中＋34 任务命中，全是 put/fix/mcp 通用词），--force --override-reason 建任务 exit 0（任务 #751），fleet_send_overrides.jsonl 多一行且字段齐全、stdout 打印同一条记录；同一标题再 --check-topic 仍拦截 exit 6 且提示“该标题已有 1 条越过记录”。已部署为仓库现行版 fleet_send.py；fleet_send_overrides.jsonl 由 .gitignore 忽略（#749 代码里补的规则），不入库。
-- [ ] 中转 MCP 大 PUT 请求体上限定位与修复（2026-12-09 22:49 轮新提，本轮现网发现）：从本机经 3130 代理向中转 POST /mcp 时，JSON 请求体超 ~114KB 即空响应失败（112640 字节文本可、117760 字节败、128000 字节败）；同代理下 fleet-ws PUT 131072 字节成功，故上限在中转侧，不在代理。中转 handler.mjs 的 MAX_BODY_BYTES=1,000,000，实际卡点未定位。后果：总管侧 MCP 大写操作（如 --refresh-baseline 放 126KB base64 基线）会失败，过去多起“写操作落地、响应丢失”可能同根因。本轮变通：大基线改走 fleet-ws 放、成员侧验 sha 再改（#749/#750 已用此法）。验收：从本机经代理对中转做一次 200KB 的 workspace_put_file，成功并读回同 sha；写操作失败时返回可读错误而非空响应；回归测试不少于 3 项。
+- [x] 中转 MCP 大 PUT 请求体上限定位与修复（2026-12-09 22:49 轮新提，本轮现网发现）：从本机经 3130 代理向中转 POST /mcp 时，JSON 请求体超 ~114KB 即空响应失败（112640 字节文本可、117760 字节败、128000 字节败）；同代理下 fleet-ws PUT 131072 字节成功，故上限在中转侧，不在代理。中转 handler.mjs 的 MAX_BODY_BYTES=1,000,000，实际卡点未定位。后果：总管侧 MCP 大写操作（如 --refresh-baseline 放 126KB base64 基线）会失败，过去多起“写操作落地、响应丢失”可能同根因。本轮变通：大基线改走 fleet-ws 放、成员侧验 sha 再改（#749/#750 已用此法）。验收：从本机经代理对中转做一次 200KB 的 workspace_put_file，成功并读回同 sha；写操作失败时返回可读错误而非空响应；回归测试不少于 3 项。
+  - 2026-12-10 01:49 轮闭合：#751（worker-02）已过审并部署上线——根因不是字节上限，是 handler.mjs 的 body deadline（requestMs 默认 30 秒）超时后直接 socket.destroy() 不发响应；补丁改为超时回 HTTP 408 {"error":"request body timeout (limit 30000 ms)","code":"BODY_TIMEOUT"} 再断 socket，另有 5 秒 grace destroy 兜底；diff 91 行只动 body-timeout 相关处；新测试总管独立复跑 6/6（基线 1、6 号 FAIL，杀伤力证实）；A7A 现网 handler.mjs 已是修复版（29280 字节，sha bf30729c…），备份 handler.mjs.bak-751（基线 26004 字节）；总管现网复核：200KB 经 fleet-ws 写入读回 sha 一致、curl --limit-rate 5k 慢发 200KB 约 31.0 秒得 HTTP 408 与 BODY_TIMEOUT 可读错误、探针文件未落盘。控制台评审 200 过审。
   - 进行中（2026-12-09 23:49 轮）：#751 已派 worker-02（23:5x JST，--check-topic 被拦后 --force 越过，越过记录已进 fleet_send_overrides.jsonl——#749 现网验证的一部分）。基线 task-751/：handler.mjs（A7A 现网，26004 字节，sha ccdfe8e0…）、core.mjs（88255 字节，sha f54cd928…），总管经 a7a.sh 直读、fleet-ws 读回同 sha。验收交下一轮（补丁部署由总管做）。
-- [ ] 领取后静默 15 分钟自动催报（控制台定时器）（2026-12-09 22:49 轮新提，#737/#740  lineage 的教训）：#737、#740 两代任务均被成员领取后长时间零消息、零产出（#737 超 30 分钟被改派，#740 约 57 分钟静默后总管手动改派又生出 #745 冲突），中转与控制台都没有“领取后不执行”的提醒，靠总管人肉盯。修法：控制台 4 分钟定时器内，被领取的任务若 15 分钟内无任何消息或进度，控制台发一条催报消息（问进度、选 (a)/(b) 之类当前卡点），成员回复即清零；同一任务只催一次；已完成任务不催；催报记进审计日志（task.nudge）。验收：桩任务静默 15 分钟触发一次催报、回复后不再催、同一任务不催第二次、已完成任务不催；服务端测试不少于 6 项。
-- [ ] 代理凭证剥离扫尾（其余脚本）＋回归测试（2026-12-09 22:49 轮新提，本轮现网发现）：见缺陷清单「代理凭证随 3130 URL 带出」。本轮只修了 5 个高频文件（fleet_send.py、fleet_state.py、fleet_ws.py、round_check2.py、bus-call.sh、另 review_task.py），仓库里同款写法（HTTPS_PROXY 拼 :3130 且带 userinfo）还剩约 20 处（watch2.py、stress_*.py、dispatch_*.py、alert_push.py 等），须逐个改成只取 host、不带 userinfo，并补一个回归测试（伪造带凭证的 HTTPS_PROXY，断言各工具实际发出的代理地址不含 userinfo）。验收：grep 全仓库无残留的 rsplit 拼 :3130 写法；回归测试不少于 3 项；修后各脚本至少各跑一次真实调用。
+- [x] 领取后静默 15 分钟自动催报（控制台定时器）（2026-12-09 22:49 轮新提，#737/#740  lineage 的教训）：#737、#740 两代任务均被成员领取后长时间零消息、零产出（#737 超 30 分钟被改派，#740 约 57 分钟静默后总管手动改派又生出 #745 冲突），中转与控制台都没有“领取后不执行”的提醒，靠总管人肉盯。修法：控制台 4 分钟定时器内，被领取的任务若 15 分钟内无任何消息或进度，控制台发一条催报消息（问进度、选 (a)/(b) 之类当前卡点），成员回复即清零；同一任务只催一次；已完成任务不催；催报记进审计日志（task.nudge）。验收：桩任务静默 15 分钟触发一次催报、回复后不再催、同一任务不催第二次、已完成任务不催；服务端测试不少于 6 项。
+  - 2026-12-10 01:49 轮闭合：#757（worker-01）已过审并随控制台 v89 上线——在 runUsageAutoNudge 同一 4 分钟 tick 内新增 runClaimSilenceNudge：只认 claimed 任务，领取时间取 task.claim 事件（无事件按 updatedAt），静默满 15 分钟且领取后无消息／文件／状态变化时发一次催报，同一任务只催一次（claim-silence-nudge.json 持久记＋审计 task.nudge 兜底），总管不催；diff 148 行全为新增；新测试总管独立复跑 10/10（含 v87 基线检出）；server.mjs 324871 字节（sha 6a0cae4c…）已部署 A7A，fleet-console 重启后 active，重启后 journal 无报错。控制台评审 200 过审。
+- [x] 代理凭证剥离扫尾（其余脚本）＋回归测试（2026-12-09 22:49 轮新提，本轮现网发现）：见缺陷清单「代理凭证随 3130 URL 带出」。本轮只修了 5 个高频文件（fleet_send.py、fleet_state.py、fleet_ws.py、round_check2.py、bus-call.sh、另 review_task.py），仓库里同款写法（HTTPS_PROXY 拼 :3130 且带 userinfo）还剩约 20 处（watch2.py、stress_*.py、dispatch_*.py、alert_push.py 等），须逐个改成只取 host、不带 userinfo，并补一个回归测试（伪造带凭证的 HTTPS_PROXY，断言各工具实际发出的代理地址不含 userinfo）。验收：grep 全仓库无残留的 rsplit 拼 :3130 写法；回归测试不少于 3 项；修后各脚本至少各跑一次真实调用。
   - 进行中（2026-12-09 23:49 轮）：#752 已派 worker-01（23:5x JST，--check-topic 被拦后 --force 越过）。总管 grep 清单已写进任务正文（19 个文件＋verify/incoming 按需处理，成员侧复核）。验收交下一轮。
-- [ ] fleet_ws.py 增加 delete 子命令（2026-12-09 23:49 轮新提，本轮现网发现）：fleet-ws 里残留的测试文件（scratch-ws-test.bin 51200 字节、scratch-ws-big.bin 131072 字节）删不掉——fleet_ws.py 没有 delete 子命令，原生 DELETE 调用未调通（token 读取用法错，见 22:49 轮记录）。修法：fleet_ws.py 加 delete 子命令（删指定路径，删前打印路径与大小，删后读回确认不存在），并修掉原生 DELETE 的 token 用法（与 bus_cancel_task 同款教训：写操作须带 agent 参数）。验收：删 scratch-ws-test.bin 与 scratch-ws-big.bin 两个残留文件，删后 fleet-ws 清单里不再出现；delete 不存在的文件时明确报错退出非零；测试不少于 3 项。
+  - 2026-12-10 01:49 轮闭合：#752 未完成走取消路径——成员诊断：清单多数文件不在共享区文件清单里、镜像不完整（1015 成功、274 失败，大量 429）、一次批量 grep 被安全检查拦截后暂停；并行轮次总管确认范围问题后取消 #752 与自动改派 #754。扫尾改由总管直接在仓库侧做（2026-12-10 00:49 轮）：31 个在用文件改成只取 host 拼 http://<host>:3130，回归测试 tests/test_proxy_no_userinfo.py 总管独立复跑 8/8（伪造带凭证 HTTPS_PROXY、逐文件执行推导、禁写清单 4 项）；verify/ 与 incoming/ 下 4 处同款写法按测试文件口径属归档／夹具、不在扫尾范围。控制台评审 #752/#754 取消已记，队列项至此闭合。
+- [x] fleet_ws.py 增加 delete 子命令（2026-12-09 23:49 轮新提，本轮现网发现）：fleet-ws 里残留的测试文件（scratch-ws-test.bin 51200 字节、scratch-ws-big.bin 131072 字节）删不掉——fleet_ws.py 没有 delete 子命令，原生 DELETE 调用未调通（token 读取用法错，见 22:49 轮记录）。修法：fleet_ws.py 加 delete 子命令（删指定路径，删前打印路径与大小，删后读回确认不存在），并修掉原生 DELETE 的 token 用法（与 bus_cancel_task 同款教训：写操作须带 agent 参数）。验收：删 scratch-ws-test.bin 与 scratch-ws-big.bin 两个残留文件，删后 fleet-ws 清单里不再出现；delete 不存在的文件时明确报错退出非零；测试不少于 3 项。
+  - 2026-12-10 01:49 轮闭合：#758（worker-02）已过审——fleet_ws.py 加 delete 子命令（先 GET 取字节数、再 DELETE，删后读回确认），diff 53 行只加 delete 相关处；新测试总管独立复跑 6/6（基线对照 1/6）；现网核实 scratch-ws-test.bin 与 scratch-ws-big.bin 已不在 fleet-ws 清单，总管复核清单无残留；删不存在文件退出 1 报错明确；get/put/list 回归正常。控制台评审 200 过审。
+- [ ] 共享工作区文件回收站（2026-12-10 01:49 轮新提，#758 的延伸）：fleet_ws.py 有了 delete，但删了就没了，误删测试文件或交付件无法找回。删文件时先移进共享区 .trash/（保留原路径与删除时间），控制台工作区浏览器里能看回收站、能一键恢复（字节逐字一致）、能彻底删除；超过 7 天的自动清理。验收：删一个文件后 .trash/ 里出现同名条目且原路径消失；恢复后字节与删除前 sha256 一致；7 天外条目被清理且有审计记录；测试不少于 6 项。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -676,7 +685,7 @@
 
 总览页：
 - [x] 成员墙卡片信息层级（名字／状态／当前任务／用量四档权重）（2026-12-09 11:49 轮闭合，#696 worker-01，已过审并随控制台 v78 上线）
-- [ ] 总览首屏收敛（高度 ≤1080 复核，最低价值区块折叠）
+- [x] 总览首屏收敛（高度 ≤1080 复核，最低价值区块折叠）（2026-12-10 01:49 轮闭合，#755 worker-01，已过审并随控制台 v89 上线：最近动态默认折叠，1600×900 折叠态 scrollHeight 844，展开后与 v88 基线逐行一致；新测试 7/7）
 - [x] 告警摘要区只留最高等级＋计数，其余折叠（2026-12-09 12:49 轮闭合，#701 worker-02，已过审并随控制台 v80 上线）
 - [ ] 最近动态行宽上限与摘要截断
 - [x] 用量三号迷你条加 80／95 两线标记（2026-12-09 10:49 轮闭合，#694 worker-02，已过审并随控制台 v77 上线）
@@ -687,7 +696,7 @@
 - [x] 任务卡片耗时分段显示（排队／执行）（2026-12-09 12:49 轮闭合，#702 worker-01，已过审并随控制台 v80 上线）
 - [ ] 筛选条吸顶
 - [ ] 任务行悬停操作不遮挡正文
-- [ ] 长标题截断＋悬停全文
+- [x] 长标题截断＋悬停全文（2026-12-10 01:49 轮闭合，#756 worker-02，已过审并随控制台 v89 上线：看板与项目页任务标题单行省略＋title 悬停全文，徽章与改派按钮不参与压缩；新测试 8/8，CDP 1600×900 与 390 均截断、无横向溢出，两张截图总管已目视）
 
 待审区：
 - [ ] 待审卡片代码块横向滚动提示
@@ -751,6 +760,7 @@
 - [ ] 非 Muse 参考客户端最小实现
 - [ ] Telegram 桥真实令牌试点（待主人批准令牌后再做）
 - [ ] 控制台任务批量操作（批量取消／改派）
+  - 进行中（2026-12-10 01:49 轮）：#762 已派 worker-02（服务端一半，基线 server-v89.mjs.b64；--check-topic 被拦后 --force 越过，命中为批量评审 #436/#484 与服务端通用词，无批量取消／改派任务）。验收交下一轮。
 - [ ] 控制台全局搜索（任务／消息／文件一处搜）
 - [ ] 任务详情时间线导出
 - [ ] 用量预测（按当前增速推算到重置日）
