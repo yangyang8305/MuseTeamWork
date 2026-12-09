@@ -123,12 +123,13 @@ textarea{line-height:1.5}
 .meter>i{display:block;height:100%;background:var(--accent)}
 
 /* ---------- 告警条与通知 ---------- */
-.notice{border:1px solid var(--border);border-left:3px solid var(--warn);background:var(--warn-bg);border-radius:var(--radius-ctl);padding:12px 16px;margin-bottom:8px;line-height:1.7;text-wrap:balance}
-.notice--critical{border-left-color:var(--bad);background:var(--bad-bg)}
+.notice{border:1px solid var(--border);border-left:3px solid var(--warn);background:var(--surface-2);border-radius:var(--radius-ctl);padding:12px 16px;margin-bottom:8px;line-height:1.7;text-wrap:balance}
+.notice--critical{border-left-color:var(--bad);background:var(--surface-2)}
 .notice-level{font-weight:500;margin-right:8px}
 .notice--critical .notice-level{color:var(--bad-ink)}
 .notice--warning .notice-level{color:var(--warn-ink)}
-/* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），详情点展开再看；不再每页挂两条大横幅。 */
+/* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），详情点展开再看；不再每页挂两条大横幅。
+   #775：横幅再降权为次要信息条——浅底 var(--surface-2)＋同色文字，级别只靠左侧 3px 色条与级别文字区分，不再整条铺色块；用量突增告警并入顶部汇总条，用量页卡片只留明细行。 */
 .notice--summary{padding:8px 12px;line-height:1.5}
 .notice--summary .alertbar-all{margin-top:8px;border-top:1px solid var(--border);padding-top:8px}
 #alertbar{margin-bottom:16px}
@@ -289,6 +290,15 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .output-card__placeholder{height:150px;display:flex;align-items:center;justify-content:center;color:var(--text-3);background:var(--surface-2);font-size:14px;padding:8px;text-align:center;overflow-wrap:anywhere}
 .version-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
 .version-row .btn{margin-left:auto}
+/* #776 工作区回收站：条目区内部滚动，页高不随条目数涨；窄屏换行，不横向溢出 */
+.ws-trash{margin-top:16px}
+.ws-trash-list{max-height:360px;overflow-y:auto}
+.trash-row{padding:10px 8px;border-bottom:1px solid var(--border)}
+.trash-row__main{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.trash-row__path{font-weight:500;overflow-wrap:anywhere;min-width:0}
+.trash-row__meta{color:var(--text-2);font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.trash-row__sha{color:var(--text-3);font-size:12px;margin-top:2px;overflow-wrap:anywhere}
+.trash-row__actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 .silence-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .silence-row .btn{margin-left:auto}
 
@@ -365,8 +375,8 @@ canvas.chart{width:100%;display:block}
 }
 
 /* ---------- P1P2 #393：宽屏空撑、横幅颜色与重复、用量可视化 ---------- */
-/* #28 横幅改冷色调：告警横幅用雾蓝灰主色调的冷钢蓝，替代暖米色（严重级保持红色） */
-.notice:not(.notice--critical){background:rgba(63,97,136,.09);border-left-color:var(--accent)}
+/* #28 横幅改冷色调（已由 #775 替代：全级横幅改浅底 var(--surface-2)，级别只靠左侧 3px 色条与级别文字区分；严重级保持红色左条与级别文字） */
+.notice:not(.notice--critical){background:var(--surface-2);border-left-color:var(--accent)}
 .notice--warning .notice-level{color:var(--accent)}
 /* #1/#5/#13/#16/#19/#25 宽屏最大宽度约束：3840 下内容收成居中列，不再通栏拉满；
    上限按 3840 档实测定（2560 档内容宽约 2260 不受影响，不一刀切到 1600 窄） */
@@ -610,6 +620,15 @@ canvas.chart{width:100%;display:block}
               <div><div class="crumb" id="crumb"></div><div id="wslist">—</div></div>
               <div class="preview-pane" id="preview"><div class="preview-empty">点左侧文件预览。未选文件时这里显示预览区，选文件后图片、视频、文本会直接在这里打开，其他类型给出下载入口。</div></div>
             </div>
+            <section class="ws-trash" id="ws-trash">
+              <h3 class="sub-title">回收站 <span class="text-dim" id="ws-trash-count"></span></h3>
+              <p class="text-dim" style="margin:0 0 8px">删除的文件先进入回收站，保留 7 天；超 7 天的条目会由清理任务清除。</p>
+              <div class="toolbar">
+                <button class="btn btn--small" id="ws-trash-refresh">刷新回收站</button>
+                <span class="text-dim" id="ws-trash-msg"></span>
+              </div>
+              <div class="ws-trash-list" id="ws-trash-list"><span class="text-dim">读取中…</span></div>
+            </section>
           </section>
         </div>
 
@@ -694,6 +713,7 @@ function switchTab(name){
   $('page-title').textContent = PAGE_TITLES[name] || name;
   if (name !== 'member') detailMember = null;
   if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); }
+  if (name === 'workspace') loadWsTrash();
   if (name === 'audit') loadAuditLog();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
@@ -1846,6 +1866,7 @@ function clearWsSearch(){
 $('ws-search-btn').onclick = runWsSearch;
 $('ws-search-q').addEventListener('keydown', e => { if (e.key === 'Enter') runWsSearch(); });
 $('ws-search-clear').onclick = clearWsSearch;
+$('ws-trash-refresh').onclick = loadWsTrash;
 // 任务 #398：上传客户端大小上限 10MB（与服务端 WS_UPLOAD_MAX_BYTES 一致），
  // 超限直接提示、不发请求；头像另限图片类型。
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -1938,6 +1959,88 @@ function previewInto(box, relPath, name){
 function preview(relPath, name){
   openDrawer(name, '<span class="text-dim">读取中…</span>');
   previewInto($('drawer-body'), relPath, name);
+}
+
+/* ---------- 工作区回收站（任务 #776） ---------- */
+/* 调控制台 /api/ws/trash（透传到 fleet-ws GET /trash，#774 已上线）列出条目；
+   一键恢复 POST /api/ws/trash/restore?path=，彻底删除 DELETE /api/ws/trash?path=；
+   超 7 天的条目标“已超 7 天 · 待清理”，其余标几天后清理。 */
+const WS_TRASH_TTL_MS = 7 * 24 * 3600 * 1000;
+let wsTrash = null;
+function wsTrashStatus(e){
+  const unknown = { over: false, label: '删除时间未知' };
+  if (!e || !e.deletedAt) return unknown;
+  const age = Date.now() - Date.parse(e.deletedAt);
+  if (isNaN(age)) return unknown;
+  if (age > WS_TRASH_TTL_MS) return { over: true, label: '已超 7 天 · 待清理' };
+  const days = Math.max(1, Math.ceil((WS_TRASH_TTL_MS - age) / (24 * 3600 * 1000)));
+  return { over: false, label: days + ' 天后清理' };
+}
+function renderWsTrash(){
+  const box = $('ws-trash-list');
+  const count = $('ws-trash-count');
+  if (!wsTrash) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
+  count.textContent = wsTrash.length ? ('共 ' + wsTrash.length + ' 条') : '';
+  if (!wsTrash.length) { box.innerHTML = '<span class="text-dim">回收站是空的。删除的文件会先进入这里，保留 7 天。</span>'; return; }
+  box.innerHTML = wsTrash.map(e => {
+    const st = wsTrashStatus(e);
+    const badge = st.over ? '<span class="badge badge--warn">' + esc(st.label) + '</span>' : '<span class="badge">' + esc(st.label) + '</span>';
+    return '<div class="trash-row"><div class="trash-row__main"><span class="trash-row__path">' + esc(e.path || '') + '</span>' + badge + '</div>'
+      + '<div class="trash-row__meta">删除于 ' + (e.deletedAt ? jst(e.deletedAt) : '—') + ' · ' + (e.size != null ? e.size + ' 字节' : '大小未知') + '</div>'
+      + '<div class="trash-row__sha">sha256 ' + esc(e.sha256 || '—') + '</div>'
+      + '<div class="trash-row__actions"><button class="btn btn--small" data-trash-restore="' + esc(e.path || '') + '">恢复</button><button class="btn btn--small btn--danger" data-trash-purge="' + esc(e.path || '') + '">彻底删除</button></div></div>';
+  }).join('');
+  box.querySelectorAll('[data-trash-restore]').forEach(b => b.onclick = () => restoreWsTrash(b.dataset.trashRestore));
+  box.querySelectorAll('[data-trash-purge]').forEach(b => b.onclick = () => purgeWsTrash(b.dataset.trashPurge));
+}
+async function loadWsTrash(){
+  const msg = $('ws-trash-msg');
+  if (msg) msg.classList.remove('text-err');
+  try {
+    const r = await fetch('/api/ws/trash');
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('读取失败（' + r.status + '）'));
+    if (!Array.isArray(d)) throw new Error('回收站列表格式错误');
+    wsTrash = d;
+    if (msg) msg.textContent = '';
+    renderWsTrash();
+  } catch (e) {
+    wsTrash = null;
+    if (msg) msg.textContent = '';
+    $('ws-trash-list').innerHTML = '<span class="text-err">回收站读取失败：' + esc(e.message) + '</span>';
+  }
+}
+async function restoreWsTrash(path){
+  const msg = $('ws-trash-msg');
+  msg.classList.remove('text-err');
+  msg.textContent = '恢复中…';
+  try {
+    const r = await fetch('/api/ws/trash/restore?path=' + encodeURIComponent(path), { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((d && d.error) || ('恢复失败（' + r.status + '）'));
+    await loadWsTrash();
+    await loadWs();
+    msg.textContent = '已恢复 ' + path;
+  } catch (e) {
+    msg.classList.add('text-err');
+    msg.textContent = '恢复失败：' + e.message;
+  }
+}
+async function purgeWsTrash(path){
+  if (!confirm('彻底删除 ' + path + ' 后无法恢复，确定吗？')) return;
+  const msg = $('ws-trash-msg');
+  msg.classList.remove('text-err');
+  msg.textContent = '删除中…';
+  try {
+    const r = await fetch('/api/ws/trash?path=' + encodeURIComponent(path), { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((d && d.error) || ('删除失败（' + r.status + '）'));
+    await loadWsTrash();
+    msg.textContent = '已彻底删除 ' + path;
+  } catch (e) {
+    msg.classList.add('text-err');
+    msg.textContent = '删除失败：' + e.message;
+  }
 }
 
 /* ---------- 用量 ---------- */
@@ -2576,27 +2679,19 @@ $('rv-od-note').addEventListener('keydown', e => { if (e.key === 'Enter') markOw
 
 /* ---------- 告警 ---------- */
 let currentAlerts = [];
-/* P1P2 #393 #23：用量页同一告警只留一处——用量突增告警在用量页只由右侧
-   「用量突增告警」卡片呈现，顶部横幅在用量页暂不重复显示；切出用量页即恢复
-   #410 根因修复：之前只按 activeTab 变量过滤，activeTab 只在 switchTab 里
-   更新；不经过 switchTab 的切页（如直接改 .page 的 is-active 类）会让它与
-   DOM 实际可见页脱节，横幅不过滤、10 秒主刷新又按脱节的值重渲染，重复自我
-   维持。现以 DOM 实际可见页为准，activeTab 只作无可见页时的兜底。
-   另加 MutationObserver：不经过 switchTab 的切页也会改 .page 的
-   is-active 类，监听到类变化就立即重渲染横幅，横幅状态始终与实际可
-   见页一致（不等 10 秒主刷新）。 */
-function visiblePane(){
-  const p = document.querySelector('.page.is-active');
-  return p ? p.dataset.pane : activeTab;
-}
+/* #775：顶部横幅合并为一条——全部告警（含用量突增）都进这一条汇总条，
+   不再按页过滤；用量页「用量突增告警」卡片只留明细行（见 usageSpikeHtml），
+   不再另挂横幅，故每页最多一条提示横幅。
+   （旧注 #393 #23 / #410：用量页曾把用量突增告警排除在顶部横幅外、只由卡片
+   横幅呈现；#775 起卡片不再是横幅，过滤随之取消，仅供该过滤存在的
+   visiblePane() 一并删除。MutationObserver 仍保留：不经过 switchTab 的
+   切页也会改 .page 的 is-active 类，监听到类变化就立即重渲染横幅。） */
 let alertbarOpen = false;
 /* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），点「展开全部」再看全部；严重级仍保持红色。 */
 function renderAlertbar(){
   const bar = $('alertbar');
   if (!bar) return;
-  const shown = visiblePane() === 'usage'
-    ? currentAlerts.filter(x => x.kind !== '用量突增')
-    : currentAlerts;
+  const shown = currentAlerts;
   if (!shown.length) { bar.innerHTML = ''; return; }
   const crit = shown.filter(x => x.level === 'critical').length;
   const warn = shown.length - crit;
@@ -2663,7 +2758,9 @@ function usageSpikeHtml(alerts){
     const detail = x.detail || '';
     const detailIsPts = ptsText && detail.trim() === ptsText;
     const detailHasPts = ptsText && !detailIsPts && detail.indexOf(ptsText) !== -1;
-    return `<div class="notice notice--warning"><span class="notice-level">注意</span><strong>用量突增：${esc(member)}</strong>` +
+    /* #775：用量突增明细不再挂横幅——改为普通明细行（与顶部横幅展开列表同款行式），
+       突增告警本身并入顶部唯一汇总条；成员、上涨点数、detail 文本与 #435 去重逻辑不变。 */
+    return `<div class="line-item"><span class="badge badge--warn">注意</span> <strong>用量突增：${esc(member)}</strong>` +
       (ptsText && !detailHasPts ? `<br><span>${esc(ptsText)}</span>` : '') +
       (detail && !detailIsPts ? `<br><span class="text-dim">${esc(detail)}</span>` : '') + `</div>`;
   }).join('');
@@ -3236,6 +3333,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
+    if (activeTab === 'workspace') loadWsTrash();
     loadAlerts(); loadUsageSpike(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }

@@ -4,8 +4,11 @@
 // 运行：node tests/test_console_overview_fold.mjs（仓库布局）
 //   （Chrome 路径默认取 Playwright 缓存，可用 CHROME_PATH 覆盖；
 //    被测文件默认取仓库现行 console/console.html，可用 CONSOLE_HTML 覆盖；
-//    基线默认取仓库根 console-v88.html，可用 CONSOLE_BASELINE 覆盖，
+//    基线默认取仓库根 console-v91.html，可用 CONSOLE_BASELINE 覆盖，
 //    基线不在身边时第 4 项跳过与基线的逐行对照，只验展开态本身。）
+//    （总管 2026-12-10 03:49 轮把基线从 v88 换成 v91：v89→v91 的 #760 字号
+//    与 #761 间距改了动态行度量，80 行展开面板 3002px→3165px（约 +2px/行），
+//    逐行文本一致；旧 v88 基线已不能作高度对照口径。）
 // 语法检查：node --check tests/test_console_overview_fold.mjs
 import http from 'node:http';
 import fs from 'node:fs';
@@ -16,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const HTML = process.env.CONSOLE_HTML || path.join(DIR, '..', 'console', 'console.html');
-const BASELINE = process.env.CONSOLE_BASELINE || path.join(DIR, '..', 'console-v88.html');
+const BASELINE = process.env.CONSOLE_BASELINE || path.join(DIR, '..', 'console-v91.html');
 const HAS_BASELINE = fs.existsSync(BASELINE);
 const CHROME = process.env.CHROME_PATH
   || path.join(os.homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
@@ -184,6 +187,8 @@ try {
   let sameTexts = true, basePanelH = m2.evPanelH;
   if (HAS_BASELINE) {
     const pb = await openPage(`${base}/console-v88.html`, 1600, 900);
+    await pb.evaluate(clickToggle); // v91 起基线自带折叠，默认折叠态面板只有 71px，须先点开展开再量高（v88 无折叠开关时 clickToggle 为空操作）
+    await sleep(400);
     const mb = await pb.evaluate(PROBE);
     sameTexts = JSON.stringify(m2.evTexts) === JSON.stringify(mb.evTexts);
     basePanelH = mb.evPanelH;

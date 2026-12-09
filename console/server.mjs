@@ -491,6 +491,22 @@ async function fleetWsGet(pathQuery) {
     contentType: res.headers.get("content-type") || "application/octet-stream", buf };
 }
 
+// 向 fleet-ws 发一个指定方法的请求（任务 #779：回收站透传 POST/DELETE 用），
+// 与 fleetWsGet 同形，只是方法不同；返回 { status, contentType, buf }；
+// fleet-ws 不可达时抛错（调用方回 502）。状态码与正文原样透传。
+async function fleetWsCall(method, pathQuery) {
+  const token = fleetWsToken();
+  if (!token) throw new Error("missing fleet-ws token");
+  const res = await fetch(`${FLEET_WS_URL}${pathQuery}`, {
+    method,
+    headers: { "x-fleet-token": token },
+    signal: AbortSignal.timeout(30000),
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { status: res.status,
+    contentType: res.headers.get("content-type") || "application/octet-stream", buf };
+}
+
 // 审批与质量门：已完成任务先进待审区，主人或总管过审才算完成。
 // 评审记录只存在控制台自己的 reviews.json 里，不写中转数据文件；
 // 中转任务状态仍为 done，门是控制台层的过审视图。
@@ -5568,6 +5584,45 @@ async function cancelTaskOne(id, by) {
       res.end(up.buf);
     }).catch((e) => {
       console.error("ws version failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
+    });
+    return;
+  }
+
+  // 共享工作区回收站（任务 #779）：GET /api/ws/trash、POST /api/ws/trash/restore?path=、
+  // DELETE /api/ws/trash?path=，原样透传到 fleet-ws 的 /trash 系列（#776 界面调用）。
+  // 校验顺序：path 非法 400（不透传）→ fleet-ws 不可达 502 →
+  // 其余状态码与正文（含 400/404/409）原样回。只加透传路由，不动 console.html。
+  if (url.pathname === "/api/ws/trash" && req.method === "GET") {
+    fleetWsGet(`/trash`).then((up) => {
+      res.writeHead(up.status, { "Content-Type": up.contentType });
+      res.end(up.buf);
+    }).catch((e) => {
+      console.error("ws trash failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/ws/trash/restore" && req.method === "POST") {
+    const rel = safeWsRelPath(url.searchParams.get("path") || "");
+    if (!rel) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
+    fleetWsCall("POST", `/trash/restore?path=${encodeURIComponent(rel)}`).then((up) => {
+      res.writeHead(up.status, { "Content-Type": up.contentType });
+      res.end(up.buf);
+    }).catch((e) => {
+      console.error("ws trash restore failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/ws/trash" && req.method === "DELETE") {
+    const rel = safeWsRelPath(url.searchParams.get("path") || "");
+    if (!rel) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
+    fleetWsCall("DELETE", `/trash?path=${encodeURIComponent(rel)}`).then((up) => {
+      res.writeHead(up.status, { "Content-Type": up.contentType });
+      res.end(up.buf);
+    }).catch((e) => {
+      console.error("ws trash purge failed:", e.message);
       res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
     });
     return;
