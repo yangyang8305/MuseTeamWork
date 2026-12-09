@@ -321,6 +321,7 @@ import { runUsageNudgeWriteback, writeUsageFile } from "./server-usage-nudge-wri
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
+const HOST = process.env.FLEET_CONSOLE_HOST || "100.126.115.63"; // #786：只绑组网 IP，默认 100.126.115.63
 const DATA_FILE = process.env.GHOSTBUS_DATA || "/home/radxa/ghostbus/ghostbus-data.json";
 const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
@@ -332,6 +333,12 @@ const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
 // 见 fleet-ws-v82-scan.mjs）。文件在 WS_ROOT 根目录（与 FLEET_WS_ROOT 同目录），
 // JSON 数组，每条 {at, path, features, size}；只含特征名与路径，不含密钥值。
 const SCAN_HITS_FILE = path.join(WS_ROOT, ".scan-secret-hits.json");
+// 任务 #785：回收站 7 天清理记录（fleet-ws 在 POST /trash/cleanup 时写，
+// 见任务 #774 的 fleet-ws-trash-774.mjs）。文件在 WS_ROOT 下的
+// .trash/cleanup.log，每行一条：
+//   "<清理时间ISO> removed path=… trash=… deletedAt=… size=… sha256=…"
+// 只含路径、时间与 sha256，不含文件内容。
+const TRASH_CLEANUP_LOG = path.join(WS_ROOT, ".trash", "cleanup.log");
 // /api/alerts 最多同时展示的扫描命中条数（取最新）；完整记录仍在上述文件里。
 const MAX_SCAN_ALERTS = 50;
 // 任务 #406：手动清除记录（alerts-cleared.json，数组，每条
@@ -1221,6 +1228,23 @@ function readScanHits() {
       : [];
   } catch { return []; }
 }
+// 任务 #785：读 fleet-ws 的回收站清理记录；文件缺失、为空或某行格式不对
+// 时跳过该行，不报错、不影响审计其余部分。只认 fleet-ws #774 写的那种行。
+function readTrashCleanup() {
+  try {
+    const text = fs.readFileSync(TRASH_CLEANUP_LOG, "utf8");
+    const out = [];
+    const re = /^(\S+) removed path=(\S+) trash=(\S+) deletedAt=(\S+) size=(\d+) sha256=([0-9a-f]+)\s*$/;
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      const m = re.exec(line);
+      if (!m) continue;
+      out.push({ at: m[1], path: m[2], trash: m[3], deletedAt: m[4],
+        size: Number(m[5]), sha256: m[6] });
+    }
+    return out;
+  } catch { return []; }
+}
 function listAudit(limit) {
   const n = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
   // 任务 #716：审计除 audit.json 外，并入扫描命中（action scan.secret-hit，
@@ -1230,6 +1254,13 @@ function listAudit(limit) {
     merged.push({ at: h.at, actor: "fleet-ws", action: "scan.secret-hit",
       target: h.path,
       detail: `命中特征：${h.features.join("、")}；文件 ${typeof h.size === "number" ? h.size : "未知"} 字节` });
+  }
+  // 任务 #785：审计并入回收站清理记录（action ws.trash-cleanup，
+  // actor fleet-ws）；每清理一条记一条，按时间倒序，取前 n 条。
+  for (const c of readTrashCleanup()) {
+    merged.push({ at: c.at, actor: "fleet-ws", action: "ws.trash-cleanup",
+      target: c.path,
+      detail: `清理超 7 天回收站条目；删除于 ${c.deletedAt}，${c.size} 字节，sha256 ${c.sha256}` });
   }
   merged.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
   return merged.slice(0, n);
@@ -4730,8 +4761,8 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ history: listAlertsHistory() }));
   }
   if (url.pathname === "/api/alerts/silence" && req.method === "GET") {
+    // 任务 #788：纯读，不写文件；过期条目清理移到 POST/DELETE 写路径。
     const live = listSilences(Date.now());
-    writeSilences(live); // 顺手清掉已过期的静默
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ silences: live }));
   }
@@ -4764,7 +4795,7 @@ const server = http.createServer((req, res) => {
     if (!kind.trim()) { res.writeHead(400); return res.end('{"error":"need kind"}'); }
     const agentParam = url.searchParams.get("agent");
     const agent = agentParam === null ? null : agentParam;
-    const list = readSilences();
+    const list = listSilences(Date.now()); // 任务 #788：写路径顺带清过期
     const idx = list.findIndex((s) => s.kind === kind
       && (s.agent ?? null) === agent && Date.parse(s.until) > Date.now());
     if (idx < 0) { res.writeHead(404); return res.end('{"error":"no silence"}'); }
@@ -5751,7 +5782,7 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
   listRecentTasks, summarizeTopicHits, runTopicCheck, buildTopicCheck, buildTopicCheckLive };
 
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
-  server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
+  server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
   // 失败只记日志，不影响控制台本身。
   sendHeartbeat();

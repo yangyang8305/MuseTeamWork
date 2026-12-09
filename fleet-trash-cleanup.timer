@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily trigger for fleet-ws trash cleanup (task #785)
+
+[Timer]
+# 每天 03:30 跑一次；机器当时关机则开机后补跑一次；加 10 分钟内随机
+# 延迟，避免与同一时段的其他定时任务撞车。
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=fleet-trash-cleanup.service
+
+[Install]
+WantedBy=timers.target

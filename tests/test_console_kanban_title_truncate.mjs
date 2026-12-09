@@ -120,8 +120,10 @@ test("渲染：沙箱执行 taskLine，长/短标题全文都在 title 属性与
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const avatarHtml = () => "";
   const autoReassignedIds = new Set();
+  // #784 起 taskLine 引用页级 bdBulkSelected（多选勾选集合）；沙箱里先定义
+  // 一个同名空集合再求值，否则 ReferenceError（生产页上该变量始终在位）。
   const taskLine = new Function("esc", "avatarHtml", "autoReassignedIds",
-    html.slice(start, end) + "; return taskLine;")(esc, avatarHtml, autoReassignedIds);
+    "var bdBulkSelected = new Set();" + html.slice(start, end) + "; return taskLine;")(esc, avatarHtml, autoReassignedIds);
   const quoted = '带"引号"的' + LONG_TITLE;
   const outLong = taskLine({ id: 999, title: quoted, assignee: "worker-02" }, "指派 worker-02", undefined, true);
   assert.ok(outLong.includes('title="#999 ' + esc(quoted) + '"'),

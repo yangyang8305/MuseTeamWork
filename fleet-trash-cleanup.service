@@ -1,0 +1,20 @@
+[Unit]
+Description=Clean up fleet-ws trash entries older than 7 days (task #785)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=radxa
+# 令牌文件：与 fleet-ws 服务用同一个共享工作区令牌。A7A 上该令牌已在
+# 控制台目录 /home/radxa/fleet-console/fleet-ws-token.txt（600，radxa），
+# 直接用它，不再另存一份副本（总管 2026-12-10 05:49 轮部署时改；README
+# 第 2 步的默认路径 /home/radxa/fleet-ws-token.txt 在 A7A 上不存在）。
+# 脚本本身不含任何令牌值。
+Environment=FLEET_WS_TOKEN_FILE=/home/radxa/fleet-console/fleet-ws-token.txt
+ExecStart=/home/radxa/bin/fleet-trash-cleanup.sh
+# fleet-ws 在同一台 A7A 上；失败时 journalctl 可见错误，timer 不重试
+# （下一天再跑；急需时 systemctl start fleet-trash-cleanup 手动跑一次）。
+
+[Install]
+WantedBy=multi-user.target

@@ -239,6 +239,8 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
    （与 #410 #17 项目文件名单行省略同款做法）；徽章与改派按钮不参与压缩 */
 .task-card__title .t{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .task-card__title .btn,.task-card__title .badge{flex-shrink:0}
+/* #784 看板批量操作：多选框与按钮/徽章一样不参与标题压缩 */
+.task-card__title .bd-bulk-check{flex-shrink:0;margin-top:3px}
 .task-card__meta{color:var(--text-2);font-size:12px;margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
 .task-card__meta span{min-width:0}
 /* #702 任务卡片耗时两段式：排队／执行各为一段带标签的独立片段，沿用现有
@@ -480,6 +482,16 @@ canvas.chart{width:100%;display:block}
                 <button class="btn" id="report-btn-board">导出报表</button>
                 <span class="text-dim" id="report-msg-board"></span>
               </div>
+              <div class="toolbar" id="bd-bulk-bar" style="display:none">
+                <span class="text-dim" id="bd-bulk-count"></span>
+                <button class="btn btn--small btn--danger" id="bd-bulk-cancel">批量取消</button>
+                <span class="text-dim">改派到：</span><select id="bd-bulk-target"></select>
+                <input type="text" id="bd-bulk-reason" placeholder="改派原因（默认：批量改派）" style="min-width:180px">
+                <button class="btn btn--small" id="bd-bulk-reassign">批量改派</button>
+                <button class="btn btn--small" id="bd-bulk-clear">清除选择</button>
+                <span class="text-dim" id="bd-bulk-msg"></span>
+              </div>
+              <div id="bd-bulk-results" style="display:none"></div>
               <div class="board-grid">
                 <div class="board-column"><h3 class="board-column__title" id="h-q">排队<span class="board-column__count"></span></h3><div id="col-q">—</div></div>
                 <div class="board-column"><h3 class="board-column__title" id="h-c">进行中<span class="board-column__count"></span></h3><div id="col-c">—</div></div>
@@ -1199,10 +1211,12 @@ $('member-back').onclick = () => { detailMember = null; switchTab('overview'); }
 /* ---------- 看板 ---------- */
 function taskLine(t, meta, res, reassign){
   const btn = reassign ? `<button class="btn btn--small" data-reassign="${t.id}" data-current="${esc(t.claimedBy || t.assignee)}" title="把这个任务改派给其他成员">改派</button>` : '';
+  /* #784 看板批量操作：排队/进行中列的任务行加多选框（已完成列不加） */
+  const bulkBox = reassign ? `<input type="checkbox" class="bd-bulk-check" data-bulk-id="${t.id}"${bdBulkSelected.has(Number(t.id)) ? ' checked' : ''} title="选中以批量操作">` : '';
   const ar = autoReassignedIds.has(Number(t.id)) ? '<span class="badge">已自动改派</span>' : '';
   const who = t.claimedBy || t.assignee;
   const av = who ? avatarHtml(who) : '';
-  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title"><span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
+  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title">${bulkBox}<span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
 }
 function reassignTargets(current){
   const fromState = (state.agents || []).map(a => a.name).filter(n => n && n !== current && n !== 'console');
@@ -1315,7 +1329,88 @@ function renderBoard(){
   }
   document.querySelectorAll('.task-card[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   document.querySelectorAll('[data-reassign]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openReassign(Number(b.dataset.reassign), b.dataset.current); });
+  document.querySelectorAll('.bd-bulk-check').forEach(c => { c.onclick = ev => ev.stopPropagation(); c.onchange = () => bdBulkToggle(Number(c.dataset.bulkId), c.checked); });
+  bdBulkSyncBar();
 }
+/* ---------- 看板批量操作 #784 ---------- */
+/* 调 POST /api/tasks/bulk（服务端 #762，v92）：入参 {ids, action, assignee?, reason?, by}，
+   action=cancel 逐个取消，action=reassign 逐个改派；响应 {ok, action, results, counts}，
+   results 每项 {id, ok, outcome, error?, title?, fromAssignee?, newTaskId?}，
+   outcome 为 cancelled/reassigned/skipped/failed，跳过原因在 error。 */
+let bdBulkSelected = new Set(); // 已勾选的看板任务 id（跨刷新保留，成功后清除）
+function bdBulkTargets(){
+  const fromState = ((state && state.agents) || []).map(a => a.name).filter(n => n && n !== 'console');
+  return fromState.length ? fromState : TPL_MEMBERS.slice();
+}
+function bdBulkSyncBar(){
+  const bar = $('bd-bulk-bar');
+  if (!bar) return;
+  bar.style.display = bdBulkSelected.size ? '' : 'none';
+  const c = $('bd-bulk-count');
+  if (c) c.textContent = bdBulkSelected.size ? `已选 ${bdBulkSelected.size} 项` : '';
+  const sel = $('bd-bulk-target');
+  if (sel) {
+    const cur = sel.value;
+    const targets = bdBulkTargets();
+    sel.innerHTML = '<option value="">— 选择成员 —</option>' + targets.map(n => `<option value="${esc(n)}"${isDispatchPausedMember(n) ? ' disabled' : ''}>${esc(reassignTargetLabel(n))}</option>`).join('');
+    if (targets.includes(cur)) sel.value = cur;
+  }
+}
+function bdBulkToggle(id, checked){
+  if (checked) bdBulkSelected.add(id); else bdBulkSelected.delete(id);
+  bdBulkSyncBar();
+}
+function bdBulkRenderResults(action, data){
+  const box = $('bd-bulk-results');
+  if (!box) return;
+  const results = Array.isArray(data.results) ? data.results : [];
+  const counts = data.counts || {};
+  const verb = action === 'cancel' ? '取消' : '改派';
+  const lines = results.map(r => {
+    const title = r.title ? ` ${esc(r.title)}` : '';
+    if (r.ok) {
+      const extra = action === 'reassign' && r.newTaskId != null ? `，新任务 #${r.newTaskId}` : '';
+      const from = r.fromAssignee ? `（原 ${esc(r.fromAssignee)}）` : '';
+      return `<div class="line-item"><span class="badge badge--ok">成功</span> #${r.id}${title}${from}：已${verb}${extra}</div>`;
+    }
+    const why = r.error ? esc(r.error) : '未知原因';
+    const pill = r.outcome === 'skipped' ? '<span class="badge badge--warn">跳过</span>' : '<span class="badge badge--bad">失败</span>';
+    return `<div class="line-item">${pill} #${r.id}${title}：${why}</div>`;
+  }).join('');
+  box.innerHTML = `<div style="margin-bottom:4px">批量${verb}：成功 ${counts.ok ?? results.filter(r => r.ok).length} · 跳过 ${counts.skipped ?? 0} · 失败 ${counts.failed ?? 0}</div>` + lines;
+  box.style.display = '';
+}
+async function bdBulkSubmit(action){
+  const ids = [...bdBulkSelected].sort((a, b) => a - b);
+  const msg = $('bd-bulk-msg');
+  if (msg) msg.textContent = '';
+  if (!ids.length) { if (msg) msg.textContent = '请先勾选看板任务。'; return; }
+  const body = { ids, action, by: 'console' };
+  if (action === 'reassign') {
+    const target = $('bd-bulk-target').value;
+    if (!target) { if (msg) msg.textContent = '请选择目标成员。'; return; }
+    if (isDispatchPausedMember(target)) { if (msg) msg.textContent = '该成员已暂停派活，无法改派。'; return; }
+    body.assignee = target;
+    body.reason = ($('bd-bulk-reason').value || '').trim() || '批量改派';
+  }
+  if (msg) msg.textContent = '提交中…';
+  try {
+    const r = await fetch('/api/tasks/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { if (msg) msg.textContent = (typeof data.error === 'string' && data.error) ? data.error : ('批量操作失败（' + r.status + '）'); return; }
+    const results = Array.isArray(data.results) ? data.results : [];
+    const returned = new Set(results.map(x => x.id));
+    results.filter(x => x.ok).forEach(x => bdBulkSelected.delete(x.id));
+    ids.forEach(id => { if (!returned.has(id)) bdBulkSelected.add(id); }); // 未返回结果的保留勾选
+    bdBulkRenderResults(action, data);
+    if (msg) msg.textContent = '';
+    await refresh(); // 操作后看板刷新（逐条结果区在看板列之外，不受刷新影响）
+    bdBulkSyncBar();
+  } catch (e) { if (msg) msg.textContent = '批量操作失败：' + e.message + '（看板内容未动，可修改后重试）'; }
+}
+$('bd-bulk-cancel').onclick = () => bdBulkSubmit('cancel');
+$('bd-bulk-reassign').onclick = () => bdBulkSubmit('reassign');
+$('bd-bulk-clear').onclick = () => { bdBulkSelected.clear(); const box = $('bd-bulk-results'); if (box) { box.innerHTML = ''; box.style.display = 'none'; } bdBulkSyncBar(); renderBoard(); };
 /* ---------- 任务 #401：抽屉留言 ---------- */
 // /api/task 返回 comments：[{by, body, at}]，含 console 号留言（改派原因与评审 verdict）。
 // 按时间升序；缺字段/非数组时按空处理；body 保留换行（body-text is-open 不截断）。
