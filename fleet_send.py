@@ -96,7 +96,27 @@
   面量里重复列出两次（#645 闭合时成员自报），本轮一并去重，
   只删重复行——核对基线后两词在字面量里各只出现一次，无重
   复行可删，集合内容不变。只动 pause_guard 相关处与该一处
-  去重。"""
+  去重。
+  任务 #698：派发主题查重通用词 ui/usage/member/agent 误拦——
+  10:49 轮 #693 首派时标题「UI：成员卡用量行显示数据时间与
+  过期标记」被拦 exit 6，实测基线下 108 个共享区文件命中与
+  102 个近 30 天任务命中全是只含通用词（ui/member/usage 单
+  项），无一含非通用主题词。修法：通用词（ui、usage、member、
+  agent 及其同义词映射：界面→ui/frontend、用量→usage、成员→
+  member/agent）不单独构成命中——命中须含至少一个非通用主题
+  词；通用词只在与非通用词组合命中时才计入命中摘要。未选
+  “多词通用组合也算命中”：实测 #693 与 #696/#694 等 21 个任
+  务共享 2 个通用概念、与 #371/#363 共享全部 3 个通用概念，
+  该口径仍会拦住 #693，与验收（#693 同款标题不带 --force
+  能建出）矛盾。extract_topic_words 不动（通用词仍保留在主
+  题词集里，供摘要与组合判断用）；只改 check_topic_repo /
+  check_topic_tasks 的命中判定，并新增通用词专属命中摘要
+  （generic_only）。--force 越过时仍算一次主题查重（只查工
+  作树与近 30 天任务，不拉共享区列表——沿用既有口径：
+  test_fleet_send_dupcheck.py 断言 --force 不调
+  list_shared_files），把命中摘要写进派发日志的 topic_check
+  字段；查重读不到时记 error 不阻塞 --force 派发。非 --force
+  时读不到仍 fail closed（exit 1）不变。"""
 import base64
 import hashlib
 import json
@@ -548,6 +568,49 @@ TOPIC_GENERIC_EN = {
     # limit、offset 等）仍可定位主题。
     "bus", "bus_list_tasks",
 }
+# 任务 #698：不单独构成命中的通用主题词（英文原词 + 中文原词 +
+# 同义词映射的展开词）。与 TOPIC_GENERIC_EN 不同：那里的词在
+# extract_topic_words 里直接剔掉（test/automatic/bus 等）；这里
+# 的词保留在主题词集里——它们仍参与“与非通用词组合命中”的判
+# 定与命中摘要，只是不再单独（无论单用还是多词通用组合）构成
+# 命中。界面→{ui, frontend}、用量→{usage}、成员→{member, agent}
+# 均出自 TOPIC_SYNONYMS，收齐三方写法。
+TOPIC_GENERIC_TERMS = {
+    "ui", "frontend", "界面",
+    "usage", "用量",
+    "member", "agent", "成员",
+}
+
+
+def _topic_match_is_hit(matched):
+    """任务 #698：一次候选匹配是否构成命中——matched 里至少含
+    一个非通用主题词。只含通用词的匹配（单用或多词组合）都不
+    算命中。"""
+    return any(term not in TOPIC_GENERIC_TERMS for term in matched)
+
+
+def summarize_topic_hits(repo_hits, task_hits, repo_generic, task_generic):
+    """任务 #698：主题查重命中摘要（进派发日志 topic_check）。
+    topic_hits 是会拦下派发的命中；generic_only 是只含通用词
+    的候选——旧口径下会命中、新口径下放行，只记条数与前 5 个
+    例子，不把上百条全写进日志。"""
+    examples = (
+        [{"type": "repo", "path": p, "where": w, "matched": m}
+         for p, w, m in repo_generic[:3]] +
+        [{"type": "task", "id": i, "title": t, "matched": m}
+         for i, t, m in task_generic[:2]])
+    return {
+        "topic_hits": (
+            [{"type": "repo", "path": p, "where": w, "matched": m}
+             for p, w, m in repo_hits] +
+            [{"type": "task", "id": i, "title": t, "matched": m}
+             for i, t, m in task_hits]),
+        "generic_only": {
+            "repo_count": len(repo_generic),
+            "task_count": len(task_generic),
+            "examples": examples,
+        },
+    }
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
 
@@ -639,17 +702,14 @@ TOPIC_REPO_EXTS = {".py", ".mjs", ".js", ".sh", ".html"}
 TOPIC_REPO_MAX_FILES = 500
 
 
-def check_topic_repo(topic_terms, work_root, shared_names,
-                     exclude_basenames=None):
-    """纯函数：查仓库现有同主题脚本。工作树扫脚本文件（文件名 token
-    重合，或首 3 行 docstring/注释含主题词）；共享区只比文件名
-    （读内容成本太高，且 .b64 需解码）。exclude_basenames 是拟交付
-    文件的文件名集合：改脚本本身时仓库里那个同名脚本是被改对象、
-    不是重复实现，不算命中（否则 #571 这类改脚本任务会被自己的
-    检查拦住）。返回 [(path, location, sorted(matched_terms))]。"""
-    hits = []
+def _topic_repo_candidates(topic_terms, work_root, shared_names,
+                           exclude_basenames=None):
+    """任务 #698：check_topic_repo 的候选枚举（不做命中判定）。
+    返回全部主题词有重合的候选 [(path, location, sorted(matched))]，
+    顺序与旧版 hits 一致（先共享区、后工作树）。"""
+    candidates = []
     if not topic_terms:
-        return hits
+        return candidates
     exclude = set(exclude_basenames or [])
     for path in sorted(shared_names):
         base = os.path.basename(path)
@@ -659,7 +719,7 @@ def check_topic_repo(topic_terms, work_root, shared_names,
             continue
         matched = sorted(topic_terms & filename_tokens(path))
         if matched:
-            hits.append((path, "共享区", matched))
+            candidates.append((path, "共享区", matched))
     count = 0
     for root, dirs, files in os.walk(work_root):
         dirs[:] = [d for d in dirs
@@ -680,8 +740,33 @@ def check_topic_repo(topic_terms, work_root, shared_names,
                 head = _first_lines_text(full)
                 matched = sorted(t for t in topic_terms if t and t in head)
             if matched:
-                hits.append((rel, "工作树", matched))
-    return hits
+                candidates.append((rel, "工作树", matched))
+    return candidates
+
+
+def check_topic_repo(topic_terms, work_root, shared_names,
+                     exclude_basenames=None):
+    """纯函数：查仓库现有同主题脚本。工作树扫脚本文件（文件名 token
+    重合，或首 3 行 docstring/注释含主题词）；共享区只比文件名
+    （读内容成本太高，且 .b64 需解码）。exclude_basenames 是拟交付
+    文件的文件名集合：改脚本本身时仓库里那个同名脚本是被改对象、
+    不是重复实现，不算命中（否则 #571 这类改脚本任务会被自己的
+    检查拦住）。任务 #698：只含通用主题词（ui/usage/member/agent
+    及其同义词映射）的匹配不构成命中，须至少含一个非通用主题词。
+    返回 [(path, location, sorted(matched_terms))]。"""
+    return [c for c in _topic_repo_candidates(
+        topic_terms, work_root, shared_names, exclude_basenames)
+        if _topic_match_is_hit(c[2])]
+
+
+def check_topic_repo_generic_only(topic_terms, work_root, shared_names,
+                                  exclude_basenames=None):
+    """任务 #698：与 check_topic_repo 互补——只返回“只含通用主题词”
+    的候选（旧口径下会命中、新口径下放行），供命中摘要计数用。
+    返回 [(path, location, sorted(matched_terms))]。"""
+    return [c for c in _topic_repo_candidates(
+        topic_terms, work_root, shared_names, exclude_basenames)
+        if not _topic_match_is_hit(c[2])]
 
 
 TOPIC_RECENT_DAYS = 30
@@ -708,17 +793,34 @@ def list_recent_tasks(days=TOPIC_RECENT_DAYS, now=None):
     return recent
 
 
-def check_topic_tasks(topic_terms, tasks):
-    """纯函数：查近 30 天已派任务，标题主题词重合即命中。
-    返回 [(id, title, sorted(matched_terms))]。"""
-    hits = []
+def _topic_task_candidates(topic_terms, tasks):
+    """任务 #698：check_topic_tasks 的候选枚举（不做命中判定）。
+    返回全部主题词有重合的候选 [(id, title, sorted(matched))]。"""
+    candidates = []
     if not topic_terms:
-        return hits
+        return candidates
     for task_id, title, _created in tasks:
         matched = sorted(topic_terms & extract_topic_words(title))
         if matched:
-            hits.append((task_id, title, matched))
-    return hits
+            candidates.append((task_id, title, matched))
+    return candidates
+
+
+def check_topic_tasks(topic_terms, tasks):
+    """纯函数：查近 30 天已派任务，标题主题词重合即命中。
+    任务 #698：只含通用主题词（ui/usage/member/agent 及其同义
+    词映射）的匹配不构成命中，须至少含一个非通用主题词。
+    返回 [(id, title, sorted(matched_terms))]。"""
+    return [c for c in _topic_task_candidates(topic_terms, tasks)
+            if _topic_match_is_hit(c[2])]
+
+
+def check_topic_tasks_generic_only(topic_terms, tasks):
+    """任务 #698：与 check_topic_tasks 互补——只返回“只含通用主题词”
+    的候选（旧口径下会命中、新口径下放行），供命中摘要计数用。
+    返回 [(id, title, sorted(matched_terms))]。"""
+    return [c for c in _topic_task_candidates(topic_terms, tasks)
+            if not _topic_match_is_hit(c[2])]
 
 
 # ---- 派发超时自动读回确认（任务 #573）----
@@ -1262,6 +1364,9 @@ def main(argv):
                           f"用 --refresh-baseline 重放最新版后再派。",
                           file=sys.stderr)
                 raise SystemExit(7)
+        # 任务 #698：主题查重命中摘要（topic_check_info）随派发记录
+        # 进日志；无 --deliverables 时为 None。
+        topic_check_info = None
         if deliverables and not force:
             try:
                 shared = list_shared_files()
@@ -1290,11 +1395,20 @@ def main(argv):
             # 读不到仓库或任务列表时 fail closed，拒绝建任务。
             try:
                 topic_terms = extract_topic_words(title)
-                repo_hits = check_topic_repo(
-                    topic_terms, os.getcwd(), shared,
-                    {os.path.basename(p) for p in deliverables})
-                task_hits = check_topic_tasks(
-                    topic_terms, list_recent_tasks())
+                _deliver_basenames = {
+                    os.path.basename(p) for p in deliverables}
+                _recent = list_recent_tasks()
+                _repo_cands = _topic_repo_candidates(
+                    topic_terms, os.getcwd(), shared, _deliver_basenames)
+                repo_hits = [c for c in _repo_cands
+                             if _topic_match_is_hit(c[2])]
+                repo_generic = [c for c in _repo_cands
+                                if not _topic_match_is_hit(c[2])]
+                _task_cands = _topic_task_candidates(topic_terms, _recent)
+                task_hits = [c for c in _task_cands
+                             if _topic_match_is_hit(c[2])]
+                task_generic = [c for c in _task_cands
+                                if not _topic_match_is_hit(c[2])]
             except Exception as ex:
                 print(json.dumps({"blocked": True, "usage_guard": info,
                                   "liveness_guard": live_info,
@@ -1327,6 +1441,52 @@ def main(argv):
                               f"命中：{'、'.join(h['matched'])}",
                               file=sys.stderr)
                 raise SystemExit(6)
+            # 未命中：命中摘要（通用词专属候选只记条数与例子）随
+            # 派发记录进日志，供复核“放行的是通用词命中”。
+            topic_check_info = {"forced": False, **summarize_topic_hits(
+                repo_hits, task_hits, repo_generic, task_generic)}
+        elif deliverables and force:
+            # 任务 #698：--force 越过主题查重时仍算一次查重、把命
+            # 中摘要写进派发日志（topic_check），但永不阻塞本次派
+            # 发：查重读不到（仓库/任务列表）只记 error 继续派。
+            # 注意：这里不调 list_shared_files（既有口径：
+            # test_fleet_send_dupcheck.py 断言 --force 不调它），
+            # 故共享区命中不在本次摘要里，只含工作树与近 30 天任
+            # 务；要看共享区命中可用不带 --force 的试跑（exit 6
+            # 输出里的 topic_hits）。
+            try:
+                topic_terms = extract_topic_words(title)
+                _deliver_basenames = {
+                    os.path.basename(p) for p in deliverables}
+                _recent = list_recent_tasks()
+                _repo_cands = _topic_repo_candidates(
+                    topic_terms, os.getcwd(), set(), _deliver_basenames)
+                repo_hits = [c for c in _repo_cands
+                             if _topic_match_is_hit(c[2])]
+                repo_generic = [c for c in _repo_cands
+                                if not _topic_match_is_hit(c[2])]
+                _task_cands = _topic_task_candidates(topic_terms, _recent)
+                task_hits = [c for c in _task_cands
+                             if _topic_match_is_hit(c[2])]
+                task_generic = [c for c in _task_cands
+                                if not _topic_match_is_hit(c[2])]
+                topic_check_info = {
+                    "forced": True, **summarize_topic_hits(
+                        repo_hits, task_hits, repo_generic, task_generic)}
+                _forced_hits = topic_check_info["topic_hits"]
+                _forced_generic = topic_check_info["generic_only"]
+                print(f"--force 已越过主题查重：命中 "
+                      f"{len(_forced_hits)} 项（另有只含通用词的候选 "
+                      f"工作树 {_forced_generic['repo_count']} 项、"
+                      f"近 30 天任务 {_forced_generic['task_count']} 项，"
+                      f"已放行），摘要已记入派发日志。",
+                      file=sys.stderr)
+            except Exception as ex:
+                topic_check_info = {
+                    "forced": True, "topic_hits": [],
+                    "generic_only": {"repo_count": 0, "task_count": 0,
+                                     "examples": []},
+                    "error": f"无法完成主题查重（{ex}），已 --force 越过"}
         orig_title_len = len(title)
         title, body, title_truncated = prepare_title_body(title, body)
         title_info = {"title_truncated": title_truncated}
@@ -1376,6 +1536,11 @@ def main(argv):
             "guards": {"usage_guard": info,
                        "liveness_guard": live_info,
                        "pause_guard": pause_info},
+            # 任务 #698：主题查重命中摘要（无 --deliverables 时为
+            # None；--force 越过时 forced 为 True 且含被越过的命
+            # 中；未命中时 topic_hits 为空、generic_only 记只含通
+            # 用词的放行候选条数与例子）。
+            "topic_check": topic_check_info,
             "exit_code": exit_code,
             "outcome": transcript.get("outcome") or (
                 "error" if create_exit is not None else "created"),

@@ -9,6 +9,9 @@
 // （在 task-696 目录下；与 console-ui-696.html.b64 放同一任务目录即可。
 //  也可 CONSOLE_HTML=/path/to/console.html node --test ... 指定另一份 HTML
 //  跑同一套用例：跑 v77 基线应至少 4 项失败。
+//  注：任务 #700 给 .member-card__seen/.member-card__usage 两条规则补了
+//  margin-top:6px（#696 交付漏写），还原块已按 #700 版 HTML 对齐；
+//  跑 #696 版 HTML 时“其他页未动”一项会因找不到待还原串而失败，属预期内。
 //  高度测试需要本机无头 chrome（/opt/meta-chromium/chrome），若该路径不存在
 //  则该单项跳过并注明，其余项照常跑。）
 import test from "node:test";
@@ -20,7 +23,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const HTML_PATH = process.env.CONSOLE_HTML || path.join(HERE, "..", "console-ui-696.html.b64");
+const HTML_PATH = process.env.CONSOLE_HTML || path.join(HERE, "..", "console-ui-700.html.b64");
 const BASELINE_PATH = process.env.CONSOLE_BASELINE || path.join(HERE, "..", "console-v77.html");
 function loadHtml(p) {
   const raw = fs.readFileSync(p, "utf8");
@@ -227,8 +230,8 @@ test("其他页未动：逆向还原四档改动后与 v77 基线逐字节一致
    字号与字重逐档递减（16/700 → 14/600 → 13/500 → 12/400），只动成员卡，
    不动其他页、不动数据逻辑。 */
 .member-card__head .badge{font-size:14px;font-weight:600;line-height:22px}
-.member-card__seen{font-size:14px;font-weight:600;color:var(--text-2)}
-.member-card__usage{font-size:12px;font-weight:400;color:var(--text-2)}`,
+.member-card__seen{margin-top:6px;font-size:14px;font-weight:600;color:var(--text-2)}
+.member-card__usage{margin-top:6px;font-size:12px;font-weight:400;color:var(--text-2)}`,
     '.member-card__tasks{margin-top:6px}', "任务/状态/用量规则");
   revert(
     '<div class="member-card__seen" style="margin-top:6px">最近出现 ${ago(a.lastSeenAt)}',

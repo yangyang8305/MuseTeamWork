@@ -33,13 +33,20 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
   其中 .b64 结尾的文件在 fallback 路径先 base64 解码再写盘与打印
   （与 fleet-ws 路径同一口径），--sha256 核对对解码后字节生效；
   解码失败明确报错退出，不写坏文件。
+  --sha256 口径（任务 #703 统一）：两路统一核对写盘/输出的字节
+  （fallback 路 .b64 文件即解码后字节，与 fleet-ws 路一致）；
+  失配报错同时打印解码后 sha 与原文（base64 文本）sha，以便对照
+  你手里拿的是哪一个。注意 fleet_file.py get 的 --sha256 口径与此
+  不同（它核对所存 .b64 文本的 sha），两工具不要混用同一期望值。
   两路都取不到时报错退出非零码；令牌值绝不打印、不出现在报错与输出里。
 
 行为：
   list  把服务端返回的目录清单原文打印到 stdout。
   get   把文件字节写到 stdout（或 --out 指定文件），并在 stderr 打印
-        "bytes: N sha256: <hex>"；--sha256 给定期望值时逐字核对，
-        不一致报错退出 1。
+        "bytes: N sha256: <hex>"；--sha256 给定期望值时逐字核对写盘/
+        输出的字节（fallback 路 .b64 文件即解码后字节），不一致报错
+        退出 1（fallback 路 .b64 文件失配时报错同时给出解码后 sha
+        与原文 base64 文本 sha）。
   put   把本地文件 PUT 到 fleet-ws，默认随即 GET 读回逐字节核对
         （--no-verify 跳过读回核对），并在 stderr 打印
         "bytes: N sha256: <hex>"；读回不一致报错退出 1。
@@ -285,6 +292,7 @@ def bus_list_files(directory):
 
 def cmd_get(opener, base_url, token, path, out, expected_sha256,
             fallback_bus=False):
+    raw_sha = None  # fallback 路 .b64：解码前原文（base64 文本）的 sha256
     try:
         _, body = request(opener, base_url, token, "GET",
                           "/files/" + _quote_path(path))
@@ -293,9 +301,9 @@ def cmd_get(opener, base_url, token, path, out, expected_sha256,
             raise
         body = bus_get_file(path)
         if path.endswith(".b64"):
-            # 中转对 .b64 文件返回未解码的 base64 文本：先解码再写盘
-            # 与打印（与 fleet-ws 路径同一口径）；--sha256 核对随即
-            # 对解码后字节生效。解码失败明确报错，不写坏文件。
+            # 口径（任务 #703，方案 a）：--sha256 统一核对解码后字节；
+            # 同时记下原文 sha，失配报错里一并打印以便对照。
+            raw_sha = hashlib.sha256(body).hexdigest()
             try:
                 body = base64.b64decode(b"".join(body.split()),
                                         validate=True)
@@ -307,6 +315,11 @@ def cmd_get(opener, base_url, token, path, out, expected_sha256,
         print("source: bus", file=sys.stderr)
     sha = hashlib.sha256(body).hexdigest()
     if expected_sha256 is not None and sha != expected_sha256.lower():
+        if raw_sha is not None and raw_sha != sha:
+            raise FleetWsError(
+                "get %s: sha256 mismatch: got %s (decoded bytes), "
+                "raw .b64 text sha256 %s, expected %s"
+                % (path, sha, raw_sha, expected_sha256))
         raise FleetWsError(
             "get %s: sha256 mismatch: got %s, expected %s"
             % (path, sha, expected_sha256))

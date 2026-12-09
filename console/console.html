@@ -145,8 +145,8 @@ textarea{line-height:1.5}
    字号与字重逐档递减（16/700 → 14/600 → 13/500 → 12/400），只动成员卡，
    不动其他页、不动数据逻辑。 */
 .member-card__head .badge{font-size:14px;font-weight:600;line-height:22px}
-.member-card__seen{font-size:14px;font-weight:600;color:var(--text-2)}
-.member-card__usage{font-size:12px;font-weight:400;color:var(--text-2)}
+.member-card__seen{margin-top:6px;font-size:14px;font-weight:600;color:var(--text-2)}
+.member-card__usage{margin-top:6px;font-size:12px;font-weight:400;color:var(--text-2)}
 .avatar{border-radius:50%;object-fit:cover;vertical-align:-6px;background:var(--surface-2);color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-weight:500;flex:0 0 auto}
 .avatar--sm{width:22px;height:22px;font-size:11px}
 .avatar--md{width:40px;height:40px;font-size:16px}
@@ -220,6 +220,9 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .task-card__title .t{flex:1;font-weight:500;overflow-wrap:anywhere}
 .task-card__meta{color:var(--text-2);font-size:12px;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
 .task-card__meta span{min-width:0}
+/* #702 任务卡片耗时两段式：排队／执行各为一段带标签的独立片段，沿用现有
+   边框与圆角变量作分段样式，不引入新颜色。 */
+.task-dur{display:inline-block;border:1px solid var(--border);border-radius:8px;padding:0 6px}
 .task-card__result{color:var(--text-2);font-size:12px;margin-top:4px;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 
 /* ---------- 待审与模板 ---------- */
@@ -984,13 +987,22 @@ function renderMemberDetail(d, prof, soul){
   const msgs = Array.isArray(d.messages) ? d.messages.slice(0, 10) : [];
   const u = d.usage || {};
   const b = d.browser || {};
+  /* #702 任务卡片耗时两段式：排队（created→claimed）与执行（claimed→
+     completed／现在）各为一段带标签的独立片段；排队中卡执行段显示“—”。
+     优先用服务端 claimSecs／workSecs，缺失时由时间戳推算；只改显示。 */
   const taskHtml = (t, isDone) => {
-    const start = Date.parse(t.claimedAt || t.createdAt || 0);
-    const end = isDone ? Date.parse(t.completedAt || 0) : Date.now();
-    const meta = isDone
-      ? `完成 ${t.completedAt ? jst(t.completedAt) : '—'} · 耗时 ${fmtDur(end - start)}`
-      : `领取 ${t.claimedAt ? jst(t.claimedAt) : jst(t.createdAt)} · 已进行 ${fmtDur(end - start)}`;
-    return taskLine(t, meta);
+    const created = Date.parse(t.createdAt || 0);
+    const claimed = t.claimedAt ? Date.parse(t.claimedAt) : NaN;
+    const completed = isDone && t.completedAt ? Date.parse(t.completedAt) : NaN;
+    const queueMs = t.claimSecs != null ? t.claimSecs * 1000
+      : (Number.isFinite(claimed) ? claimed - created : (isDone ? NaN : Date.now() - created));
+    const workMs = t.workSecs != null ? t.workSecs * 1000
+      : (isDone ? (Number.isFinite(completed) && Number.isFinite(claimed) ? completed - claimed : NaN)
+        : (Number.isFinite(claimed) ? Date.now() - claimed : NaN));
+    const when = isDone
+      ? `完成 ${t.completedAt ? jst(t.completedAt) : '—'}`
+      : `领取 ${t.claimedAt ? jst(t.claimedAt) : jst(t.createdAt)}`;
+    return taskLine(t, `${when} <span class="task-dur">排队 ${fmtDur(queueMs)}</span> <span class="task-dur">执行 ${fmtDur(workMs)}</span>`);
   };
   const disp = m.displayName || m.name || detailMember;
   const sysTag = disp !== (m.name || detailMember) ? ` <span class="member-card__sys">${esc(m.name || detailMember)}</span>` : '';
@@ -1148,7 +1160,7 @@ function renderBoard(){
     $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`, undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
     $('col-d').innerHTML = state.done.length ? state.done.map(t => {
       const pill = t.review === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.review === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
-      return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} · 领取 ${secs(t.claimSecs)} · 执行 ${secs(t.workSecs)} ${pill}`, t.result ? '结果：' + esc(t.result) : '');
+      return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} <span class="task-dur">排队 ${secs(t.claimSecs)}</span> <span class="task-dur">执行 ${secs(t.workSecs)}</span> ${pill}`, t.result ? '结果：' + esc(t.result) : '');
     }).join('') : '<div class="board-column__empty">暂无已完成任务</div>';
     $('board-counts').textContent = '';
   }
@@ -2285,12 +2297,24 @@ async function loadAlerts(){
     renderOvAlerts();
   } catch (e) { $('alertbar').innerHTML = ''; }
 }
+let ovAlertsOpen = false;
+/* #701：总览「当前告警」默认只留最高等级一条＋计数，其余折叠进「展开全部／收起」；
+   折叠态存变量，10 秒主刷新只重渲染、不重置状态。 */
 function renderOvAlerts(){
   const box = $('ov-alert-list');
   if (!box) return;
-  box.innerHTML = currentAlerts.length
-    ? currentAlerts.slice(0, 6).map(x => `<div class="line-item"><span class="badge ${x.level === 'critical' ? 'badge--bad' : 'badge--warn'}">${x.level === 'critical' ? '严重' : '注意'}</span> <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`).join('')
-    : '<div class="text-dim" style="margin-top:8px">当前没有未清除的告警。</div>';
+  if (!currentAlerts.length) { box.innerHTML = '<div class="text-dim" style="margin-top:8px">当前没有未清除的告警。</div>'; return; }
+  const crit = currentAlerts.filter(x => x.level === 'critical').length;
+  const warn = currentAlerts.length - crit;
+  const top = currentAlerts.find(x => x.level === 'critical') || currentAlerts[0];
+  const row = x => `<div class="line-item"><span class="badge ${x.level === 'critical' ? 'badge--bad' : 'badge--warn'}">${x.level === 'critical' ? '严重' : '注意'}</span> <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`;
+  const counts = '共' + currentAlerts.length + '条：' + (crit ? '严重' + crit : '') + (crit && warn ? '·' : '') + (warn ? '注意' + warn : '');
+  const shown = ovAlertsOpen ? currentAlerts : [top];
+  box.innerHTML = `<div style="margin:2px 0 4px"><span class="text-dim">${counts}</span>` +
+    (currentAlerts.length > 1 ? ` <button class="link-button" id="ov-alerts-toggle">${ovAlertsOpen ? '收起' : '展开全部'}</button>` : '') + '</div>' +
+    shown.map(row).join('');
+  const tgl = $('ov-alerts-toggle');
+  if (tgl) tgl.onclick = () => { ovAlertsOpen = !ovAlertsOpen; renderOvAlerts(); };
 }
 function spikePoints(a){
   if (a == null) return null;
