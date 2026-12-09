@@ -537,6 +537,7 @@ canvas.chart{width:100%;display:block}
               <div id="ch-list">—</div>
               <div id="ch-thread-box" style="margin-top:12px" hidden>
                 <h3 class="sub-title">串 <span id="ch-thread-title">—</span></h3>
+                <div id="ch-threads" style="margin-bottom:8px">—</div>
                 <div class="toolbar"><span class="text-dim">串号</span><input id="ch-thread-id" type="text" inputmode="numeric" placeholder="如 1" style="width:80px"><button class="btn" id="ch-thread-open">打开串</button><span class="text-dim" id="ch-thread-msg"></span></div>
                 <div id="ch-thread">—</div>
                 <div id="ch-reply-box" style="margin-top:8px" hidden>
@@ -1537,6 +1538,7 @@ function bindExpand(){
 /* 接口形状与 #711 服务端对齐（不得自改）：
    GET  /api/channels -> {channels:[{name, count}]}
    GET  /api/channel?name=<频道名>&thread=<串号> -> {name, thread, messages:[{id, from, body, at}]}
+   GET  /api/channel?name=<频道名>（不带 thread）-> {name, threads:[{thread, title, firstAt, lastAt, count}]}（#722 服务端，#723 界面：串按串号倒序）
    POST /api/channel/send {name, title, body, invite:[成员名]} -> {ok, threadId}
    POST /api/channel/:name/thread/:id/reply {body} -> {ok}
    参考：中转 bus_channels 返回 {channels:[{channel, messages}]}，字段名与
@@ -1577,6 +1579,7 @@ function renderChannelList(){
 }
 function selectChannel(name){
   chSelected = name; chThreadId = null; chThreadData = null;
+  chThreads = []; chThreadsReady = false;
   renderChannelList();
   $('ch-thread-box').hidden = false;
   $('ch-thread-title').textContent = '#' + name;
@@ -1585,6 +1588,38 @@ function selectChannel(name){
   $('ch-reply-box').hidden = true;
   $('ch-thread-msg').textContent = '';
   const nameInput = $('ch-new-name'); if (nameInput && !nameInput.value) nameInput.value = name;
+  fetchChannelThreads(name);
+}
+/* ---------- 频道串列表（#723） ---------- */
+/* 先拉该频道全部串（串号、标题首行、首条与末条时间、消息数），点串号
+   直接读整串，不用手工填串号；手工输入串号仍保留。服务端未部署新接
+   口时（旧版回 {error} 或非 200），明确提示未就绪，不静默空白。 */
+let chThreads = [];
+let chThreadsReady = false;
+async function fetchChannelThreads(name){
+  chThreads = []; chThreadsReady = false;
+  $('ch-threads').innerHTML = '<span class="text-dim">串列表读取中…</span>';
+  try {
+    const r = await fetch('/api/channel?name=' + encodeURIComponent(name));
+    let d = null;
+    try { d = await r.json(); } catch (_) { d = null; }
+    if (!r.ok || !d || d.error || !Array.isArray(d.threads)) throw new Error('服务端串列表接口未就绪');
+    chThreads = d.threads; chThreadsReady = true;
+    renderChannelThreads();
+  } catch (e) {
+    $('ch-threads').innerHTML = '<span class="text-dim">串列表暂不可用：服务端串列表接口未就绪（GET /api/channel 不带 thread 应回串列表），可手工输入串号打开。</span>';
+  }
+}
+function renderChannelThreads(){
+  $('ch-threads').innerHTML = chThreads.length ? chThreads.map(t =>
+    `<div class="line-item${t.thread === chThreadId ? ' is-selected' : ''}" data-thread="${esc(String(t.thread))}"><strong>#${esc(String(t.thread))}</strong> ${esc(t.title || '')} <span class="text-dim">${jst(t.firstAt)} ~ ${jst(t.lastAt)} · ${Number(t.count) || 0} 条</span></div>`).join('')
+    : '<span class="text-dim">该频道暂无讨论串</span>';
+  $('ch-threads').querySelectorAll('[data-thread]').forEach(el => el.onclick = () => openThreadById(Number(el.dataset.thread)));
+}
+function openThreadById(id){
+  if (!Number.isInteger(id) || id < 1) { $('ch-thread-msg').textContent = '请输入有效的串号'; return; }
+  $('ch-thread-id').value = String(id);
+  openThread();
 }
 async function openThread(){
   const raw = ($('ch-thread-id').value || '').trim();
@@ -1609,6 +1644,7 @@ function renderThread(){
     : '<span class="text-dim">该串暂无消息</span>';
   $('ch-reply-box').hidden = false;
   $('ch-reply-receipt').textContent = '';
+  if (chThreadsReady) renderChannelThreads();
 }
 async function sendChannelReply(){
   const body = ($('ch-reply-body').value || '').trim();

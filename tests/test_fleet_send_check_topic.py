@@ -172,17 +172,21 @@ class CheckTopicTestCase(unittest.TestCase):
         self.assertIn("放行", err)
 
     def test_exact_duplicate_title_blocked(self):
-        # 真实重复标题（#705 原标题）：任务一路命中 #705 自身，仓库
-        # 一路命中 console-* 文件。
+        # 真实重复标题（#705 原标题）：任务一路命中 #705 自身（核心词
+        # 增量刷/差量/性能/state/api/sse），仓库一路无命中——夹具里的
+        # console-* 文件只含通用词 console（#724 起 console/控制台为
+        # 通用词，只含通用词的匹配不构成命中），拦截靠任务一路成立。
         code, data, err = self._run(
             ["fleet_send.py", "--check-topic", TITLE_705])
         self.assertEqual(code, 6)
         self.assertEqual(data["verdict"], "block")
         task_ids = [h["id"] for h in data["task_hits"]]
         self.assertIn(705, task_ids)
-        repo_paths = [h["path"] for h in data["repo_hits"]]
-        self.assertIn("console-alert-history.html", repo_paths)
-        self.assertIn("console-overview-slim.html", repo_paths)
+        self.assertEqual(data["repo_hits"], [])
+        self.assertNotIn("console-alert-history.html",
+                         [h["path"] for h in data["repo_hits"]])
+        self.assertNotIn("console-overview-slim.html",
+                         [h["path"] for h in data["repo_hits"]])
 
     def test_dry_run_makes_no_writes_or_gates(self):
         code, data, err = self._run(

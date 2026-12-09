@@ -3695,6 +3695,81 @@ async function replyChannelThread(name, thread, body, bus = busCall) {
   await bus("bus_send", p.send);
   return { ok: true };
 }
+// 任务 #722：频道串列表服务端——纯函数与编排。
+//   中转没有“列频道消息”工具，串根只能从 bus_inbox 里找：频道根消息特征
+//   为 channel===频道名、threadId==null、to==="*"（频道广播）；直发消息
+//   to===人名（即使 channel 字段也是 general）不是频道帖，必须排除。
+//   bus_inbox 返回 {messages:[...]}（与 bus_thread 同形）；取 limit 500、
+//   markRead false，只读不标已读。根消息 id 即串号，逐根调 bus_thread
+//   （经 buildChannelThreadView）取整串再摘要。
+// 从 bus_inbox 消息数组里挑指定频道的根消息 id（去重、保序）；
+// 非数组输入回 []。
+function extractChannelThreadRoots(name, messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const seen = new Set();
+  const roots = [];
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue;
+    if (m.channel !== name) continue;
+    if (m.threadId !== null && m.threadId !== undefined) continue;
+    if (m.to !== "*") continue;
+    const id = Number(m.id);
+    if (!Number.isFinite(id) || Math.floor(id) < 1 || seen.has(Math.floor(id))) continue;
+    seen.add(Math.floor(id));
+    roots.push(Math.floor(id));
+  }
+  return roots;
+}
+// 串摘要：view 为 buildChannelThreadView 返回值
+// {name, thread, messages:[{id, from, body, at}...]}（已按时间排好）。
+// title 取根消息 body 首行（去空白，空则 ""）；firstAt/lastAt 取排序后
+// 首末条的 at；count 为消息数。view 非法回 null。
+function summarizeChannelThread(name, threadId, view) {
+  if (!view || view.name !== name || view.thread !== threadId) return null;
+  const msgs = Array.isArray(view.messages) ? view.messages : [];
+  if (!msgs.length) return null;
+  const root = msgs.find((m) => m.id === threadId) || msgs[0];
+  const body = typeof root?.body === "string" ? root.body : "";
+  const title = body.split("\n")[0].trim();
+  return { thread: threadId, title,
+    firstAt: typeof msgs[0].at === "string" ? msgs[0].at : "",
+    lastAt: typeof msgs[msgs.length - 1].at === "string" ? msgs[msgs.length - 1].at : "",
+    count: msgs.length };
+}
+// GET /api/channel（不带 thread）编排：非法频道名回 {error, status:400}；
+// bus_channels 查不到该频道回 {error, status:404}；bus_inbox 取根，逐根
+// 调 bus_thread 取整串摘要，bus_thread 报 message not found 的根跳过，
+// 其他中转失败抛错（路由层回 502）。串按串号倒序（最新串在前）；
+// 频道存在但无串回 {name, threads: []}。
+async function listChannelThreads(name, bus = busCall) {
+  if (!channelNameOk(name)) return { error: "bad channel", status: 400 };
+  const channels = parseChannelsResponse(await bus("bus_channels", { agent: CONSOLE_AGENT }));
+  if (!channels.channels.some((c) => c.name === name))
+    return { error: "channel not found", status: 404 };
+  const inbox = await bus("bus_inbox", { agent: CONSOLE_AGENT, limit: 500, markRead: false });
+  const inboxMsgs = Array.isArray(inbox?.messages) ? inbox.messages
+    : (Array.isArray(inbox) ? inbox : []);
+  const roots = extractChannelThreadRoots(name, inboxMsgs);
+  const threads = [];
+  for (const rootId of roots) {
+    const view = await readChannelThread(name, rootId, bus);
+    if (view.error) {
+      if (view.status === 404) continue;
+      return view;
+    }
+    const summary = summarizeChannelThread(name, rootId, view);
+    if (summary) threads.push(summary);
+  }
+  threads.sort((a, b) => b.thread - a.thread);
+  return { name, threads };
+}
+// GET /api/channel 分发：thread 为空/缺失时列该频道全部串；有值时读整串
+// （readChannelThread，行为不变）。bus 参数默认 busCall，测试可传桩 bus。
+async function getChannel(name, thread, bus = busCall) {
+  if (thread === undefined || thread === null || String(thread).trim() === "")
+    return listChannelThreads(name, bus);
+  return readChannelThread(name, thread, bus);
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -3966,10 +4041,12 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // GET /api/channel：不带 thread 列该频道全部串（#722 getChannel），
+  // 带 thread 读指定整串；频道不存在回 404，入参非法回 400，中转失败回 502。
   if (url.pathname === "/api/channel" && req.method === "GET") {
     const name = url.searchParams.get("name") || "";
     const thread = url.searchParams.get("thread") || "";
-    readChannelThread(name, thread).then((r) => {
+    getChannel(name, thread).then((r) => {
       if (r.error) { res.writeHead(r.status || 400); return res.end(JSON.stringify({ error: r.error })); }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(r));
@@ -5028,8 +5105,9 @@ export { buildReview, buildReviewFromData, buildReviewLive };
 // tests/test_console_gate_release.mjs 导入断言。
 export { HIGH_RISK_MARK, isHighRiskTask, hasGateReleaseComment,
   buildGateListFromData, buildGateList, buildGateListLive, readGateReleases };
-// 任务 #711：导出频道讨论纯函数与编排供 tests/test_console_channels.mjs
-// 导入断言；其余导出与 v81 相同。
+// 任务 #722：导出频道串列表纯函数与编排供 tests/test_console_channel_threads.mjs
+// 导入断言；其余导出与 v83 相同。
+export { extractChannelThreadRoots, summarizeChannelThread, listChannelThreads, getChannel };
 export { CHANNEL_SPEAKER_AGENT, parseChannelsResponse, buildChannelThreadView,
   buildChannelSendParams, channelInviteRecipients, buildChannelInviteBody,
   buildChannelReplyParams, extractSentMessageId, listChannels,

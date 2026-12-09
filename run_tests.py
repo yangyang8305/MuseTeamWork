@@ -100,16 +100,23 @@ deadline 耗尽仍按 #607 旧行为（exit 124、note 写 timeout、计数
 未知、不阻塞后续套件）。单文件超时默认值不变（每层 180 秒）。
 只用标准库；不联网、不读令牌、不写共享区以外的文件。
 
-夹具预检（任务 #648，#650 返工）：跑套件前先扫 tests/test_*.mjs 与
-verify/test_*.mjs 里约定引用的外部夹具文件（仓库根 server-*.mjs、
-core.mjs、tools.mjs、server-v*.mjs.b64），缺失时在套件开始前就报缺
-哪一个文件、哪一行引用它，不进套件；夹具齐全时不影响正常跑。只改
-预检相关处，不改计数口径与套件行为。#650 返工（总管已核实 #648 的
-基线错版判断误报）：①引用旧版本号不是错版——旧版本基线是合法的
-diff 目标，不再拿引用版本与仓库最高版本比；②server.mjs 不与最新
-版本基线比对内容——它是 12 月 3 日钉住的旧版共享夹具；③候选列表
-（如 resolveBaseline 的候选）按“任一存在即通过”判，只有同一组候
-选全部不存在才报缺失，并报全部候选与引用行。
+夹具预检（任务 #648，#650 返工，#719 扩到 .html）：跑套件前先扫
+tests/test_*.mjs 与 verify/test_*.mjs 里约定引用的外部夹具文件
+（仓库根 server-*.mjs、core.mjs、tools.mjs、server-v*.mjs.b64，
+以及同目录 .html 夹具如 console-ui-706.html／console-v80.html），
+缺失时在套件开始前就报缺哪一个文件、哪一行引用它，不进套件；
+夹具齐全时不影响正常跑。只改预检相关处，不改计数口径与套件行为。
+#650 返工（总管已核实 #648 的基线错版判断误报）：①引用旧版本号
+不是错版——旧版本基线是合法的 diff 目标，不再拿引用版本与仓库
+最高版本比；②server.mjs 不与最新版本基线比对内容——它是 12 月
+3 日钉住的旧版共享夹具；③候选列表（如 resolveBaseline 的候选）
+按“任一存在即通过”判，只有同一组候选全部不存在才报缺失，并报
+全部候选与引用行。#719（15:49 轮现网发现：#706 界面测试引用的
+console-ui-706.html／console-v80.html 缺失时旧预检放行、套件跑
+到该文件才在顶层失败）：.html 夹具与 .mjs 夹具不同，引用多在测
+试头注里点名或同目录读文件（无 "../"），故另扫一遍——注释行里
+出现的裸 .html 文件名、代码行里读文件上下文中的 .html 引用都认，
+同目录解析；URL、模板占位符、import 行不认。
 """
 
 import argparse
@@ -177,12 +184,14 @@ _NODE_FAIL_SPEC = re.compile(r"\s*✖ (.+) \([^)]*\)$")
 _NODE_FAIL_TAP = re.compile(r"\s*not ok \d+ - (.+)$")
 
 
-# ---- 夹具预检（任务 #648，#650 返工） ----
+# ---- 夹具预检（任务 #648，#650 返工，#719 扩到 .html） ----
 # 测试文件约定引用的外部夹具文件：仓库根的 server-*.mjs、core.mjs、
-# tools.mjs、server-v*.mjs.b64。引用通常出现在 path.join(HERE, "..",
+# tools.mjs、server-v*.mjs.b64，以及同目录 .html 夹具
+# （console-ui-706.html、console-v80.html 等，见 #719）。
+# .mjs 引用通常出现在 path.join(HERE, "..",
 # "server-....mjs")、fs.readFileSync("../server.mjs")、BASELINE_*
 # 的默认候选路径等引号字符串里；import 语句的模块名（如 "node:test"）
-# 不是夹具，不扫。
+# 不是夹具，不扫。.html 引用见 #719：测试头注点名或同目录读文件。
 _FIXTURE_BASENAME = re.compile(
     r"^(?:server(?:-[^/\\]+)?\.mjs(?:\.b64)?|core\.mjs|tools\.mjs)$")
 _FIXTURE_VERSIONED = re.compile(r"^server-v(\d+)\.mjs(?:\.b64)?$")
@@ -191,6 +200,111 @@ _FIXTURE_SCAN_GLOBS = (
     os.path.join("tests", "test_*.mjs"),
     os.path.join("verify", "test_*.mjs"),
 )
+
+# ---- .html 夹具（任务 #719，#726 返工） ----
+# .html 夹具与 .mjs 夹具不同：引用多在测试头注里点名（如
+# "// 夹具：同目录 console-ui-706.html、console-v80.html"）或同目录
+# 读文件（如 fs.readFileSync(path.join(HERE, "console-ui-706.html"))），
+# 行里没有 "../"，旧的只扫父目录引用的逻辑认不到。
+# 只认两类：①注释行里的裸 .html 文件名；②代码行里读文件上下文
+# （readFileSync/createReadStream/existsSync/path.join/
+# path.resolve/open/readdir）中的引号 .html 引用。URL、模板占位符、import
+# 行、非读文件上下文的普通字符串（如 HTML 片段里的 href）不认，
+# 避免把测试内联的页面片段误当夹具。任务 #726 删掉旧规则③（引号里
+# 的裸 .html 文件名即算引用）：扩展名表里的 "a.html" 等普通字符串
+# 不是文件引用。
+# 任务 #726（17:49 轮新版预检报 12 个缺失、套件未启动，全是误报）：
+# ①注释里的 .html 只是更长点分名的前缀（如 console-ui-701.html.b64、
+# console-v36.html.dec，.b64/.dec 才是夹具/基线，.html 只是解码目标）
+# 或路径里的一段（如 /tmp/xxx-mut.html、"tools.mjs / board.html" 里
+# 的 board.html），不算夹具引用；②规则 ③（引号裸 .html 即算引用）
+# 过宽——引号里不在读文件上下文的普通字符串（如扩展名表里的 "a.html"）
+# 不是文件引用，删掉，只留读文件上下文；③同一解析器的候选列表
+# （如 ["console-v82.html", "console-ui-712.html"] 二选一）算一组，
+# 任一存在即通过；写文件行（writeFileSync 往临时目录建桩，如
+# board.html）建的是运行时桩，不是既存夹具，不算引用。
+_FIXTURE_HTML_BASENAME = re.compile(r"^[^/\\]+\.html$")
+_HTML_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*\.html\b")
+_FILE_ACCESS = (
+    "readFileSync", "writeFileSync", "createReadStream", "existsSync",
+    "path.join", "path.resolve", "readdir",
+)
+_COMMENT_START = ("//", "#", "*", "<!--")
+
+
+def _is_comment_line(line):
+    """该行是否为注释行（头注点名 .html 夹具的行）。"""
+    stripped = line.lstrip()
+    return stripped.startswith(_COMMENT_START)
+
+
+def _html_basename(reference):
+    """引号字符串的 basename 是 .html 文件名时返回它，否则返回 None。"""
+    name = reference.replace("\\", "/").rstrip("/").split("/")[-1]
+    return name if _FIXTURE_HTML_BASENAME.match(name) else None
+
+
+def _line_has_file_access(line):
+    """该行是否在读文件上下文（读/写/判存/拼路径）。"""
+    return any(marker in line for marker in _FILE_ACCESS) or "open(" in line
+
+
+def _line_writes_file(line):
+    """该行是否只写文件（任务 #726）：writeFileSync 往临时目录建桩
+    （如 verify/test_ghostbus_events_headseq.mjs 里往 hdir 写 board.html）
+    建的是运行时桩，不是既存夹具，不算引用。"""
+    return "writeFileSync" in line or "createWriteStream" in line
+
+
+_READ_MARKERS = ("readFileSync", "createReadStream", "existsSync",
+                "readdir", "open(")
+
+
+def _line_reads_file(line):
+    """该行是否有读文件动作（任务 #726）：与只写文件区分开——
+    writeFileSync 行里常带 path.join 拼写目标路径，那只是写目标，
+    不是读既存夹具；只有带读标记时才算读。"""
+    return any(marker in line for marker in _READ_MARKERS)
+
+
+def _html_token_false_positive(text, m):
+    """注释行里的 .html 词是否误报（任务 #726）。
+
+    两类不算引用：①词后紧跟 "."，它是更长点分名的前缀（如
+    console-ui-701.html.b64、console-v36.html.dec，.b64/.dec 才是
+    夹具/基线）；②词前是路径里的一段——词前（允许隔空格）是 "/"
+    （如 /tmp/xxx-mut.html、"tools.mjs / board.html" 里的 board.html）。
+    其余注释词（如 #706 头注点名的 console-ui-706.html）照旧认。
+    """
+    if m.end() < len(text) and text[m.end()] == ".":
+        return True
+    return re.search(r"/\s*$", text[:m.start()]) is not None
+
+
+def _html_array_groups(line):
+    """同一行里 .html 数组字面量的候选组（任务 #726）。
+
+    如 ["console-v82.html", "console-ui-712.html"]：同一解析器的
+    二选一候选列表。返回每组候选的 basename 清单（每组至少 2 个）；
+    无数组候选时返回空清单。注释行不走这里（头注点名的多个夹具
+    如 #706 的 console-ui-706.html、console-v80.html 是各必填的，
+    不成组）。
+    """
+    groups = []
+    for m in re.finditer(r"\[([^\]]*)\]", line):
+        names = []
+        for q in _QUOTED_STRING.finditer(m.group(1)):
+            raw = q.group(1)
+            if "${" in raw or raw.startswith(("http://", "https://")):
+                continue
+            if "/" in raw.replace("\\", "/"):
+                continue
+            name = _html_basename(raw)
+            if name is not None and name not in names:
+                names.append(name)
+        if len(names) >= 2:
+            groups.append(names)
+    return groups
 
 
 def _fixture_basename(reference):
@@ -281,9 +395,30 @@ def collect_fixture_references(root):
     （如 path.join(HERE, "..", "server-....mjs")）。运行时临时文件
     （如 path.join(tmp, "server-under-test.mjs")）不是仓库根夹具，
     不认——否则 #647 这类测试在夹具齐全时也会被误拦。
+
+    任务 #719（.html 夹具）：另扫一遍 .html 引用——注释行里的裸
+    .html 文件名（测试头注点名，如 "// 夹具：同目录
+    console-ui-706.html"）、代码行里读文件上下文中的引号 .html
+    引用、引号里的裸 .html 文件名；同目录解析（_resolve_fixture_path
+    已覆盖测试文件所在目录）。URL、模板占位符、import 行、非读文件
+    上下文的普通字符串不认。同一测试文件对同一 .html 文件名的多次
+    出现只记首次出现行。
+
+    任务 #726（17:49 轮 12 个误报）：①注释里的 .html 只是更长点分名
+    的前缀（.html.b64/.html.dec）或路径里的一段（前面紧跟 "/"，如
+    /tmp/xxx-mut.html、"tools.mjs / board.html"）时不认；②删掉规则
+    ③——引号裸 .html 不在读文件上下文时不算引用（扩展名表里的
+    "a.html" 等）；③同一解析器的候选数组（单行或跨行的 .html 数组
+    字面量，如 [console-v82.html, console-ui-712.html]）成一组
+    （alt_group），任一存在即通过，组内文件名在同文件别处被点名
+    时也并入该组；④只写文件的行（writeFileSync 往临时目录建桩）
+    不算引用。
     """
     refs = []
     seen = set()
+    # .html 引用按 (test_file, "html:"+basename) 去重后的记录，供候选
+    # 组去重合并时回填 alt_group（任务 #726）。
+    html_ref_by_key = {}
     for pattern in _FIXTURE_SCAN_GLOBS:
         for test_file in sorted(glob.glob(os.path.join(root, pattern))):
             try:
@@ -317,6 +452,108 @@ def collect_fixture_references(root):
                     seen.add(key)
                     refs.append({"test_file": rel, "line": lineno,
                                  "reference": raw, "basename": basename})
+            # —— 任务 #719：.html 夹具第二遍 ——
+            # 任务 #726：多行候选数组（如 resolveUiSource 里
+            # for (const cand of [ path.join(.., "console-v82.html"),
+            # path.join(.., "console-ui-712.html"), ])）跨行写，逐行
+            # 跟踪方括号深度，数组内的引用属同一候选组。
+            alt_array_start = None
+            bracket_depth = 0
+            for lineno, line in enumerate(lines, 1):
+                if line.lstrip().startswith("import "):
+                    continue
+                if _is_comment_line(line):
+                    # 注释行：先去掉 URL，再扫裸 .html 文件名；
+                    # #726：更长点分名的前缀与路径里的一段不算引用。
+                    text = re.sub(r"https?://\S+", "", line)
+                    for m in _HTML_TOKEN.finditer(text):
+                        if _html_token_false_positive(text, m):
+                            continue
+                        basename = m.group(0)
+                        key = (rel, "html:" + basename)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        ref = {"test_file": rel, "line": lineno,
+                               "reference": basename,
+                               "basename": basename}
+                        refs.append(ref)
+                        html_ref_by_key[key] = ref
+                    continue
+                # 非注释行：先算本行方括号深度，决定是否在候选数组内。
+                opens = line.count("[")
+                closes = line.count("]")
+                if bracket_depth == 0 and opens > closes:
+                    alt_array_start = lineno
+                bracket_depth = max(0, bracket_depth + opens - closes)
+                if not _line_has_file_access(line):
+                    # 任务 #726：删掉旧规则③——不在读文件上下文的
+                    # 代码行（如扩展名表里的 "a.html"）不是文件引用，
+                    # 整行跳过。
+                    if bracket_depth == 0:
+                        alt_array_start = None
+                    continue
+                if _line_writes_file(line) and not _line_reads_file(line):
+                    # 任务 #726：只写文件的行（往临时目录建桩）不算引用。
+                    if bracket_depth == 0:
+                        alt_array_start = None
+                    continue
+                # 本行候选组：多行数组用数组起始行分组，单行数组用
+                # _html_array_groups 分组；组外引用不带 alt_group。
+                line_groups = _html_array_groups(line)
+                for m in _QUOTED_STRING.finditer(line):
+                    raw = m.group(1)
+                    if "${" in raw or raw.startswith(("http://",
+                                                      "https://")):
+                        continue
+                    basename = _html_basename(raw)
+                    if basename is None:
+                        continue
+                    # 本次出现的候选组（先算出来：去重时也要用——
+                    # 同一文件名先在头注出现、后在候选数组出现时，
+                    # 首次记录仍要并入候选组，否则组里缺成员）。
+                    alt = None
+                    if alt_array_start is not None:
+                        alt = ("multi", rel, alt_array_start)
+                    else:
+                        for names in line_groups:
+                            if basename in names:
+                                alt = ("single", rel, lineno, tuple(names))
+                                break
+                    key = (rel, "html:" + basename)
+                    if key in seen:
+                        if alt is not None:
+                            old = html_ref_by_key.get(key)
+                            if old is not None and old.get("alt_group") is None:
+                                old["alt_group"] = alt
+                        continue
+                    seen.add(key)
+                    ref = {"test_file": rel, "line": lineno,
+                           "reference": raw, "basename": basename}
+                    if alt is not None:
+                        ref["alt_group"] = alt
+                    refs.append(ref)
+                    html_ref_by_key[key] = ref
+                if bracket_depth == 0:
+                    alt_array_start = None
+    # —— 任务 #726：候选组合并 ——
+    # 同一测试文件里，候选组里的文件名在别处（头注、别行）被点名时，
+    # 仍属同一组：任一存在即通过。否则头注点名一次就会把候选成员
+    # 当成必填，候选组形同虚设（如 #712 的 console-ui-712.html
+    # 在头注第 4 行已点名，解析器候选数组在第 34–35 行）。
+    group_names = {}
+    for ref in refs:
+        group = ref.get("alt_group")
+        if group is not None:
+            group_names.setdefault(group, set()).add(ref["basename"])
+    for ref in refs:
+        if ref.get("alt_group") is not None:
+            continue
+        for group, names in group_names.items():
+            # alt_group 第 2 元就是所属测试文件：只合并同一文件内的点名。
+            if group[1] == ref["test_file"] and ref["basename"] in names:
+                ref["alt_group"] = group
+                break
     return refs
 
 
@@ -332,18 +569,26 @@ def check_fixtures(root):
     即通过，不做基线核对；只有同一组候选全部不存在才报一条缺失，
     message 里列出全部候选与各自的引用行。直接引用（组内只有一个
     成员）缺失时照旧报缺失文件名与引用行。
+
+    候选组（任务 #726）：带 alt_group 的 .html 引用（如解析器
+    [console-v82.html, console-ui-712.html] 二选一）也按组算，
+    任一存在即通过，全部缺失才报一条。
     """
     problems = []
     groups = {}
     order = []
     for ref in collect_fixture_references(root):
-        key = (ref["test_file"], _fixture_stem(ref["basename"]))
+        if ref.get("alt_group") is not None:
+            key = ("alt", ref["test_file"], ref["alt_group"])
+        else:
+            key = (ref["test_file"], _fixture_stem(ref["basename"]))
         if key not in groups:
             groups[key] = []
             order.append(key)
         groups[key].append(ref)
-    for test_file, _stem in order:
-        members = groups[(test_file, _stem)]
+    for key in order:
+        members = groups[key]
+        test_file = members[0]["test_file"]
         resolved = None
         for ref in members:
             resolved = _resolve_fixture_path(

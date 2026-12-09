@@ -148,7 +148,22 @@
   判定，不建任务、不走用量／在岗／停派守门、不写中转、不写本
   地日志。放行 exit 0、拦截 exit 6（与派发时主题查重被拦同码）、
   查重读不到 fail closed exit 1。只动本模式与用法说明，不动
-  task 派发流程与既有退出码口径。"""
+  task 派发流程与既有退出码口径。
+  任务 #724：主题查重通用词再扩（修法 a，扩 TOPIC_GENERIC_
+  TERMS）——#716/#717/#718/#719 四次首派都被主题查重拦下，命
+  中全是领域通用词与工具名（console/控制台 367 项、asof/用量/
+  台账、fleet/send/check、precheck/预检/夹具，均非同一功能）。
+  修法：控制台/console、fleet/send/check/topic、precheck/预检、
+  asof、台账、夹具、覆盖、返工扩进通用词集（同义词映射同步收
+  齐三方写法），不单独构成命中；另补一处：版本号 token（v82/
+  v83 之类）不是主题词，extract_topic_words 跳过（与基线名里
+  -v<数字> 版本标记不参与同名映射同理；否则 #716 标题光凭
+  v82 就撞上 task-714 的 v82 文件）。核心词（扫描、心跳、周报/
+  report 等）仍可定位主题、真重复照样拦。未选修法 (b)（任务侧
+  命中须是非通用核心词且与旧任务标题核心词重合）：核心词无现
+  成定义、口径变化大；补表即够，与 #698/#708 同款。只动通用词
+  集、版本号跳过与相关注释，不动 _topic_match_is_hit、用量／在
+  岗／停派守门与 exit 码。"""
 import base64
 import hashlib
 import json
@@ -650,6 +665,22 @@ TOPIC_GENERIC_TERMS = {
     "member", "agent", "成员",
     "alert", "overview", "告警", "总览",
     "count", "计数", "summary", "摘要",
+    # 任务 #724（修法 a，扩通用词）：#716/#717/#718/#719 四次首派
+    # 都被主题查重拦下，命中全是领域通用词与工具名——控制台/
+    # console（产品名，数百个共享区文件含 console）、fleet/send/
+    # check/topic（fleet_send 与 --check-topic 自身的工具名）、
+    # precheck/预检（夹具预检阶段词）、asof（用量台账字段名）、
+    # 台账（用量台账领域词）、夹具（测试夹具，同“测试”停用词理）、
+    # 覆盖（覆盖率概念词）、返工（返工流程词，同“测试”/“自动”理）。
+    # 三方写法收齐：控制台→{console}、预检→{precheck}、
+    # 查重→{dupcheck, duplicate, check} 均出自 TOPIC_SYNONYMS。
+    # 另补版本号 token 跳过（见 extract_topic_words），其余不动；
+    # 核心词（如扫描、心跳、周报/report）仍可定位主题、真重复照样拦。
+    "console", "控制台",
+    "fleet", "send", "check", "topic",
+    "dupcheck", "duplicate", "查重",
+    "precheck", "预检",
+    "asof", "台账", "夹具", "覆盖", "返工",
 }
 
 
@@ -684,6 +715,8 @@ def summarize_topic_hits(repo_hits, task_hits, repo_generic, task_generic):
     }
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
+# 任务 #724：版本号 token（v82/v83 之类）不是主题词，提词时跳过。
+_TOPIC_VERSION_RE = re.compile(r"v\d+$")
 
 
 def _segment_cjk(run):
@@ -736,6 +769,8 @@ def extract_topic_words(title):
         if len(token) < 2 or token.isdigit():
             continue
         if token in TOPIC_GENERIC_EN:
+            continue
+        if _TOPIC_VERSION_RE.match(token):
             continue
         terms.add(token)
     return terms

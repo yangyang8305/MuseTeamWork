@@ -22,6 +22,12 @@
 // 400/无评审，其余用例两边行为一致；用例 1/6/7/8/9 的基线分支即对照新行为失败的证明。）
 // 实测：改后服务端 9/9 通过；基线 v71 9 通过（用例 1/6/7/8/9 走基线分支断言旧行为）。
 // （node:test，无外部依赖。）
+// 任务 #727：挂起修复——原有 fetch 均无超时，被测服务接受连接但不响应时永久挂起
+// （合跑 180 秒单文件超时杀掉，last_output 为 Promise resolution is still pending…）。
+// 复现定位：黑洞服务（接受连接、永不响应）下，waitReady 与 req() 的无超时 fetch
+// 均无限挂起、与合跑特征一致；修法只动本文件：所有 fetch 走 fetchWithTimeout
+// （AbortSignal.timeout，超时即抛错），waitReady 加总时限，listen 加 error 拒绝，
+// 停服等退出、3 秒不退改 SIGKILL。新增回归用例 10、11，原 9 项断言不动。
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -38,6 +44,25 @@ const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
 const WS_PORT = 23000 + Math.floor(Math.random() * 9999);
 const T0 = Date.now();
 const MIN = 60 * 1000;
+
+// ---- 任务 #727：带超时的 fetch 与监听（挂起点快速失败） ----
+// 单次请求超时 20 秒：正常请求 <1 秒，20 秒留足余量（含服务端写回重试）；
+// waitReady 单次探测 2 秒、总时限 15 秒：冷启动慢也不超 15 秒即抛错。
+const FETCH_TIMEOUT_MS = 20000;
+const WAIT_READY_FETCH_MS = 2000;
+const WAIT_READY_DEADLINE_MS = 15000;
+async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+}
+function listenAsync(server, port) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
+  });
+}
 const mins = (m) => new Date(T0 - m * MIN).toISOString();
 const EVIDENCE = "交付 task-656/run_tests.py sha256 9cbda21c53b90e5c36525b32eecd35a749a09b1c7c56885fba3266af50fb8572；测试 10/10 通过";
 const VERIFIED_BY = "总管";
@@ -129,7 +154,7 @@ const serverFile = path.join(tmp, "server-under-test.mjs");
 let journalSeq = 0;
 
 async function req(method, p, body) {
-  const r = await fetch(BASE + p, {
+  const r = await fetchWithTimeout(BASE + p, {
     method,
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -143,12 +168,14 @@ async function postReview(input) { return req("POST", "/api/review", input); }
 function readReviews() {
   try { return JSON.parse(fs.readFileSync(reviewsFile, "utf8")); } catch { return {}; }
 }
-async function waitReady() {
-  for (let i = 0; i < 50; i++) {
+async function waitReady(base = BASE, { fetchMs = WAIT_READY_FETCH_MS, deadlineMs = WAIT_READY_DEADLINE_MS } = {}) {
+  const deadline = Date.now() + deadlineMs;
+  for (;;) {
     try {
-      const r = await fetch(BASE + "/api/templates");
+      const r = await fetchWithTimeout(base + "/api/templates", {}, fetchMs);
       if (r.ok) return;
-    } catch { /* not up yet */ }
+    } catch { /* 未起或探测超时，继续轮询直至总时限 */ }
+    if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error("server did not start; log: " + childLog);
@@ -189,13 +216,19 @@ async function stopServer() {
   if (!child) return;
   const c = child;
   child = null;
+  if (c.exitCode !== null) return; // 子进程已退出，无需等
+  const exited = new Promise((resolve) => c.once("exit", resolve));
   c.kill("SIGTERM");
-  await new Promise((r) => setTimeout(r, 500));
+  const died = await Promise.race([
+    exited.then(() => true),
+    new Promise((r) => setTimeout(() => r(false), 3000)),
+  ]);
+  if (!died) c.kill("SIGKILL"); // 3 秒不退出则强制杀，不让进程因管道句柄滞留
 }
 
 before(async () => {
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
-  await new Promise((resolve) => ws.listen(WS_PORT, "127.0.0.1", resolve));
+  await listenAsync(bus, BUS_PORT);
+  await listenAsync(ws, WS_PORT);
   fs.writeFileSync(dataFile, JSON.stringify({ seq: 0, agents: [], tasks: [], messages: [], events: [], files: {} }));
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "stub-token");
@@ -390,4 +423,43 @@ test("9 基线对照：已取消带证据在基线 400、在改后 200", async (
   }
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.status, "approved-cancelled", JSON.stringify(r.json));
+});
+
+// 10. 回归（任务 #727）：黑洞服务下请求快速失败——被测服务接受连接但永不响应时，
+// 带超时的 fetch 应在超时内抛 TimeoutError，而不是无限挂起。
+test("10 回归：黑洞服务下请求在超时内失败、不无限挂起", async () => {
+  const hole = http.createServer((req, res) => { /* 永不响应 */ });
+  await listenAsync(hole, 0);
+  const port = hole.address().port;
+  const t0 = Date.now();
+  try {
+    await assert.rejects(
+      fetchWithTimeout(`http://127.0.0.1:${port}/api/review`, { method: "POST" }, 1000),
+      (e) => e && e.name === "TimeoutError",
+    );
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 10000, `应在 10 秒内快速失败，实际 ${elapsed}ms`);
+  } finally {
+    hole.closeAllConnections();
+    await new Promise((resolve) => hole.close(resolve));
+  }
+});
+
+// 11. 回归（任务 #727）：waitReady 总时限——黑洞服务下就绪探测应在总时限内抛错，
+// 而不是无限轮询。
+test("11 回归：黑洞服务下 waitReady 在总时限内抛错、不无限轮询", async () => {
+  const hole = http.createServer((req, res) => { /* 永不响应 */ });
+  await listenAsync(hole, 0);
+  const port = hole.address().port;
+  const t0 = Date.now();
+  try {
+    await assert.rejects(
+      waitReady(`http://127.0.0.1:${port}`, { fetchMs: 200, deadlineMs: 1500 }),
+    );
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 10000, `应在 10 秒内抛错，实际 ${elapsed}ms`);
+  } finally {
+    hole.closeAllConnections();
+    await new Promise((resolve) => hole.close(resolve));
+  }
 });

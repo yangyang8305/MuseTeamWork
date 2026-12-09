@@ -1,4 +1,6 @@
 // test_console_channels_ui_712.mjs — 频道视图·界面桩测试（任务 #712）。
+// 任务 #723 对齐：沙箱抽函数加 fetchChannelThreads / renderChannelThreads /
+// openThreadById，桩 fetch 补不带 thread 的串列表路，测试 4 按 thread=2 精确找读串调用。
 // 基线 console-v81.html -> 改后 console-ui-712.html。
 // 不起服务端、不联网、不用浏览器：读界面文件，抽出内联 <script>，
 // 取其中的频道函数（setInboxView / fetchChannels / renderChannelList /
@@ -76,10 +78,16 @@ function extractFn(src, name) {
   return null;
 }
 const parts = ["esc", "jst"].map((n) => extractConst(script, n));
-const fns = ["setInboxView", "fetchChannels", "renderChannelList", "selectChannel",
+// #723：分两组抽函数——#712 原有函数在任何带频道视图的界面都应可抽出；
+// #723 新函数只在有串列表容器的界面要求可抽出（旧界面无此函数时沙箱跳过，
+// 不因此判失败；旧版 selectChannel 也不调它们）。
+const fns712 = ["setInboxView", "fetchChannels", "renderChannelList", "selectChannel",
   "openThread", "renderThread", "sendChannelReply", "buildChannelSend",
   "validateChannelSend", "previewChannelSend", "confirmChannelSend"]
   .map((n) => extractFn(script, n));
+const fns723 = ["fetchChannelThreads", "renderChannelThreads", "openThreadById"]
+  .map((n) => extractFn(script, n));
+const fns = [...fns712, ...fns723];
 
 /* ---------- 桩 DOM / 桩 fetch ---------- */
 function makeElement(id) {
@@ -90,16 +98,19 @@ function makeElement(id) {
     addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); },
     // ch-list 行按钮：按当前 innerHTML 解析 data-ch，缓存与 HTML 绑定
     querySelectorAll(sel) {
-      if (sel !== "[data-ch]") return [];
-      const key = this.innerHTML;
-      if (this._chCacheKey !== key) {
-        this._chCacheKey = key;
-        this._chCache = [...key.matchAll(/data-ch="([^"]*)"/g)].map((mm) => ({
-          dataset: { ch: mm[1] }, onclick: null,
+      // #723：ch-threads 行用 data-thread，与 data-ch 同款解析
+      const attr = sel === "[data-ch]" ? "ch" : sel === "[data-thread]" ? "thread" : null;
+      if (!attr) return [];
+      const key = attr + ":" + this.innerHTML;
+      if (this._rowCacheKey !== key) {
+        this._rowCacheKey = key;
+        const re = new RegExp(`data-${attr}="([^"]*)"`, "g");
+        this._rowCache = [...this.innerHTML.matchAll(re)].map((mm) => ({
+          dataset: { [attr]: mm[1] }, onclick: null,
           click(ev) { if (this.onclick) this.onclick(ev || {}); },
         }));
       }
-      return this._chCache;
+      return this._rowCache;
     },
   };
   return el;
@@ -146,6 +157,13 @@ function makeEnv() {
       return { ok: true, json: async () => JSON.parse(JSON.stringify(channelsPayload)) };
     }
     if (u.pathname === "/api/channel" && method === "GET") {
+      if (!u.searchParams.get("thread")) {
+        // #723：串列表（#722 形态），与读整串不同路
+        return { ok: true, json: async () => ({ name: u.searchParams.get("name"), threads: [
+          { thread: 838, title: "频道讨论端到端验证",
+            firstAt: "2026-12-09T07:56:45.266Z", lastAt: "2026-12-09T08:13:24.404Z", count: 6 },
+        ] }) };
+      }
       if (threadShouldFail) return { ok: false, status: 500, json: async () => ({}) };
       const key = u.searchParams.get("name") + "|" + u.searchParams.get("thread");
       const p = threadPayloads[key];
@@ -170,7 +188,8 @@ function makeEnv() {
   const sandboxSrc = [
     "let chChannels = []; let chSelected = ''; let chThreadId = null;",
     "let chThreadData = null; let chSendPending = null;",
-    ...parts, ...fns,
+    "let chThreads = []; let chThreadsReady = false;",
+    ...parts, ...fns.filter(Boolean),
     "return { setInboxView, fetchChannels, renderChannelList, selectChannel,",
     "  openThread, renderThread, sendChannelReply, buildChannelSend,",
     "  validateChannelSend, previewChannelSend, confirmChannelSend,",
@@ -209,8 +228,12 @@ test("1 结构：收件箱内有频道子视图、新建表单与确认回执区
     "应有 POST /api/channel/send 接线（v81 基线无）");
   assert.ok(script.includes("/thread/") && script.includes("/reply"),
     "应有 POST /api/channel/:name/thread/:id/reply 接线（v81 基线无）");
-  assert.ok(parts.every(Boolean) && fns.every(Boolean),
+  assert.ok(parts.every(Boolean) && fns712.every(Boolean),
     "频道纯函数可抽出（esc/jst/setInboxView/fetchChannels/renderChannelList/selectChannel/openThread/renderThread/sendChannelReply/buildChannelSend/validateChannelSend/previewChannelSend/confirmChannelSend）");
+  if (html.includes('id="ch-threads"')) {
+    assert.ok(fns723.every(Boolean),
+      "有串列表容器的界面应可抽出 fetchChannelThreads/renderChannelThreads/openThreadById");
+  }
 });
 
 // 2. 列表渲染与转义
@@ -261,9 +284,9 @@ test("4 串读取：按给定形状取串，消息含发件人/正文/时间，�
   env.getEl("ch-list").querySelectorAll("[data-ch]")[0].click();
   env.getEl("ch-thread-id").value = "2";
   await env.api.openThread();
-  const fetchCall = env.calls.fetch.find((c) => c.url.startsWith("/api/channel?"));
-  assert.ok(fetchCall, "应调用 GET /api/channel: " + JSON.stringify(env.calls.fetch));
-  assert.equal(fetchCall.url, "/api/channel?name=general&thread=2", "串读取 URL 应按形状组装");
+  // #723：选频道后先调一次不带 thread 的串列表，读串须按 thread=2 精确找
+  const fetchCall = env.calls.fetch.find((c) => c.url === "/api/channel?name=general&thread=2");
+  assert.ok(fetchCall, "应调用 GET /api/channel?name=general&thread=2: " + JSON.stringify(env.calls.fetch));
   const h = env.getEl("ch-thread").innerHTML;
   assert.ok(h.includes("worker-01"), "应含发件人 worker-01: " + h);
   assert.ok(h.includes("第一条"), "应含第一条消息正文");
