@@ -5,10 +5,24 @@
 //   GET    /list?dir=<rel>      -> JSON [{name, type, size}]
 //   GET    /files/<rel path>    -> raw bytes
 //   PUT    /files/<rel path>    -> write raw body (creates dirs)
-//   DELETE /files/<rel path>    -> delete file
+//   DELETE /files/<rel path>    -> move file to trash (see Trash below)
 //   GET    /versions?path=<rel> -> JSON [{name, mtime, size}] of kept old versions
 //          （即使原文件已被 DELETE，仍列出 .versions/ 里保留的旧版，见任务 #305 修法 (a)）
 //   GET    /version?path=<rel>&name=<version file> -> raw bytes of one old version
+// Trash (task #774): DELETE /files/ no longer unlinks directly. The file is
+// moved to ".trash/<original rel path>" (a deletion-time suffix is added
+// when that name is already taken) and one entry {path, deletedAt, size,
+// sha256, trash} is appended to ".trash/index.json". Endpoints:
+//   GET    /trash               -> JSON [{path, deletedAt, size, sha256, trash}]
+//   POST   /trash/restore?path=<rel> -> move the newest entry for <rel>
+//          back to its original path; the restored bytes must hash to the
+//          recorded sha256, else the restore is refused and the entry kept.
+//   DELETE /trash?path=<rel>    -> permanently delete the newest entry for
+//          <rel> (trash file + index record).
+//   POST   /trash/cleanup       -> remove entries older than 7 days and
+//          append one line per removed entry to ".trash/cleanup.log".
+// Files under ".trash/" are managed only through the /trash endpoints:
+// PUT/DELETE /files/.trash/... are rejected (400).
 // Versioning: PUT over an existing file first snapshots the old content
 // into a ".versions/" subdir next to the file, named
 // "<name>.YYYYMMDD-HHMMSS" (UTC); only the newest 5 versions per file are
@@ -27,6 +41,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 
 const ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const PORT = Number(process.env.FLEET_WS_PORT || 8378);
@@ -154,6 +169,124 @@ function recordScanHit(rel, features, size) {
   }
 }
 
+// ---- trash (task #774) ----
+// Deleted files land in ".trash/<original rel path>" under ROOT, with one
+// index entry {path, deletedAt, size, sha256, trash} in ".trash/index.json"
+// ("trash" is the rel path of the trashed file inside ".trash/"; it equals
+// "path" unless a deletion-time suffix was needed for a name collision).
+// Entries older than TRASH_TTL_MS are removed by POST /trash/cleanup, which
+// appends one line per removed entry to ".trash/cleanup.log".
+const TRASH_DIR = path.join(ROOT, ".trash");
+const TRASH_INDEX_FILE = path.join(TRASH_DIR, "index.json");
+const TRASH_CLEANUP_LOG = path.join(TRASH_DIR, "cleanup.log");
+const TRASH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function isTrashPath(rel) {
+  return rel.split(/[\\/]/).includes(".trash");
+}
+
+function readTrashIndex() {
+  try {
+    const v = JSON.parse(fs.readFileSync(TRASH_INDEX_FILE, "utf8"));
+    if (Array.isArray(v)) return v;
+  } catch { /* missing or corrupt: start fresh */ }
+  return [];
+}
+
+function writeTrashIndex(list) {
+  fs.mkdirSync(TRASH_DIR, { recursive: true });
+  const tmp = TRASH_INDEX_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
+  fs.renameSync(tmp, TRASH_INDEX_FILE);
+}
+
+// UTC stamp "YYYYMMDD-HHMMSS", same shape as version stamps.
+function trashStamp(d) {
+  return d.toISOString().slice(0, 19).replace(/[-:T]/g, (c) => (c === "T" ? "-" : ""));
+}
+
+// Unique trash destination for rel: ".trash/<rel>", with a deletion-time
+// suffix when that name is already taken (same-second repeat gets "-N").
+function trashDestFor(rel, now) {
+  const dest = path.join(TRASH_DIR, rel);
+  if (!fs.existsSync(dest)) return dest;
+  const stamp = trashStamp(now);
+  const base = path.basename(dest);
+  let name = `${base}.${stamp}`;
+  let candidate = path.join(path.dirname(dest), name);
+  let n = 2;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(path.dirname(dest), `${name}-${n}`);
+    n++;
+  }
+  return candidate;
+}
+
+// Move a file to trash and record the index entry. Returns the entry.
+function trashFile(rel, filePath) {
+  const now = new Date();
+  const size = fs.statSync(filePath).size;
+  const sha256 = sha256File(filePath);
+  const dest = trashDestFor(rel, now);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.renameSync(filePath, dest);
+  const entry = {
+    path: rel,
+    deletedAt: now.toISOString(),
+    size,
+    sha256,
+    trash: path.relative(TRASH_DIR, dest).split(path.sep).join("/"),
+  };
+  const list = readTrashIndex();
+  list.push(entry);
+  writeTrashIndex(list);
+  return entry;
+}
+
+// Newest entry for rel (last appended wins), or null.
+function newestTrashEntry(rel) {
+  const list = readTrashIndex();
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].path === rel) return { entry: list[i], index: i };
+  }
+  return null;
+}
+
+function removeTrashEntryAt(index) {
+  const list = readTrashIndex();
+  list.splice(index, 1);
+  writeTrashIndex(list);
+}
+
+// Remove entries older than TRASH_TTL_MS (their trash files too) and log
+// one line per removed entry to .trash/cleanup.log. Returns the removed
+// entries and how many were kept.
+function cleanupTrash(now = new Date()) {
+  const list = readTrashIndex();
+  const removed = [];
+  const kept = [];
+  for (const e of list) {
+    if (now - new Date(e.deletedAt) > TRASH_TTL_MS) removed.push(e);
+    else kept.push(e);
+  }
+  if (removed.length > 0) {
+    writeTrashIndex(kept);
+    fs.mkdirSync(TRASH_DIR, { recursive: true });
+    const lines = removed.map((e) =>
+      `${now.toISOString()} removed path=${e.path} trash=${e.trash} ` +
+      `deletedAt=${e.deletedAt} size=${e.size} sha256=${e.sha256}\n`);
+    fs.appendFileSync(TRASH_CLEANUP_LOG, lines.join(""));
+    for (const e of removed) {
+      try { fs.unlinkSync(path.join(TRASH_DIR, e.trash)); } catch { /* already gone */ }
+    }
+  }
+  return { removed, kept: kept.length };
+}
+
 // Onboarding files: Tailscale-only, GET-only, no token. Serves ONLY files
 // placed by the coordinator in ONBOARD_DIR (e.g. join-setup.sh). No secrets
 // live here; the script takes the workspace key as an argument.
@@ -210,6 +343,47 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/octet-stream" });
     return fs.createReadStream(vp).pipe(res);
   }
+  if (url.pathname === "/trash" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(readTrashIndex()));
+  }
+  if (url.pathname === "/trash/restore" && req.method === "POST") {
+    const rel = url.searchParams.get("path") || "";
+    const p = resolveSafe(rel);
+    if (!p || isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
+    const found = newestTrashEntry(rel);
+    if (!found) { res.writeHead(404); return res.end('{"error":"not found"}'); }
+    if (fs.existsSync(p)) { res.writeHead(409); return res.end('{"error":"target exists"}'); }
+    const trashPath = path.join(TRASH_DIR, found.entry.trash);
+    if (!fs.existsSync(trashPath) || !fs.statSync(trashPath).isFile()) {
+      res.writeHead(404); return res.end('{"error":"trash file missing"}');
+    }
+    // Verify before moving: restored bytes must hash to the recorded sha256.
+    if (sha256File(trashPath) !== found.entry.sha256) {
+      res.writeHead(409); return res.end('{"error":"sha256 mismatch"}');
+    }
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.renameSync(trashPath, p);
+    removeTrashEntryAt(found.index);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ restored: rel, size: found.entry.size, sha256: found.entry.sha256 }));
+  }
+  if (url.pathname === "/trash" && req.method === "DELETE") {
+    // Permanent delete: remove the trash file and its index record.
+    const rel = url.searchParams.get("path") || "";
+    if (!rel || isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
+    const found = newestTrashEntry(rel);
+    if (!found) { res.writeHead(404); return res.end('{"error":"not found"}'); }
+    try { fs.unlinkSync(path.join(TRASH_DIR, found.entry.trash)); } catch { /* already gone */ }
+    removeTrashEntryAt(found.index);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ purged: rel, trash: found.entry.trash }));
+  }
+  if (url.pathname === "/trash/cleanup" && req.method === "POST") {
+    const { removed, kept } = cleanupTrash();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ removed, kept }));
+  }
   if (url.pathname === "/list" && req.method === "GET") {
     const dir = resolveSafe(url.searchParams.get("dir") || ".");
     if (!dir || !fs.existsSync(dir)) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
@@ -231,6 +405,7 @@ const server = http.createServer((req, res) => {
       return fs.createReadStream(p).pipe(res);
     }
     if (req.method === "PUT") {
+      if (isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"trash managed via /trash"}'); }
       const chunks = [];
       let size = 0;
       req.on("data", (c) => { size += c.length; if (size > 50 * 1024 * 1024) req.destroy(); chunks.push(c); });
@@ -252,9 +427,16 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (req.method === "DELETE") {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
+      // Task #774: no longer unlink directly — move to .trash and index it.
+      if (isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"trash managed via /trash"}'); }
+      if (!fs.existsSync(p) || !fs.statSync(p).isFile()) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ deleted: rel }));
+      }
+      const entry = trashFile(rel, p);
       res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ deleted: rel }));
+      return res.end(JSON.stringify({ deleted: rel, trashed: entry.trash,
+        size: entry.size, sha256: entry.sha256, deletedAt: entry.deletedAt }));
     }
   }
   res.writeHead(404);

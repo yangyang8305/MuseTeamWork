@@ -1,3 +1,13 @@
+// 任务 #762：控制台任务批量操作（见 POST /api/tasks/bulk 与 reassignTaskOne、
+//   cancelTaskOne）。入参 {ids, action, assignee?, reason?, by}：action=cancel
+//   逐个取消并记审计 task.bulk-cancelled，action=reassign 逐个改派并记审计
+//   task.bulk-reassigned；改派复用单任务改派逻辑（reassignTaskOne，原
+//   POST /api/tasks/:id/reassign 内联流程抽出，单任务接口行为不变，
+//   只改审计 action 参数）；reason 缺省时默认“批量改派”。非法 id 或已终态
+//   任务逐条跳过记进 results，不整体失败；中转失败的项记 failed 继续下一项。
+//   ids 为空、超 50 个、action 非法或改派缺 assignee 回 400；另记一条汇总
+//   审计 task.bulk。鉴权与单任务改派接口一致（控制台经 Tailscale 访问，
+//   中转写操作走 console 号凭证，不另设请求级鉴权）。只改批量相关处；不部署。
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
 // 任务 #729：控制台模板派发前主题查重预检接口（见 GET /api/topic-check、
 //   buildTopicCheckLive 与 runTopicCheck）。服务端读中转任务表（bus_list_tasks，
@@ -13,7 +23,7 @@
 //   POST /api/channel/send、POST /api/channel/:name/thread/:id/reply）。
 //   中转已有 bus_channels（列频道与消息数）、bus_thread（按根消息 id 读整串）、
 //   bus_send（发消息，threadId 指根消息 id、在串内追发；to 指名直发），
-//   本任务直接用这三个工具，不造新接口。发言身份为总管 chovy：发串、
+//   本任务直接用这三个工具，不造新接口。发言身份为 console：发串、
 //   串内回复与邀请直消息都以 agent "chovy" 经 bus_send 发出；传输凭证仍
 //   走 console 号（busCall 读 console 的 relay-key.txt /
 //   console-agent-token.txt），不另存 chovy 令牌。中转把 from 记为 agent
@@ -4472,7 +4482,7 @@ const server = http.createServer((req, res) => {
   // GET /api/channel?name=<频道名>&thread=<串号> 读整串（时间顺序完整呈现）；
   // POST /api/channel/send 发新串（新名即新频道，invite 成员各直发一条邀请）；
   // POST /api/channel/:name/thread/:id/reply 在已有串里追发回复。
-  // 发言身份为总管 chovy（见 CHANNEL_SPEAKER_AGENT）；中转失败回 502，
+  // 发言身份为 console（见 CHANNEL_SPEAKER_AGENT）；中转失败回 502，
   // 串不存在回 404，入参非法回 400。
   if (url.pathname === "/api/channels" && req.method === "GET") {
     listChannels().then((r) => {
@@ -5278,6 +5288,190 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(searchTasks(d,
       url.searchParams.get("agent") || "", url.searchParams.get("q") || "")));
   }
+// 任务 #762：单任务改派核心（原 POST /api/tasks/:id/reassign 内联流程抽出，
+// 行为不变，供单任务接口与批量改派共用）。auditAction 区分单任务
+// （task.reassigned）与批量（task.bulk-reassigned）的审计动作。
+// 返回 {ok:true, oldTaskId, id, taskId, assignee, fromAssignee, title, reason}
+// 或 {ok:false, status, body}（body 为原接口回的 JSON 对象）。
+async function reassignTaskOne(id, agent, reason, by, auditAction) {
+  const fail = (status, body) => ({ ok: false, status, body });
+  if (!agent || !reason) {
+    return fail(400, { error: "need non-empty agent and reason" });
+  }
+  const d = readData();
+  const t = (d.tasks || []).find((x) => x.id === id);
+  if (!t) return fail(404, { error: "no task" });
+  if (t.status === "done" || t.status === "cancelled") {
+    return fail(400, { error: "task already finished" });
+  }
+  if (!(d.agents || []).some((a) => a.name === agent)) {
+    return fail(400, { error: "unknown agent" });
+  }
+  if (agent === CONSOLE_AGENT) {
+    return fail(400, { error: "service-account",
+      reason: "console 是服务号，只发心跳不领取任务，不得当改派目标" });
+  }
+  if (isStubMember((d.agents || []).find((a) => a.name === agent))) {
+    return fail(400, { error: "stub-member",
+      reason: `${agent} 是测试桩成员，只做算术自检、不领取真实任务，不得当改派目标` });
+  }
+  // 任务 #358：成员专属 SOUL 任务不得改派给原 assignee 以外的人——
+  // 回 400 并记一条拒绝审计 manual-reassign-refused；改派给本人放行。
+  // 不留言、不取消原任务、不建新任务。
+  if (isSoulTask(t) && agent !== t.assignee) {
+    appendAudit("manual-reassign-refused", `task:${id}`,
+      `手动改派被拒：任务 #${id}（${t.title}）为成员专属 SOUL 任务，只能由 ${t.assignee} 执行，不得改派给 ${agent}`, by);
+    return fail(400, { error: "soul-task",
+      reason: `SOUL 专属任务只能由 ${t.assignee} 执行，不得改派给 ${agent}` });
+  }
+  // 任务 #363：停派成员拒绝改派——不留言、不取消原任务、不建新任务，
+  // 只记一条拒绝审计（与 #271 在岗预检拒绝同一 action）。
+  if (isDispatchPaused(agent)) {
+    appendAudit("task.dispatch-refused", `task:${id}`,
+      `拒绝改派给 ${agent}：成员已暂停派活；未建任务`, by);
+    return fail(409, { error: "member-dispatch-paused",
+      reason: `成员 ${agent} 已暂停派活，拒绝改派`, agent });
+  }
+  // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计；
+  // 拒绝时不留言、不取消原任务、不建新任务。
+  const gate = checkMemberLiveness(d, agent);
+  if (!gate.ok) {
+    appendAudit("task.dispatch-refused", `task:${id}`,
+      livenessRefusalDetail(agent, gate, "改派"), by);
+    return fail(409, { error: "member-silent",
+      reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
+      lastSeenAt: gate.lastSeenAt });
+  }
+  // 任务 #536：用量守门——目标本周用量 ≥ pause_at_pct 时回 400
+  // （与 console/桩号目标同类拒绝口径，原因写明用量与停派线），
+  // 不留言、不取消原任务、不建新任务；usage.json 读失败时
+  // dispatchUsageOverLimit 返回 null，按原有行为放行。
+  const overLimit = dispatchUsageOverLimit(agent, "manual reassign");
+  if (overLimit) {
+    return fail(400, { error: "member-usage-over-limit",
+      reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达停派线 ${overLimit.pause_at_pct}%，不得当改派目标`,
+      agent, week_pct: overLimit.week_pct,
+      pause_at_pct: overLimit.pause_at_pct });
+  }
+  const at = new Date().toISOString();
+  const comment = `改派：${reason}\n${by} ${at}\n原指派 ${t.assignee}，改派给 ${agent}`;
+  try {
+    await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
+  } catch (e) {
+    console.error("task reassign comment failed:", e.message);
+    return fail(502, { error: "reassign failed" });
+  }
+  try {
+    await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id });
+  } catch (e) {
+    console.error("task reassign cancel failed:", e.message);
+    return fail(502, { error: "reassign failed" });
+  }
+  let created;
+  try {
+    created = await busCall("bus_create_task",
+      { agent: CONSOLE_AGENT, assignee: agent, title: t.title, body: t.body || "" });
+  } catch (e) {
+    console.error("task reassign create failed:", e.message);
+    return fail(502, { error: "reassign failed" });
+  }
+  const taskId = created && (created.id ?? (created.task && created.task.id));
+  if (!taskId) return fail(502, { error: "reassign failed" });
+  appendAudit(auditAction || "task.reassigned", `task:${id}`,
+    `任务 #${id} 由 ${t.assignee} 改派给 ${agent}（新任务 #${taskId}）：${reason}`, by);
+  // 任务 #443：改派成功后通知原成员停手；通知失败不影响本次改派结果
+  // （notifyReassign 内部消化错误，只记审计与日志）。
+  await notifyReassign({ taskId: id, from: t.claimedBy || t.assignee, to: agent, reason });
+  return { ok: true, oldTaskId: id, id: taskId, taskId,
+    assignee: agent, fromAssignee: t.assignee, title: t.title, reason };
+}
+// 任务 #762：单任务取消核心（批量取消逐项调用）。返回
+// {ok:true, outcome:"cancelled", id, title, fromAssignee}，
+// 或 {ok:false, outcome:"skipped"|"failed", error}（调用方记进 results）。
+async function cancelTaskOne(id, by) {
+  const d = readData();
+  const t = (d.tasks || []).find((x) => x.id === id);
+  if (!t) return { ok: false, outcome: "skipped", error: "no task" };
+  if (t.status === "done" || t.status === "cancelled") {
+    return { ok: false, outcome: "skipped", error: "task already finished" };
+  }
+  try {
+    await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id });
+  } catch (e) {
+    console.error("task bulk cancel failed:", e.message);
+    return { ok: false, outcome: "failed", error: "cancel failed" };
+  }
+  appendAudit("task.bulk-cancelled", `task:${id}`,
+    `批量取消任务 #${id}（${t.title}，原指派 ${t.assignee}）`, by);
+  return { ok: true, outcome: "cancelled", id, title: t.title, fromAssignee: t.assignee };
+}
+  // 任务批量操作（任务 #762）：POST /api/tasks/bulk，入参
+  // {ids, action, assignee?, reason?, by}。action=cancel 逐个取消，
+  // action=reassign 逐个改派（复用 reassignTaskOne，审计记
+  // task.bulk-reassigned）；reason 缺省时默认“批量改派”。
+  // 逐项结果不中断整批：非法 id（非数字或查无任务）与已终态任务
+  // （done/cancelled）记 skipped，中转失败记 failed，其余记进 results；
+  // 另记一条汇总审计 task.bulk。ids 为空、超 50 个、action 非法或
+  // 改派缺 assignee 回 400。鉴权与单任务改派接口一致。
+  if (url.pathname === "/api/tasks/bulk" && req.method === "POST") {
+    readJsonBody(req, res, 10000, async (input) => {
+      const ids = input.ids;
+      const action = input.action;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > REVIEW_BULK_MAX_IDS
+          || (action !== "cancel" && action !== "reassign")) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ error: "need ids (1-50) and action cancel|reassign" }));
+      }
+      const by = auditActor(input);
+      let assignee = "";
+      let reason = "";
+      if (action === "reassign") {
+        assignee = typeof input.assignee === "string" ? input.assignee.trim() : "";
+        if (!assignee) {
+          res.writeHead(400); return res.end('{"error":"need assignee for reassign"}');
+        }
+        reason = typeof input.reason === "string" && input.reason.trim()
+          ? input.reason.trim() : "批量改派";
+      }
+      const results = [];
+      for (const rawId of ids) {
+        const numId = Number(rawId);
+        if (!Number.isInteger(numId)) {
+          results.push({ id: rawId ?? null, ok: false, outcome: "skipped", error: "invalid id" });
+          continue;
+        }
+        if (action === "cancel") {
+          const r = await cancelTaskOne(numId, by);
+          results.push({ id: numId, ok: r.ok, outcome: r.outcome,
+            ...(r.error ? { error: r.error } : {}),
+            ...(r.ok ? { title: r.title, fromAssignee: r.fromAssignee } : {}) });
+        } else {
+          const r = await reassignTaskOne(numId, assignee, reason, by, "task.bulk-reassigned");
+          if (r.ok) {
+            results.push({ id: numId, ok: true, outcome: "reassigned",
+              newTaskId: r.taskId, fromAssignee: r.fromAssignee, title: r.title });
+          } else if (r.status === 404
+              || (r.status === 400 && r.body.error === "task already finished")) {
+            results.push({ id: numId, ok: false, outcome: "skipped", error: r.body.error });
+          } else {
+            results.push({ id: numId, ok: false, outcome: "failed", error: r.body.error,
+              ...(r.body.reason ? { reason: r.body.reason } : {}) });
+          }
+        }
+      }
+      const okCount = results.filter((r) => r.ok).length;
+      const skippedCount = results.filter((r) => r.outcome === "skipped").length;
+      const failedCount = results.length - okCount - skippedCount;
+      appendAudit("task.bulk", "task:bulk",
+        `批量${action === "cancel" ? "取消" : "改派"}：共 ${results.length} 项，成功 ${okCount}，跳过 ${skippedCount}，失败 ${failedCount}（任务 ${ids.join("、")}）`
+        + (action === "reassign" ? `，改派给 ${assignee}` : ""), by);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, action,
+        ...(action === "reassign" ? { assignee } : {}), by, results,
+        counts: { total: results.length, ok: okCount, skipped: skippedCount, failed: failedCount } }));
+    });
+    return;
+  }
   // 任务改派（任务 #256）：POST /api/tasks/:id/reassign，入参 {agent, reason, by}。
   // 经 console 身份先在原任务上留言改派原因（bus_comment_task），再取消原任务
   // （bus_cancel_task），最后建同标题同正文的新任务给目标成员（bus_create_task）。
@@ -5298,105 +5492,15 @@ const server = http.createServer((req, res) => {
       readJsonBody(req, res, 10000, async (input) => {
         const agent = typeof input.agent === "string" ? input.agent.trim() : "";
         const reason = typeof input.reason === "string" ? input.reason.trim() : "";
-        if (!agent || !reason) {
-          res.writeHead(400); return res.end('{"error":"need non-empty agent and reason"}');
+        // 任务 #762：改调共用核心 reassignTaskOne（审计记 task.reassigned），
+        // 校验顺序、错误正文与成功响应与原内联流程一致。
+        const r = await reassignTaskOne(id, agent, reason, auditActor(input), "task.reassigned");
+        if (!r.ok) {
+          res.writeHead(r.status);
+          return res.end(JSON.stringify(r.body));
         }
-        const d = readData();
-        const t = (d.tasks || []).find((x) => x.id === id);
-        if (!t) { res.writeHead(404); return res.end('{"error":"no task"}'); }
-        if (t.status === "done" || t.status === "cancelled") {
-          res.writeHead(400); return res.end('{"error":"task already finished"}');
-        }
-        if (!(d.agents || []).some((a) => a.name === agent)) {
-          res.writeHead(400); return res.end('{"error":"unknown agent"}');
-        }
-        if (agent === CONSOLE_AGENT) {
-          res.writeHead(400);
-          return res.end(JSON.stringify({ error: "service-account",
-            reason: "console 是服务号，只发心跳不领取任务，不得当改派目标" }));
-        }
-        if (isStubMember((d.agents || []).find((a) => a.name === agent))) {
-          res.writeHead(400);
-          return res.end(JSON.stringify({ error: "stub-member",
-            reason: `${agent} 是测试桩成员，只做算术自检、不领取真实任务，不得当改派目标` }));
-        }
-        // 任务 #358：成员专属 SOUL 任务不得改派给原 assignee 以外的人——
-        // 回 400 并记一条拒绝审计 manual-reassign-refused；改派给本人放行。
-        // 不留言、不取消原任务、不建新任务。
-        if (isSoulTask(t) && agent !== t.assignee) {
-          appendAudit("manual-reassign-refused", `task:${id}`,
-            `手动改派被拒：任务 #${id}（${t.title}）为成员专属 SOUL 任务，只能由 ${t.assignee} 执行，不得改派给 ${agent}`, auditActor(input));
-          res.writeHead(400);
-          return res.end(JSON.stringify({ error: "soul-task",
-            reason: `SOUL 专属任务只能由 ${t.assignee} 执行，不得改派给 ${agent}` }));
-        }
-        // 任务 #363：停派成员拒绝改派——不留言、不取消原任务、不建新任务，
-        // 只记一条拒绝审计（与 #271 在岗预检拒绝同一 action）。
-        if (isDispatchPaused(agent)) {
-          appendAudit("task.dispatch-refused", `task:${id}`,
-            `拒绝改派给 ${agent}：成员已暂停派活；未建任务`, auditActor(input));
-          res.writeHead(409);
-          return res.end(JSON.stringify({ error: "member-dispatch-paused",
-            reason: `成员 ${agent} 已暂停派活，拒绝改派`, agent }));
-        }
-        // 任务 #271：在岗预检——静默超 30 分钟拒绝建任务，只记一条拒绝审计；
-        // 拒绝时不留言、不取消原任务、不建新任务。
-        const gate = checkMemberLiveness(d, agent);
-        if (!gate.ok) {
-          appendAudit("task.dispatch-refused", `task:${id}`,
-            livenessRefusalDetail(agent, gate, "改派"), auditActor(input));
-          res.writeHead(409);
-          return res.end(JSON.stringify({ error: "member-silent",
-            reason: gate.reason, agent, silentMinutes: gate.silentMinutes,
-            lastSeenAt: gate.lastSeenAt }));
-        }
-        // 任务 #536：用量守门——目标本周用量 ≥ pause_at_pct 时回 400
-        // （与 console/桩号目标同类拒绝口径，原因写明用量与停派线），
-        // 不留言、不取消原任务、不建新任务；usage.json 读失败时
-        // dispatchUsageOverLimit 返回 null，按原有行为放行。
-        const overLimit = dispatchUsageOverLimit(agent, "manual reassign");
-        if (overLimit) {
-          res.writeHead(400);
-          return res.end(JSON.stringify({ error: "member-usage-over-limit",
-            reason: `成员 ${agent} 本周用量 ${overLimit.week_pct}% 已达停派线 ${overLimit.pause_at_pct}%，不得当改派目标`,
-            agent, week_pct: overLimit.week_pct,
-            pause_at_pct: overLimit.pause_at_pct }));
-        }
-        const by = auditActor(input);
-        const at = new Date().toISOString();
-        const comment = `改派：${reason}\n${by} ${at}\n原指派 ${t.assignee}，改派给 ${agent}`;
-        try {
-          await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
-        } catch (e) {
-          console.error("task reassign comment failed:", e.message);
-          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
-        }
-        try {
-          await busCall("bus_cancel_task", { agent: CONSOLE_AGENT, id });
-        } catch (e) {
-          console.error("task reassign cancel failed:", e.message);
-          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
-        }
-        let created;
-        try {
-          created = await busCall("bus_create_task",
-            { agent: CONSOLE_AGENT, assignee: agent, title: t.title, body: t.body || "" });
-        } catch (e) {
-          console.error("task reassign create failed:", e.message);
-          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
-        }
-        const taskId = created && (created.id ?? (created.task && created.task.id));
-        if (!taskId) {
-          res.writeHead(502); return res.end(JSON.stringify({ error: "reassign failed" }));
-        }
-        appendAudit("task.reassigned", `task:${id}`,
-          `任务 #${id} 由 ${t.assignee} 改派给 ${agent}（新任务 #${taskId}）：${reason}`, by);
-        // 任务 #443：改派成功后通知原成员停手；通知失败不影响本次改派结果
-        // （notifyReassign 内部消化错误，只记审计与日志）。
-        await notifyReassign({ taskId: id, from: t.claimedBy || t.assignee, to: agent, reason });
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, oldTaskId: id, id: taskId, taskId,
-          assignee: agent, fromAssignee: t.assignee, title: t.title, reason }));
+        res.end(JSON.stringify(r));
       });
       return;
     }
