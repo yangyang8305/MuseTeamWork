@@ -166,6 +166,13 @@ span.avatar{border:1px solid var(--border)}
 /* #588：折叠组的展开明细缩进，与行内文本区分。 */
 #inbox .group-items{margin:4px 0 2px 18px}
 #inbox .group-item{padding:3px 0;border-top:1px dashed var(--border)}
+/* #712 频道视图（收件箱内子视图）：复用 .panel/.toolbar/.chip/.btn/.line-item，仅补表单行与确认框。 */
+.ch-field{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
+.ch-field>label{width:64px;flex:none;padding-top:5px;color:var(--text-2)}
+.ch-field>input,.ch-field>textarea{flex:1;min-width:0}
+.ch-confirm{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:10px 12px;margin-top:8px;background:var(--surface-2)}
+#inbox-channels-view .line-item{cursor:pointer}
+#inbox-channels-view .line-item.is-selected{background:var(--surface-2);border-radius:var(--radius-ctl);padding-left:8px;padding-right:8px}
 .unread-mark{color:var(--bad-ink);font-size:10px;margin-right:4px;vertical-align:2px}
 .show-more-row{padding-top:10px;text-align:center}
 
@@ -515,6 +522,8 @@ canvas.chart{width:100%;display:block}
 
         <div class="page" data-pane="inbox">
           <section class="panel"><h2 class="panel-title">收件箱（紧急在前，同组按时间倒序）</h2>
+            <div class="toolbar"><span class="pager"><button class="chip is-on" data-inboxview="msgs">消息</button><button class="chip" data-inboxview="channels">频道</button></span></div>
+            <div id="inbox-msgs-view">
             <div class="toolbar"><span id="inbox-counts" class="text-dim">—</span>
               <span class="pager"><button class="chip is-on" data-inbfilter="">全部</button><button class="chip" data-inbfilter="urgent">仅紧急</button><button class="btn" id="inbox-readall">全部标为已读</button></span>
               <span class="spacer"></span>
@@ -522,6 +531,33 @@ canvas.chart{width:100%;display:block}
               <span class="pager"><input id="inbox-jump-id" type="text" inputmode="numeric" placeholder="消息号 #" style="width:90px"><button class="btn" id="inbox-jump">定位</button><span class="text-dim" id="inbox-page-msg"></span></span>
             </div>
             <div id="inbox">—</div>
+            </div>
+            <div id="inbox-channels-view" hidden>
+              <div class="toolbar"><span class="text-dim">频道列表</span><button class="btn btn--small" id="ch-refresh">刷新</button><span class="text-dim" id="ch-list-msg"></span></div>
+              <div id="ch-list">—</div>
+              <div id="ch-thread-box" style="margin-top:12px" hidden>
+                <h3 class="sub-title">串 <span id="ch-thread-title">—</span></h3>
+                <div class="toolbar"><span class="text-dim">串号</span><input id="ch-thread-id" type="text" inputmode="numeric" placeholder="如 1" style="width:80px"><button class="btn" id="ch-thread-open">打开串</button><span class="text-dim" id="ch-thread-msg"></span></div>
+                <div id="ch-thread">—</div>
+                <div id="ch-reply-box" style="margin-top:8px" hidden>
+                  <div class="toolbar" style="margin-bottom:6px"><input id="ch-reply-body" type="text" placeholder="回复内容…" style="flex:1;min-width:200px"><button class="btn btn--primary" id="ch-reply-send">发送回复</button></div>
+                  <span class="text-dim" id="ch-reply-receipt"></span>
+                </div>
+              </div>
+              <div style="margin-top:12px">
+                <h3 class="sub-title">新建串</h3>
+                <div class="ch-field"><label for="ch-new-name">频道名</label><input id="ch-new-name" type="text" list="ch-name-list" placeholder="频道名"><datalist id="ch-name-list"></datalist></div>
+                <div class="ch-field"><label for="ch-new-title">议题标题</label><input id="ch-new-title" type="text" placeholder="议题标题"></div>
+                <div class="ch-field"><label for="ch-new-body">正文</label><textarea id="ch-new-body" rows="3" placeholder="正文"></textarea></div>
+                <div class="ch-field"><label>接收方</label><span><label style="width:auto;padding-top:0"><input type="radio" name="ch-invite-mode" id="ch-invite-all" checked> 广播全体</label> <label style="width:auto;padding-top:0"><input type="radio" name="ch-invite-mode" id="ch-invite-some"> 指定成员</label> <input id="ch-new-invite" type="text" placeholder="成员名，逗号分隔" style="width:220px" disabled></span></div>
+                <div class="toolbar" style="margin-bottom:0"><button class="btn btn--primary" id="ch-new-preview">发送前确认</button><span class="text-dim" id="ch-new-receipt"></span></div>
+                <div class="ch-confirm" id="ch-new-confirm" hidden>
+                  <div class="text-dim" style="margin-bottom:6px">请确认以下内容无误后再发送：</div>
+                  <div id="ch-new-confirm-summary"></div>
+                  <div class="toolbar" style="margin:8px 0 0"><button class="btn btn--primary" id="ch-new-send">确认发送</button><button class="btn" id="ch-new-cancel">取消</button></div>
+                </div>
+              </div>
+            </div>
           </section>
         </div>
 
@@ -1496,6 +1532,163 @@ function bindExpand(){
     if (el) { const open = el.classList.toggle('is-open'); const t = inboxText[a.dataset.expand]; if (t) el.textContent = open ? t.full : t.summary; a.textContent = open ? '收起' : '展开'; }
   });
 }
+
+/* ---------- 频道（#712） ---------- */
+/* 接口形状与 #711 服务端对齐（不得自改）：
+   GET  /api/channels -> {channels:[{name, count}]}
+   GET  /api/channel?name=<频道名>&thread=<串号> -> {name, thread, messages:[{id, from, body, at}]}
+   POST /api/channel/send {name, title, body, invite:[成员名]} -> {ok, threadId}
+   POST /api/channel/:name/thread/:id/reply {body} -> {ok}
+   参考：中转 bus_channels 返回 {channels:[{channel, messages}]}，字段名与
+   约定 HTTP 形状不同（channel/messages vs name/count），此处按任务给定
+   的 HTTP 形状接线，不按 MCP 字段名。 */
+let chChannels = [];
+let chSelected = '';
+let chThreadId = null;
+let chThreadData = null;
+let chSendPending = null;
+function setInboxView(view){
+  const msgs = view === 'msgs';
+  $('inbox-msgs-view').hidden = !msgs;
+  $('inbox-channels-view').hidden = msgs;
+  document.querySelectorAll('[data-inboxview]').forEach(c => c.classList.toggle('is-on', c.dataset.inboxview === view));
+  if (!msgs && !chChannels.length) fetchChannels();
+}
+async function fetchChannels(){
+  const msg = $('ch-list-msg'); if (msg) msg.textContent = '读取中…';
+  try {
+    const r = await fetch('/api/channels');
+    if (!r.ok) throw new Error('频道列表读取失败（' + r.status + '）');
+    const d = await r.json();
+    chChannels = Array.isArray(d.channels) ? d.channels : [];
+    renderChannelList();
+    if (msg) msg.textContent = chChannels.length ? '' : '暂无频道';
+  } catch (e) {
+    $('ch-list').innerHTML = '<span class="text-dim">频道列表读取失败：' + esc(e.message) + '</span>';
+    if (msg) msg.textContent = '';
+  }
+}
+function renderChannelList(){
+  $('ch-list').innerHTML = chChannels.length ? chChannels.map(c =>
+    `<div class="line-item${c.name === chSelected ? ' is-selected' : ''}" data-ch="${esc(c.name)}"><strong>#${esc(c.name)}</strong> <span class="badge">${Number(c.count) || 0} 条</span></div>`).join('')
+    : '<span class="text-dim">暂无频道</span>';
+  $('ch-list').querySelectorAll('[data-ch]').forEach(el => el.onclick = () => selectChannel(el.dataset.ch));
+  $('ch-name-list').innerHTML = chChannels.map(c => `<option value="${esc(c.name)}">`).join('');
+}
+function selectChannel(name){
+  chSelected = name; chThreadId = null; chThreadData = null;
+  renderChannelList();
+  $('ch-thread-box').hidden = false;
+  $('ch-thread-title').textContent = '#' + name;
+  $('ch-thread-id').value = '';
+  $('ch-thread').innerHTML = '<span class="text-dim">输入串号后点「打开串」；新建串用下方表单。</span>';
+  $('ch-reply-box').hidden = true;
+  $('ch-thread-msg').textContent = '';
+  const nameInput = $('ch-new-name'); if (nameInput && !nameInput.value) nameInput.value = name;
+}
+async function openThread(){
+  const raw = ($('ch-thread-id').value || '').trim();
+  const id = Number(raw);
+  if (!raw || !Number.isInteger(id) || id < 1) { $('ch-thread-msg').textContent = '请输入有效的串号'; return; }
+  chThreadId = id;
+  $('ch-thread-msg').textContent = '读取中…';
+  try {
+    const r = await fetch('/api/channel?name=' + encodeURIComponent(chSelected) + '&thread=' + id);
+    if (!r.ok) throw new Error('串读取失败（' + r.status + '）');
+    chThreadData = await r.json();
+    renderThread();
+    $('ch-thread-msg').textContent = '';
+  } catch (e) { $('ch-thread-msg').textContent = '串读取失败：' + e.message; }
+}
+function renderThread(){
+  const d = chThreadData || {};
+  const msgs = Array.isArray(d.messages) ? d.messages : [];
+  $('ch-thread-title').textContent = '#' + (d.name || chSelected) + ' · 串 ' + (d.thread != null ? d.thread : chThreadId);
+  $('ch-thread').innerHTML = msgs.length ? msgs.map(m =>
+    `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from || '')}</strong>：<span class="body-text">${esc(m.body || '')}</span></div>`).join('')
+    : '<span class="text-dim">该串暂无消息</span>';
+  $('ch-reply-box').hidden = false;
+  $('ch-reply-receipt').textContent = '';
+}
+async function sendChannelReply(){
+  const body = ($('ch-reply-body').value || '').trim();
+  if (!body) { $('ch-reply-receipt').textContent = '回复内容不能为空'; return; }
+  if (!chSelected || chThreadId == null) { $('ch-reply-receipt').textContent = '请先打开一个串'; return; }
+  $('ch-reply-receipt').textContent = '发送中…';
+  try {
+    const r = await fetch('/api/channel/' + encodeURIComponent(chSelected) + '/thread/' + chThreadId + '/reply',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) });
+    if (!r.ok) throw new Error('回复发送失败（' + r.status + '）');
+    const d = await r.json();
+    if (!d.ok) throw new Error('服务端未确认（ok=false）');
+    $('ch-reply-body').value = '';
+    await openThread();
+    $('ch-reply-receipt').textContent = '回复已发送';
+  } catch (e) { $('ch-reply-receipt').textContent = '回复发送失败：' + e.message; }
+}
+function buildChannelSend(){
+  const name = ($('ch-new-name').value || '').trim();
+  const title = ($('ch-new-title').value || '').trim();
+  const body = ($('ch-new-body').value || '').trim();
+  const some = $('ch-invite-some').checked;
+  const inviteRaw = ($('ch-new-invite').value || '').trim();
+  const invite = some ? inviteRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean) : [];
+  return { name, title, body, invite, mode: some ? 'some' : 'all' };
+}
+function validateChannelSend(p){
+  if (!p.name) return '请填写频道名';
+  if (!p.title) return '请填写议题标题';
+  if (!p.body) return '请填写正文';
+  if (p.mode === 'some' && !p.invite.length) return '指定成员时请至少填一位成员名';
+  return '';
+}
+function previewChannelSend(){
+  const p = buildChannelSend();
+  const err = validateChannelSend(p);
+  const receipt = $('ch-new-receipt');
+  if (err) { receipt.textContent = err; return; }
+  chSendPending = p;
+  $('ch-new-confirm-summary').innerHTML = `<table class="kv-table">
+    <tr><th style="width:80px">频道</th><td>#${esc(p.name)}</td></tr>
+    <tr><th>议题标题</th><td>${esc(p.title)}</td></tr>
+    <tr><th>正文</th><td>${esc(p.body)}</td></tr>
+    <tr><th>接收方</th><td>${p.mode === 'all' ? '广播全体' : esc(p.invite.join('、'))}</td></tr></table>`;
+  $('ch-new-confirm').hidden = false;
+  receipt.textContent = '';
+}
+async function confirmChannelSend(){
+  const p = chSendPending; if (!p) return;
+  const receipt = $('ch-new-receipt');
+  receipt.textContent = '发送中…';
+  try {
+    const r = await fetch('/api/channel/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: p.name, title: p.title, body: p.body, invite: p.invite }) });
+    if (!r.ok) throw new Error('发送失败（' + r.status + '）');
+    const d = await r.json();
+    if (!d.ok || d.threadId == null) throw new Error('服务端未返回串号（ok/threadId 缺失）');
+    $('ch-new-confirm').hidden = true;
+    chSendPending = null;
+    $('ch-new-title').value = '';
+    $('ch-new-body').value = '';
+    $('ch-invite-all').checked = true;
+    $('ch-new-invite').value = '';
+    $('ch-new-invite').disabled = true;
+    receipt.innerHTML = `已发送：串 #${esc(String(d.threadId))} <button class="link-button" id="ch-new-open-thread">打开该串</button>`;
+    $('ch-new-open-thread').onclick = () => { selectChannel(p.name); $('ch-thread-id').value = String(d.threadId); openThread(); };
+    fetchChannels();
+  } catch (e) { receipt.textContent = '发送失败：' + e.message; }
+}
+document.querySelectorAll('[data-inboxview]').forEach(c => c.onclick = () => setInboxView(c.dataset.inboxview));
+$('ch-refresh').onclick = fetchChannels;
+$('ch-thread-open').onclick = openThread;
+$('ch-thread-id').addEventListener('keydown', e => { if (e.key === 'Enter') openThread(); });
+$('ch-reply-send').onclick = sendChannelReply;
+$('ch-reply-body').addEventListener('keydown', e => { if (e.key === 'Enter') sendChannelReply(); });
+$('ch-new-preview').onclick = previewChannelSend;
+$('ch-new-send').onclick = confirmChannelSend;
+$('ch-new-cancel').onclick = () => { $('ch-new-confirm').hidden = true; chSendPending = null; };
+$('ch-invite-all').onchange = () => { $('ch-new-invite').disabled = true; };
+$('ch-invite-some').onchange = () => { $('ch-new-invite').disabled = false; };
 
 /* ---------- 共享工作区 ---------- */
 /* #428 文件夹图标：黄色文件夹表情换成主色调（--accent 钢蓝）内联 SVG，颜色跟随主色调。 */

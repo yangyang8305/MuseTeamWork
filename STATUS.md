@@ -3394,3 +3394,38 @@
 - 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 16:49–17:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v133.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v134.md 清单。
+- 轮初 round_check2（#544 版）9/9 全过：headSeq 5223，任务 715（open 0、done 639、cancelled 76），控制台 seq 5223 与中转一致，告警 1 条 warning、0 critical，待审 pending 4。
+- 当日类别计数（轮初，按 STATUS.md 当日记录）：UI 6/6（已满配额）、功能 3、可靠性与缺陷 8、测试 2、文档与接入 1、性能 1、安全与权限 1；本轮优先排非 UI 类（频道讨论功能、文档与接入、自检、扫描）。
+- 轮次开头验收（上轮 15:49 派出的 #711/#712/#713/#714）：
+  - #711（功能：频道讨论服务端，worker-01）：交付 server-v81-channels.mjs 取回解码 293362 字节 sha 1e411047…；与 v81 基线 diff 248 行只动频道相关处；测试总管独立复跑 11/11、v81 基线对照 0/11、路由冒烟 9/9；node --check 通过。控制台评审 200 过审。
+  - #712（功能：频道讨论界面，worker-02）：交付 console-ui-712.html 取回解码 197576 字节 sha 6824068f…；与 v81 界面 diff 193 行纯增只动频道相关处；测试总管独立复跑 10/10、v81 基线对照 0/10；1600x900 最高 1192px。控制台评审 200 过审。注：交付文件先写中转存储、后补传共享区（#712/#714 同款，消息 #837），总管走 --fallback-bus 取回核对。
+  - #713（文档与接入：新号接入自检报告，worker-01）：交付 join-setup-v2.sh 20660 字节 sha 299b2ae7…；与仓库版 diff 132 行只动自检相关处；bash -n 通过；测试总管独立复跑 30/30；总管 --dry-run 复核通过（退出 0，自检报告三项均为“未执行”、未调任何接口）。控制台评审 200 过审。
+  - #714（安全与权限：共享工作区密钥扫描，worker-02）：fleet-ws 一半通过——fleet-ws-v82-scan.mjs 取回解码 12347 字节 sha 5519c96e…，与 v81 基线 diff 59 行只动扫描相关处，测试总管独立复跑 12/12（v81 基线 4/12）；控制台一半驳回——补丁 server-scan-alerts-714.patch 对 v81 打不上（hunk #1/#4 失败，#639 已把 computeAlerts 抽成 computeAlertsFromData；对 v75/v80/v81/v81-gate 逐一试打均至少 1 段失败），test_console_scan_alerts.mjs 总管独立复跑 0/5（patch 退出 1），与回报的 17 项全过不符。控制台评审 200 驳回，原因写进评审记录；返工 #716 已派。
+  - 频道讨论发言身份修正（总管集成修法）：首版部署后现网验证 POST /api/channel/send 回 502——控制台以 agent chovy 发串被中转以 AGENT_AUTH 拒绝（core.mjs _requireAgent 按令牌绑定身份，控制台持 console 号令牌；日志 channel send failed: bus bus_send: Error: agent token required or wrong for: chovy）。总管把 CHANNEL_SPEAKER_AGENT 改成 CONSOLE_AGENT（console 身份），测试断言同步改后重跑通过（11/11、冒烟 9/9），再部署验证通过。chovy 身份发串需主人定夺（控制台另存总管令牌，或中转加委托代发机制），已立新队列项；在此之前频道发言身份为 console。
+  - 控制台 v82 部署上线（A7A 8380）：server.mjs sha 0c6c96c7…、console.html sha 6824068f… 与仓库一致，fleet-console 重启后 active。现网验证：首页 200（197576 字节），/api/state seq 与中转一致；/api/channels 列出 general（836）、algorithms（3）、console-e2e（1）；发串 200（threadId 838，invited 2，inviteFailed []）、读串 200（from console，正文一致）；邀请直消息 #839→worker-01、#840→worker-02 已送达；CDP 探针 1600x900 十页均为 900 PASS，总览截图已目视（浅色雾蓝灰、密度保持、无重叠、无大面积红色）。
+  - fleet-ws v82 扫描版部署上线（A7A 8378）：fleet-ws.mjs sha 5519c96e… 与仓库一致，fleet-ws 重启后 active。现网验证：写假 AKIA 文件 scan-probe-714.txt 回 200、内容逐字节一致，.scan-secret-hits.json 已记命中 {aws-access-key，58 字节}，探针文件已删、命中记录保留；读回 sha 核对一致。
+  - join-setup.sh v2 已同步：仓库 join-setup.sh 换成 v2 版（sha 299b2ae7…），共享区 join-setup.sh.b64（中转与 fleet-ws 两路）已同步为 v2。
+  - 新测试与夹具入库：tests/test_console_channels.mjs、tests/test_console_channels_routes.mjs（原 smoke_channels_routes.mjs 改名入套件）、tests/test_console_channels_ui_712.mjs、tests/test_fleet_ws_scan.mjs；仓库根快照 server-v82.mjs、console-v82.html、console-v81.html、fleet-ws-v82-scan.mjs；测试默认路径按 #690 同款做法改到仓库布局（server-v82.mjs、console-v82.html）。
+- 本轮新派六件（守门均通过；#716/#717/#718/#719 因主题查重误拦核对后 --force 越过，两号各 3 件、正好 MAX_HELD）：
+  - #716（返工 #714：控制台扫描告警补丁改到 v82，worker-02）：基线 server-v82.mjs.b64（293683 字节，sha 0c6c96c7…）。首派两度被拒：第一次基线核对失败——fleet_send --baseline 只读中转存储，基线只放了 fleet-ws；第二次主题查重拦下（命中 console/控制台 367 项，均非同一功能）；总管把六份基线补进中转存储、核对后 --force 派发。教训已记进 PRODUCT.md 缺陷清单。
+  - #717（可靠性：用量台账 asof 时区与格式校验，worker-01）：基线 server-usage-nudge-writeback.mjs.b64 与 usage_history.py.b64。首派被主题查重拦下（命中 #581 asof 解析、#222/#338/#339 用量台账类任务，均非同一功能），核对后 --force 越过。
+  - #718（可靠性：fleet_send --check-topic 干跑预检，worker-02）：基线 fleet_send.py.b64（85817 字节，sha ff46e856…）。首派被主题查重拦下（命中 fleet/send/check，全是工具名本身）；另记总管为看拦截原因又用正文 "probe" 真跑一次派发试探（被拦、未建任务），属不必要的重复操作——拦截原因应读首派输出。核对后 --force 越过。
+  - #719（测试：夹具预检覆盖 .html 引用，worker-01）：基线 run_tests.py.b64（49631 字节，sha 4722108e…）。首派被主题查重拦下（命中 precheck/预检/夹具——#648/#650 的 .mjs 预检旧项，本项是扩到 .html 引用、不是重复），核对后 --force 越过。
+  - #720（冒烟/频道回复：console-e2e 串 #838 界面体验，worker-01）与 #721（同串接口够用吗，worker-02）：两人各回一条，验收交下一轮（读串核对回复在列）。
+  - 轮末状态（收尾时核实）：#716、#717、#720、#721 四件在本轮内已完成（#716 返工补丁已交、#717 asof 校验已交、#720/#721 已在串 #838 回复），#718、#719 仍 claimed 进行中；四件已完成的验收交下一轮开头。串 #838 总管现网读回验证通过：6 条消息（根 838、加入回复 841/842、#720 回复 846、#721 回复 848 与 850），两号回复均在列；#721 回复确认缺串列表接口（bus_channels 只给频道与消息总数，进串须事先知道根消息 id），与新队列项「频道讨论串列表」一致。
+  - 派发时 #716/#717/#718/#719 的基线核对均通过（共享区解码后 sha 与仓库当前文件一致）；#720/#721 无 --deliverables，未走主题查重，直接建出。
+- 冒烟（本轮）：频道回复任务 #720/#721 即成员小任务（验收交下一轮）；文件往返由总管现网验证覆盖——scan-probe-714.txt PUT 58 字节后 GET 读回 sha 1853e863… 一致，源文件未改动（读回后已删）。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 806/806 全过（94.0 秒）、node-verify 408/408（26.1 秒）、tests-stubs 545/545 全过（162.4 秒；512→545 为 #711 11 项＋#712 界面 10 项＋#714 fleet-ws 扫描 12 项；冒烟改名 test_console_channels_routes.mjs 后下轮合跑应为 546）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --repo-dir . --apply（全套跑完后）+ --verify-fetch 复核：修改 1（tests/README.md 位置漂移，cosmetic，同 15:49 轮）、缺失 0、未核实 0、相同 213；新增 67 全是 .pyc，按设计跳过；3 处已知冲突不变。新测试四件已进中转 tests/ 镜像。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：08:09:04Z bus 410.8ms、mcp 197.8ms、console 833.8ms、connect_tls 213.0ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 1 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：#711/#712/#713 过审、#714 驳回后 pending 曾清零；但本轮收尾时 #716/#717/#720/#721 四件已完成待评审，pending 又回到 4，验收交下一轮开头。任务总数 721，done 643（+4），open 2（#718/#719 claimed 进行中），queued 0，cancelled 76。轮末 headSeq 5313；控制台 seq 与中转一致（轮末 round_check2 9/9 全过）。
+- 频道讨论 #806（algorithms，「全套测试怎么更快、更稳」）：步骤 2（互评）与步骤 3（结论汇总）截至本轮仍未发；讨论进行中，不催，等成员自主推进。
+- 当日类别计数（轮末，未变）：UI 6/6、功能 3、可靠性与缺陷 8、测试 2、文档与接入 1、性能 1、安全与权限 1——本轮三项（频道讨论、自检报告、密钥扫描）均实现并部署上线，但验收标准里各有一项待下轮或待真新号验证（频道成员回复 #720/#721、自检报告待下次真接入、扫描控制台告警待 #716），故清单复选框暂不划，计数未变。PRODUCT.md 新增队列项三条（频道讨论串列表、频道讨论发言身份委托、主题查重通用词再扩）与缺陷清单七条。
+- 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

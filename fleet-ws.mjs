@@ -14,6 +14,15 @@
 // "<name>.YYYYMMDD-HHMMSS" (UTC); only the newest 5 versions per file are
 // kept, older ones are pruned. New files create no version, and files
 // inside a ".versions/" dir are never versioned themselves.
+// Secret scan on PUT (task #714): every PUT /files/ body is scanned for
+// secret/PII patterns (see SCAN_PATTERNS); a hit only raises an alert,
+// never blocks the write. Hit records persist to SCAN_HITS_FILE below
+// (JSON array of {at, path, features, size}; feature names and path only,
+// never the matched secret value or file content). The console reads the
+// same file (WS_ROOT == FLEET_WS_ROOT on the box) and surfaces a warning
+// on /api/alerts plus a scan.secret-hit audit entry (see the server patch
+// delivered with this task). Scan/record failures are logged only and
+// never fail the write itself.
 // Auth: header x-fleet-token must match FLEET_WS_TOKEN.
 import http from "node:http";
 import fs from "node:fs";
@@ -103,6 +112,48 @@ function snapshotVersion(filePath) {
   }
 }
 
+// ---- secret scan on PUT (task #714) ----
+// Feature names are stable identifiers used in the persisted hit record,
+// the console /api/alerts warning and the scan.secret-hit audit entry.
+const SCAN_PATTERNS = [
+  // AKIA + 16 uppercase letters/digits = 20 chars total.
+  { name: "aws-access-key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+  // Classic GitHub personal access token: ghp_ + 36+ alphanumerics.
+  { name: "github-token", re: /\bghp_[A-Za-z0-9]{36,}\b/ },
+  { name: "private-key", re: /-----BEGIN (?:RSA|OPENSSH|EC|PGP) PRIVATE KEY-----/ },
+  { name: "slack-token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+];
+// Persistence: workspace root, next to the files it watches. The console
+// reads this same file from WS_ROOT (same directory on the box).
+const SCAN_HITS_FILE = path.join(ROOT, ".scan-secret-hits.json");
+const MAX_SCAN_HITS = 500;
+
+// Returns the matched feature names, in SCAN_PATTERNS order, deduplicated.
+function scanSecrets(text) {
+  const hit = [];
+  for (const p of SCAN_PATTERNS) {
+    try { if (p.re.test(text)) hit.push(p.name); } catch { /* ignore */ }
+  }
+  return hit;
+}
+
+// Appends one hit record; never throws (a record failure must not fail
+// the file write it reports on). Corrupt/missing file restarts the list.
+function recordScanHit(rel, features, size) {
+  try {
+    let list = [];
+    try {
+      const v = JSON.parse(fs.readFileSync(SCAN_HITS_FILE, "utf8"));
+      if (Array.isArray(v)) list = v;
+    } catch { /* missing or corrupt: start fresh */ }
+    list.push({ at: new Date().toISOString(), path: rel, features, size });
+    if (list.length > MAX_SCAN_HITS) list = list.slice(list.length - MAX_SCAN_HITS);
+    fs.writeFileSync(SCAN_HITS_FILE, JSON.stringify(list, null, 2));
+  } catch (e) {
+    console.error("scan hit record failed:", e.message);
+  }
+}
+
 // Onboarding files: Tailscale-only, GET-only, no token. Serves ONLY files
 // placed by the coordinator in ONBOARD_DIR (e.g. join-setup.sh). No secrets
 // live here; the script takes the workspace key as an argument.
@@ -184,11 +235,17 @@ const server = http.createServer((req, res) => {
       let size = 0;
       req.on("data", (c) => { size += c.length; if (size > 50 * 1024 * 1024) req.destroy(); chunks.push(c); });
       req.on("end", () => {
+        const body = Buffer.concat(chunks);
+        // Task #714: scan first, but a hit only alerts, never blocks.
+        // Scan/record failures are swallowed here so the write still lands.
+        let features = [];
+        try { features = scanSecrets(body.toString("utf8")); } catch { features = []; }
         fs.mkdirSync(path.dirname(p), { recursive: true });
         if (isVersionedPath(rel) && fs.existsSync(p) && fs.statSync(p).isFile()) {
           snapshotVersion(p);
         }
-        fs.writeFileSync(p, Buffer.concat(chunks));
+        fs.writeFileSync(p, body);
+        if (features.length > 0) recordScanHit(rel, features, size);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ written: rel, size }));
       });

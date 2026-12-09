@@ -14,6 +14,13 @@
 # 5. 邮箱：muse-mail 查，没有就建一次；403 未轮到不算故障，挂周一重试
 # 6. 用量基线：subscription-status status 存 last-usage.txt
 # 7. 自验：bus_heartbeat + bus_agents 里能看到自己
+# 8. 自检报告：心跳（bus_heartbeat 且服务端 lastSeen 推进）、共享工作区令牌
+#    （凭令牌调 fleet-ws /list 成功）、看门狗（定时任务存在且已启用）三项，
+#    写进共享工作区 onboarding-selfcheck-<编号>.md，每项通过／失败＋核对方式。
+#    首次跑令牌与看门狗通常失败（令牌待下发、定时任务待建），重跑复核即可。
+#    看门狗核对：建完定时任务后写一行到 watchdog-cron.txt（含 enabled），
+#    或由定时任务工具在 goals/*/crons/ 下登记 enabled: true。
+#    --dry-run 时自检三项只写“未执行”，不调任何接口。
 # 脚本做不了的两件事，跑完按屏幕上的原样去做（成员自己的工具）：
 # A. 建每 20 分钟一轮的看门狗定时任务（正文见脚本最后输出）
 # B. 建每周一上午的用量兜底定时任务（正文见脚本最后输出）
@@ -75,6 +82,122 @@ resp=$(printf '%s' "$body" | curl_proxy --max-time 30 -X POST "$BASE/mcp" -H "Co
 printf '%s' "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["result"]["content"][0]["text"])' 2>/dev/null || { echo "中转返回解析失败（$name）: $resp"; return 1;}
 }
 
+# ===== selfcheck-lib-begin =====
+# 自检判定逻辑（纯函数，无副作用；tests/test_selfcheck.sh 用桩数据复跑这些函数）。
+# run_selfcheck 负责联网核对与写报告；判定本身只依赖传入的参数。
+sc_heartbeat_decide() { # sc_heartbeat_decide <心跳前 lastSeenAt> <心跳后 lastSeenAt>：后者更新才通过
+  local before="$1" after="$2"
+  [ -n "$before" ] && [ -n "$after" ] && [ "$after" \> "$before" ]
+}
+sc_ws_decide() { # sc_ws_decide <HTTP 状态码>：200 才通过
+  [ "${1:-}" = "200" ]
+}
+sc_watchdog_decide() { # sc_watchdog_decide <证据文本>：含 enabled 才通过
+  case "${1:-}" in *enabled*) return 0;; *) return 1;; esac
+}
+sc_overall() { # sc_overall <通过项数> <未执行项数>：3 通过→通过；全未执行→未执行；其余→失败
+  if [ "$1" = "3" ]; then printf '通过'; elif [ "$2" = "3" ]; then printf '未执行'; else printf '失败'; fi
+}
+sc_lastseen() { # sc_lastseen <成员名> < bus_agents 的 JSON：输出该成员 lastSeenAt，取不到为空
+  python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a.get("lastSeenAt","") for a in d.get("agents",[]) if a.get("name")==sys.argv[1]),""))' "$1" 2>/dev/null || true
+}
+sc_write_report() { # sc_write_report <报告路径> <编号> <成员> <心跳状态> <心跳核对> <令牌状态> <令牌核对> <看门狗状态> <看门狗核对>
+  local path="$1" nn="$2" agent="$3"
+  local hb="$4" hb_note="$5" ws="$6" ws_note="$7" wd="$8" wd_note="$9"
+  local n_pass=0 n_skip=0
+  [ "$hb" = "通过" ] && n_pass=$((n_pass+1)); [ "$hb" = "未执行" ] && n_skip=$((n_skip+1))
+  [ "$ws" = "通过" ] && n_pass=$((n_pass+1)); [ "$ws" = "未执行" ] && n_skip=$((n_skip+1))
+  [ "$wd" = "通过" ] && n_pass=$((n_pass+1)); [ "$wd" = "未执行" ] && n_skip=$((n_skip+1))
+  local overall
+  overall=$(sc_overall "$n_pass" "$n_skip")
+  {
+    printf '# 接入自检报告 — %s\n\n' "$agent"
+    printf -- '- 生成时间：%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf -- '- 成员：%s\n' "$agent"
+    printf -- '- 总体：%s（通过 %s/3）\n\n' "$overall" "$n_pass"
+    printf -- '- 心跳：%s — %s\n' "$hb" "$hb_note"
+    printf -- '- 共享工作区令牌：%s — %s\n' "$ws" "$ws_note"
+    printf -- '- 看门狗：%s — %s\n' "$wd" "$wd_note"
+  } > "$path"
+}
+run_selfcheck() { # 三项自检并写报告；DRY_RUN=1 时三项写“未执行”，不调任何接口
+  local report_local="$DIR/onboarding-selfcheck-$NN.md"
+  local hb_status hb_note ws_status ws_note wd_status wd_note
+  if [ "$DRY_RUN" = "1" ]; then
+    hb_status="未执行"; hb_note="dry-run：未调用 bus_heartbeat / bus_agents"
+    ws_status="未执行"; ws_note="dry-run：未调用共享工作区 /list"
+    wd_status="未执行"; wd_note="dry-run：未读标记文件与定时任务登记"
+    mkdir -p "$DIR"
+    sc_write_report "$report_local" "$NN" "$AGENT" "$hb_status" "$hb_note" "$ws_status" "$ws_note" "$wd_status" "$wd_note"
+    echo "自检（dry-run）：三项均为“未执行”，报告已写 $report_local（未调任何接口）。"
+    return 0
+  fi
+  # 1. 心跳：bus_agents 取心跳前 lastSeenAt，发 bus_heartbeat，再取心跳后 lastSeenAt
+  local before="" after="" hb_out=""
+  before=$(mcp bus_agents "{}" 2>/dev/null | sc_lastseen "$AGENT" || true)
+  hb_out=$(mcp bus_heartbeat "{\"agent\":\"$AGENT\",\"token\":\"$TOKEN\"}" 2>/dev/null || true)
+  after=$(printf '%s' "$hb_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("agent",{}).get("lastSeenAt",""))' 2>/dev/null || true)
+  if [ -z "$after" ]; then
+    after=$(mcp bus_agents "{}" 2>/dev/null | sc_lastseen "$AGENT" || true)
+  fi
+  if sc_heartbeat_decide "$before" "$after"; then hb_status="通过"; else hb_status="失败"; fi
+  hb_note="核对方式：bus_heartbeat 前后 bus_agents lastSeenAt 对比（${before:-取不到} → ${after:-取不到}）"
+  # 2. 共享工作区令牌：凭令牌文件调 fleet-ws /list
+  local ws_token_file="${WS_TOKEN_FILE:-$DIR/fleet-ws-token.txt}"
+  local http_code=""
+  if [ -s "$ws_token_file" ]; then
+    http_code=$(curl_proxy --max-time 15 -o /dev/null -w '%{http_code}' "$WS_BASE/list?dir=." -H "x-fleet-token: $(cat "$ws_token_file")" 2>/dev/null || true)
+  fi
+  if sc_ws_decide "$http_code"; then ws_status="通过"; else ws_status="失败"; fi
+  if [ -s "$ws_token_file" ]; then
+    ws_note="核对方式：凭令牌调 fleet-ws /list，HTTP ${http_code:-无响应}"
+  else
+    ws_note="核对方式：令牌文件 $ws_token_file 不存在（总管尚未下发；轻测试通过后跑 save-ws-token 再重跑本脚本）"
+  fi
+  # 3. 看门狗：标记文件，或 goals 下定时任务登记文件里 enabled: true
+  local wd_evidence="" wd_source=""
+  if [ -s "$DIR/watchdog-cron.txt" ]; then
+    wd_evidence=$(cat "$DIR/watchdog-cron.txt")
+    wd_source="标记文件 $DIR/watchdog-cron.txt"
+  else
+    local reg_file=""
+    reg_file=$(grep -rl "^id: ghostbus-worker-$NN-watchdog$" "$HOME/workspace/goals/"*/crons/ 2>/dev/null | head -n 1 || true)
+    if [ -n "$reg_file" ] && grep -q "^enabled: true" "$reg_file"; then
+      wd_evidence="enabled: true"
+      wd_source="定时任务登记文件 $reg_file"
+    fi
+  fi
+  if sc_watchdog_decide "$wd_evidence"; then wd_status="通过"; else wd_status="失败"; fi
+  if [ -n "$wd_source" ]; then
+    wd_note="核对方式：$wd_source（内容含 enabled）"
+  else
+    wd_note="核对方式：标记文件 $DIR/watchdog-cron.txt 不存在，且 goals/*/crons/ 下无 ghostbus-worker-$NN-watchdog 的 enabled 登记（按脚本末尾说明建定时任务并写标记后重跑本脚本）"
+  fi
+  sc_write_report "$report_local" "$NN" "$AGENT" "$hb_status" "$hb_note" "$ws_status" "$ws_note" "$wd_status" "$wd_note"
+  # 上传报告到共享工作区（令牌已验证通过时才传，传完读回逐字节核对）
+  local upload="未上传"
+  if [ "$ws_status" = "通过" ]; then
+    local put_code="" back_file=""
+    back_file=$(mktemp)
+    put_code=$(curl_proxy --max-time 30 -o /dev/null -w '%{http_code}' -X PUT "$WS_BASE/files/onboarding-selfcheck-$NN.md" -H "x-fleet-token: $(cat "$ws_token_file")" --data-binary @"$report_local" 2>/dev/null || true)
+    if [ "$put_code" = "200" ] || [ "$put_code" = "201" ]; then
+      if curl_proxy --max-time 30 -o "$back_file" "$WS_BASE/files/onboarding-selfcheck-$NN.md" -H "x-fleet-token: $(cat "$ws_token_file")" 2>/dev/null && cmp -s "$report_local" "$back_file"; then
+        upload="成功（已读回核对）"
+      else
+        upload="失败（读回与本地不一致）"
+      fi
+    else
+      upload="失败（PUT HTTP ${put_code:-无响应}）"
+    fi
+    rm -f "$back_file"
+  else
+    upload="未上传（共享工作区令牌未通过，报告仅存本地）"
+  fi
+  echo "自检完成：心跳 $hb_status，共享工作区令牌 $ws_status，看门狗 $wd_status；报告：$report_local（共享工作区上传：$upload）。"
+  return 0
+}
+# ===== selfcheck-lib-end =====
+
 echo "== [1/7] 组网检查"
 if ! curl_proxy --max-time 15 "$BASE/probe" -H "x-bus-key: $KEY" >/dev/null 2>&1; then
 echo "中转 /probe 不通。先做这一步再重跑本脚本："
@@ -84,10 +207,11 @@ fi
 echo "组网通。"
 
 if [ "$DRY_RUN" = 1 ]; then
-echo "--dry-run：只检查到这里，不注册、不写文件。"
+echo "--dry-run：只检查组网与工具，不注册；自检一步只写“未执行”，不调接口。"
 for t in tailscale muse-mail subscription-status crontab; do
 command -v "$t" >/dev/null 2>&1 && echo "工具 $t：有" || echo "工具 $t：缺（定时任务由成员自己的定时任务工具建，不用系统 crontab，不致命）"
 done
+run_selfcheck
 exit 0
 fi
 
@@ -187,14 +311,20 @@ echo "== [7/7] 自验"
 HB=$(mcp bus_heartbeat "{\"agent\":\"$AGENT\",\"token\":\"$TOKEN\"}") || exit 1
 if printf '%s' "$HB" | grep -q "$AGENT"; then echo "心跳已发，中转能看到 $AGENT。"; else echo "心跳返回异常：$HB"; fi
 
+echo "== [8/8] 自检报告"
+run_selfcheck
+
 echo ""
 echo "================ 接入脚本做完了 ================"
 echo "成员：$AGENT　邮箱：$MAIL_STATE"
 echo "已就绪：入网、注册、token、守听脚本、watch.sh、standing.md、用量基线。"
+echo "自检报告：$DIR/onboarding-selfcheck-$NN.md（心跳／共享工作区令牌／看门狗三项，每项通过／失败＋核对方式）。"
+echo "首次跑令牌与看门狗两项通常为失败（令牌待总管下发、定时任务待建），是待办事项不是故障；建好定时任务、拿到令牌后重跑本脚本复核，三项全过即完成。"
 echo "还差两件事，成员用自己的定时任务工具建（正文照抄）："
 echo ""
 echo "【看门狗：每 20 分钟一轮】"
 echo "先 pgrep 查上一轮 watch.sh 是否在守听，在就不出声结束；不在就前台运行 ~/workspace/muse-fleet/watch.sh 等它结束。退出码 0 安静结束；退出码 10 就读 last-event.json，先处理 autoClaimed 里已领的任务，再查中转任务列表和收件箱有没有指名给你的任务和消息，领取、执行、交结果、bus_send 回报 chovy；处理完的最后一步立刻重新运行 watch.sh 拉起守听。"
+echo "建完看门狗后写一行标记供自检核对：printf '%s' 'ghostbus-worker-$NN-watchdog every-20-min enabled' > $DIR/watchdog-cron.txt，然后重跑本脚本，三项全过即完成。"
 echo ""
 echo "【周一兜底：每周一上午】"
 echo "查用量（subscription-status status），bus_send 给 chovy 报本周已用百分比、额外池剩余、重置时间，记进 ~/workspace/muse-fleet/last-usage.txt；邮箱未开通则重试 muse-mail 建邮箱（handle $HANDLE）。"

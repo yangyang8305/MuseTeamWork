@@ -1,4 +1,16 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
+// 任务 #711：控制台频道讨论服务端（见 CHANNEL_SPEAKER_AGENT、
+//   parseChannelsResponse、buildChannelThreadView、buildChannelSendParams、
+//   buildChannelReplyParams 与 GET /api/channels、GET /api/channel、
+//   POST /api/channel/send、POST /api/channel/:name/thread/:id/reply）。
+//   中转已有 bus_channels（列频道与消息数）、bus_thread（按根消息 id 读整串）、
+//   bus_send（发消息，threadId 指根消息 id、在串内追发；to 指名直发），
+//   本任务直接用这三个工具，不造新接口。发言身份为总管 chovy：发串、
+//   串内回复与邀请直消息都以 agent "chovy" 经 bus_send 发出；传输凭证仍
+//   走 console 号（busCall 读 console 的 relay-key.txt /
+//   console-agent-token.txt），不另存 chovy 令牌。中转把 from 记为 agent
+//   参数值；现网归属以总管下一轮部署端到端验证为准。只改频道相关处，
+//   不动其他接口；不部署。
 // 任务 #706：高风险任务执行前审批门（见 buildGateListFromData 与
 //   GET /api/gate、POST /api/gate/:id/release）。fleet_send.py --high-risk
 //   建任务时在正文头加「【高风险·待放行】」标记（只放正文，不放标题，
@@ -3472,6 +3484,178 @@ function applyOwnerDecision(id, by, note) {
   return { id: outId, ok: true, error: null, rec };
 }
 
+// 任务 #711：控制台频道讨论服务端——纯函数与中转编排。
+//   频道即中转消息的 channel 流（默认 general）；串即一根消息（根消息 id
+//   为串号）加其全部回复（bus_thread 按根消息 id 返回整串，时间顺序）。
+//   发言身份为控制台 console（CHANNEL_SPEAKER_AGENT）：发串、串内回复与邀请
+//   直消息都以 agent "console" 经 bus_send 发出。中转按令牌绑定身份
+//   （core.mjs _requireAgent：agent 名须与所持令牌一致），控制台持 console
+//   号令牌、以 agent "chovy" 发会被中转以 AGENT_AUTH 拒绝（2026-12-09
+//   16:49 轮现网验证：channel send 回 502）。chovy 身份发串需另存总管令牌
+//   或中转委托代发机制，待主人定夺，见 PRODUCT.md 队列。bus_send 成功返回
+//   {id}（见 ref-client.py 的 sent message #id 用法），新串的串号即根消息 id。
+const CHANNEL_SPEAKER_AGENT = CONSOLE_AGENT;
+const CHANNEL_NAME_MAX = 100; // 频道名上限（字符）
+const CHANNEL_TITLE_MAX = 200; // 串标题上限（字符）
+const CHANNEL_BODY_MAX = 100000; // 串正文/回复上限（字符）
+const CHANNEL_INVITE_MAX = 50; // 一次发串最多邀请人数
+function channelNameOk(name) {
+  return typeof name === "string" && name.trim().length > 0
+    && name.trim().length <= CHANNEL_NAME_MAX
+    && !name.includes("/") && !name.includes("\\");
+}
+function channelThreadIdOk(id) {
+  const n = Number(id);
+  return Number.isFinite(n) && Math.floor(n) >= 1 ? Math.floor(n) : null;
+}
+// bus_channels 返回 {channels:[{channel, messages}]}，转任务书形状
+// {channels:[{name, count}]}；缺失/非法输入回空列表，非法消息数记 0。
+function parseChannelsResponse(res) {
+  const list = Array.isArray(res?.channels) ? res.channels : [];
+  const channels = [];
+  for (const c of list) {
+    const name = typeof c?.channel === "string" ? c.channel
+      : (typeof c?.name === "string" ? c.name : "");
+    if (!name) continue;
+    const n = Number(c?.messages ?? c?.count);
+    channels.push({ name, count: Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0 });
+  }
+  return { channels };
+}
+// bus_thread 返回 {messages:[{id, from, to, channel, body, threadId,
+// createdAt, ...}]}（根消息在首位，其后为回复，时间顺序），转任务书形状
+// {name, thread, messages:[{id, from, body, at}]}。根消息频道与 name
+// 不符、或串为空时返回 null（调用方按 404 处理）。
+function buildChannelThreadView(name, thread, res) {
+  const msgs = Array.isArray(res?.messages) ? res.messages : [];
+  if (!msgs.length) return null;
+  const root = msgs[0];
+  const rootChannel = typeof root?.channel === "string" && root.channel ? root.channel : "general";
+  if (rootChannel !== name) return null;
+  const sorted = [...msgs].sort((a, b) => {
+    const ta = Date.parse(a?.createdAt || "") || 0;
+    const tb = Date.parse(b?.createdAt || "") || 0;
+    if (ta !== tb) return ta - tb;
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+  });
+  return { name, thread,
+    messages: sorted.map((m) => ({ id: Number(m?.id) || 0,
+      from: typeof m?.from === "string" ? m.from : "",
+      body: typeof m?.body === "string" ? m.body : "",
+      at: typeof m?.createdAt === "string" ? m.createdAt : "" })) };
+}
+// 邀请名单：只要非空字符串成员名，去空白、去重、保序；非数组回 []。
+function channelInviteRecipients(invite) {
+  if (!Array.isArray(invite)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const m of invite) {
+    if (typeof m !== "string") continue;
+    const n = m.trim();
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+// 邀请直消息正文：带频道名与串号（任务书要求），标题有值时一并带上。
+function buildChannelInviteBody(name, threadId, title) {
+  const t = typeof title === "string" && title ? `「${title}」` : "";
+  return `总管邀请你加入频道「${name}」的讨论串 #${threadId}${t}，欢迎参与讨论。`;
+}
+// 发串入参 {name, title, body, invite} 组装：非法回 {error}；合法回
+// {name, title, body, rootBody, invite, root}，root 为发根消息的
+// bus_send 参数（agent console、channel 即频道名；新名即新频道，中转
+// 发到不存在的 channel 即建出该频道）。标题拼在正文首行。
+function buildChannelSendParams(input) {
+  const name = typeof input?.name === "string" ? input.name.trim() : "";
+  if (!channelNameOk(name)) return { error: "need channel name" };
+  const title = typeof input?.title === "string" ? input.title.trim() : "";
+  if (title.length > CHANNEL_TITLE_MAX) return { error: "title too long" };
+  const body = typeof input?.body === "string" ? input.body : "";
+  if (!body.trim()) return { error: "need body" };
+  if (body.length > CHANNEL_BODY_MAX) return { error: "body too long" };
+  if (input?.invite !== undefined && !Array.isArray(input.invite))
+    return { error: "invite must be an array" };
+  const invite = channelInviteRecipients(input?.invite);
+  if (invite.length > CHANNEL_INVITE_MAX) return { error: "too many invites" };
+  const rootBody = title ? `${title}\n${body}` : body;
+  return { name, title, body, rootBody, invite,
+    root: { agent: CHANNEL_SPEAKER_AGENT, channel: name, body: rootBody } };
+}
+// 串内回复入参组装：非法回 {error}；合法回 {name, thread, body, send}，
+// send 为 bus_send 参数（agent console、channel 即频道名、threadId 指串号）。
+function buildChannelReplyParams(name, threadId, body) {
+  if (!channelNameOk(name)) return { error: "need channel name" };
+  const id = channelThreadIdOk(threadId);
+  if (!id) return { error: "need thread id" };
+  const text = typeof body === "string" ? body : "";
+  if (!text.trim()) return { error: "need body" };
+  if (text.length > CHANNEL_BODY_MAX) return { error: "body too long" };
+  return { name, thread: id, body: text,
+    send: { agent: CHANNEL_SPEAKER_AGENT, channel: name, threadId: id, body: text } };
+}
+// bus_send 成功返回值取新消息 id：{id} 为主，兼容 {message:{id}} 与
+// {messageId}；取不到回 null（调用方按写回失败处理）。
+function extractSentMessageId(res) {
+  const id = res?.id ?? res?.message?.id ?? res?.messageId;
+  const n = Number(id);
+  return Number.isFinite(n) && Math.floor(n) >= 1 ? Math.floor(n) : null;
+}
+// GET /api/channels 编排：bus_channels 读回后转任务书形状；中转失败抛错
+// （路由层回 502）。bus 参数默认 busCall，测试可传桩 bus。
+async function listChannels(bus = busCall) {
+  const res = await bus("bus_channels", { agent: CONSOLE_AGENT });
+  return parseChannelsResponse(res);
+}
+// GET /api/channel 编排：非法入参回 {error, status:400}；串不存在
+// （bus_thread 报 message not found、或串为空、或根消息不在该频道）
+// 回 {error, status:404}；其他中转失败抛错（路由层回 502）。
+async function readChannelThread(name, thread, bus = busCall) {
+  const id = channelThreadIdOk(thread);
+  if (!channelNameOk(name) || !id) return { error: "bad channel or thread", status: 400 };
+  let res;
+  try {
+    res = await bus("bus_thread", { agent: CONSOLE_AGENT, id });
+  } catch (e) {
+    if (/message not found/i.test(e?.message || "")) return { error: "thread not found", status: 404 };
+    throw e;
+  }
+  const view = buildChannelThreadView(name, id, res);
+  if (!view) return { error: "thread not found", status: 404 };
+  return view;
+}
+// POST /api/channel/send 编排：先发根消息取串号（bus_send 未返回 id
+// 时抛错，路由层回 502，不发邀请）；再按 invite 名单每人直发一条邀请
+// 消息（带频道名与串号）；单人邀请失败只记进 inviteFailed，不中断其余
+// 人、不推翻已建的串。成功回 {ok, threadId, invited, inviteFailed}。
+async function sendChannelThread(input, bus = busCall) {
+  const p = buildChannelSendParams(input);
+  if (p.error) return { error: p.error, status: 400 };
+  const sent = await bus("bus_send", p.root);
+  const threadId = extractSentMessageId(sent);
+  if (!threadId) throw new Error("bus_send returned no message id");
+  const inviteFailed = [];
+  let invited = 0;
+  for (const member of p.invite) {
+    try {
+      await bus("bus_send", { agent: CHANNEL_SPEAKER_AGENT, to: member,
+        body: buildChannelInviteBody(p.name, threadId, p.title) });
+      invited++;
+    } catch { inviteFailed.push(member); }
+  }
+  return { ok: true, threadId, invited, inviteFailed };
+}
+// POST /api/channel/:name/thread/:id/reply 编排：先读串确认存在
+// （不存在回 404，不发消息）；再以 chovy 身份在串内追发回复。
+async function replyChannelThread(name, thread, body, bus = busCall) {
+  const p = buildChannelReplyParams(name, thread, body);
+  if (p.error) return { error: p.error, status: 400 };
+  const view = await readChannelThread(name, p.thread, bus);
+  if (view.error) return view;
+  await bus("bus_send", p.send);
+  return { ok: true };
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -3725,6 +3909,67 @@ const server = http.createServer((req, res) => {
     messages = messages.slice(0, limit);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ messages }));
+    return;
+  }
+  // 频道讨论（任务 #711）：GET /api/channels 列全部频道与消息数；
+  // GET /api/channel?name=<频道名>&thread=<串号> 读整串（时间顺序完整呈现）；
+  // POST /api/channel/send 发新串（新名即新频道，invite 成员各直发一条邀请）；
+  // POST /api/channel/:name/thread/:id/reply 在已有串里追发回复。
+  // 发言身份为总管 chovy（见 CHANNEL_SPEAKER_AGENT）；中转失败回 502，
+  // 串不存在回 404，入参非法回 400。
+  if (url.pathname === "/api/channels" && req.method === "GET") {
+    listChannels().then((r) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    }).catch((e) => {
+      console.error("channels failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "channels unavailable" }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/channel" && req.method === "GET") {
+    const name = url.searchParams.get("name") || "";
+    const thread = url.searchParams.get("thread") || "";
+    readChannelThread(name, thread).then((r) => {
+      if (r.error) { res.writeHead(r.status || 400); return res.end(JSON.stringify({ error: r.error })); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    }).catch((e) => {
+      console.error("channel read failed:", e.message);
+      res.writeHead(502); res.end(JSON.stringify({ error: "channel unavailable" }));
+    });
+    return;
+  }
+  if (url.pathname === "/api/channel/send" && req.method === "POST") {
+    readJsonBody(req, res, 100000, async (input) => {
+      try {
+        const r = await sendChannelThread(input);
+        if (r.error) { res.writeHead(r.status || 400); return res.end(JSON.stringify({ error: r.error })); }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(r));
+      } catch (e) {
+        console.error("channel send failed:", e.message);
+        res.writeHead(502); res.end(JSON.stringify({ error: "channel send failed" }));
+      }
+    });
+    return;
+  }
+  const channelReplyMatch = url.pathname.match(/^\/api\/channel\/([^/]+)\/thread\/([^/]+)\/reply$/);
+  if (channelReplyMatch && req.method === "POST") {
+    let name = "";
+    try { name = decodeURIComponent(channelReplyMatch[1]); } catch { name = ""; }
+    const thread = channelReplyMatch[2];
+    readJsonBody(req, res, 100000, async (input) => {
+      try {
+        const r = await replyChannelThread(name, thread, input?.body);
+        if (r.error) { res.writeHead(r.status || 400); return res.end(JSON.stringify({ error: r.error })); }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(r));
+      } catch (e) {
+        console.error("channel reply failed:", e.message);
+        res.writeHead(502); res.end(JSON.stringify({ error: "channel reply failed" }));
+      }
+    });
     return;
   }
   // 导出报表（任务 #263）：week 缺省本周，format 缺省 json；非法回 400。
@@ -4744,6 +4989,12 @@ export { buildReview, buildReviewFromData, buildReviewLive };
 // tests/test_console_gate_release.mjs 导入断言。
 export { HIGH_RISK_MARK, isHighRiskTask, hasGateReleaseComment,
   buildGateListFromData, buildGateList, buildGateListLive, readGateReleases };
+// 任务 #711：导出频道讨论纯函数与编排供 tests/test_console_channels.mjs
+// 导入断言；其余导出与 v81 相同。
+export { CHANNEL_SPEAKER_AGENT, parseChannelsResponse, buildChannelThreadView,
+  buildChannelSendParams, channelInviteRecipients, buildChannelInviteBody,
+  buildChannelReplyParams, extractSentMessageId, listChannels,
+  readChannelThread, sendChannelThread, replyChannelThread };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
