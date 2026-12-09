@@ -105,7 +105,7 @@ class ArgGuardTest(unittest.TestCase):
         except SystemExit as ex:
             msg = str(ex)
         self.assertIn(
-            "fleet_send.py task [--force] [--deliverables <路径,...>] "
+            "fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] "
             "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
             "[--refresh-baseline] <成员> <标题> <正文>", msg)
         self.assertIn("必须写在成员名之前", msg)
@@ -158,7 +158,7 @@ class ArgGuardTest(unittest.TestCase):
             code, out = self.run_main(argv)
             self.assertEqual(code, 0)
             self.assertIn(
-                "fleet_send.py task [--force] [--deliverables <路径,...>] "
+                "fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] "
                 "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
                 "[--refresh-baseline] <成员> <标题> <正文>", out)
             self.assertIn("必须写在成员名之前", out)

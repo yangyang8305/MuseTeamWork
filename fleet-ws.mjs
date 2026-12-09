@@ -7,6 +7,7 @@
 //   PUT    /files/<rel path>    -> write raw body (creates dirs)
 //   DELETE /files/<rel path>    -> delete file
 //   GET    /versions?path=<rel> -> JSON [{name, mtime, size}] of kept old versions
+//          （即使原文件已被 DELETE，仍列出 .versions/ 里保留的旧版，见任务 #305 修法 (a)）
 //   GET    /version?path=<rel>&name=<version file> -> raw bytes of one old version
 // Versioning: PUT over an existing file first snapshots the old content
 // into a ".versions/" subdir next to the file, named
@@ -131,7 +132,12 @@ const server = http.createServer((req, res) => {
     const rel = url.searchParams.get("path") || "";
     const p = resolveSafe(rel);
     if (!p) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
-    const versions = fs.existsSync(p) && fs.statSync(p).isFile() ? listVersions(p) : [];
+    // 任务 #305 修法 (a)：/versions 不判原文件是否存在，只按 .versions/ 目录列出。
+    // 删文件后旧版仍留在磁盘 .versions/ 里，理应仍可查、仍可经 /version 取回；
+    // 旧写法（文件不存在即返回 []）等于把旧版埋掉。未选 (b)：DELETE 一并删
+    // .versions/ 会销毁可恢复的数据，且改变 DELETE 语义；(a) 是最小改动，
+    // DELETE 行为不变，从未存在过的文件仍返回空列表（无 .versions/ 目录）。
+    const versions = listVersions(p);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(versions));
   }

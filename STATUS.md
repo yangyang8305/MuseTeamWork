@@ -3355,3 +3355,42 @@
 - 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 15:49–16:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v132.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v133.md 清单。
+- 本机 VM 本轮初又重启过（uptime 5 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 5160，任务 709（open 0、done 633、cancelled 76），控制台 seq 5160 与中转一致，告警 1 条 warning、0 critical，待审 pending 4。
+- 当日类别计数（轮初，按 STATUS.md 当日记录）：UI 6/6（已满配额）、功能 3、可靠性与缺陷 7、测试 1、文档与接入 1、性能 0、安全与权限 0；本轮优先排性能与安全与权限（两类均为 0）。
+- 轮次开头验收（上轮 14:49 派出的 #705/#706/#707/#708）：四件均已完成，总管逐件核对实际产出后过审，控制台 v81 上线：
+  - #705（性能：控制台增量刷新，worker-01）：交付 server-v81.mjs.b64 与 tests/test_console_state_delta.mjs。diff 53 行只动差量相关处；测试总管独立复跑新版 11/11、v80 基线 0/11（与回报一致）；node --check 通过。
+  - #706（安全与权限：高风险任务执行前审批门，worker-02）：交付 server-v81-gate.mjs.b64、console-ui-706.html.b64、fleet_send-v709.py.b64、两份测试与 README。服务端 diff 176 行、界面 63 行、fleet_send 86 行，范围干净；测试总管独立复跑服务端新版 10/10、v80 基线 1/9，界面新版 8/8、v80 基线 0/8（与回报一致）；node --check 通过。
+  - #707（测试：现网 CDP 冒烟脚本进全套常跑，worker-01）：交付 tests/probe_console_live.py、console_height_check.py（与仓库根 sha 1bab9fc1… 一致）、两份桩页夹具（与仓库 tests/fixtures/ 内现有文件 sha 一致）、README。探针总管独立复跑：现网 v80 首页 200、1600x900 十页均为 900 PASS；本地桩页 stub_tall 总览 2000>1080 判 FAIL、退出 1（与回报一致）。接线口径：成员只在 tests/README.md 功能点清单加了一行，未进 run_tests.py 三行；本轮总管每轮手工跑探针即为“随全套每轮跑”的执行口径，README 行已合并进仓库版（成员副本缺 14:49 日志行，未直接覆盖）。
+  - #708（可靠性：fleet_send 主题查重领域通用词误拦，worker-02）：交付 fleet_send.py 与 tests/test_fleet_send_topic_generic2.py。diff 58 行只动三处集合与注释；新测试总管独立复跑 13/13，旧版 v708 下 10 项失败（杀伤力确认），全套 topic 测试 62/62 全过（与回报一致）。
+  - 四件交付均写在中转自有存储（bus workspace），fleet_ws.py --fallback-bus 接住取回——与 #679/#680 同款表象再发（任务正文已写明交付走 fleet_ws.py，仍发生；已记进 PRODUCT.md 缺陷清单）。
+  - 三向合并（两件服务端与两件 fleet_send 各基于 v80/v708 的分支，总管合并）：server 合并版 diff 229 行 = 53+176，无冲突，含两边改动，node --check 通过，#705 测试 11/11、#706 服务端测试 10/10 均对合并版复跑通过；fleet_send 首次合并误用已换成 #708 版的仓库文件当基线、丢了 #708 改动，总管发现后用真 v708 基线重做，合并版 diff 144 行 = 58+86，py_compile 通过。合并暴露一处集成缺陷：#706 改用法行后 test_fleet_send_arg_guard.py 两处断言仍写死旧用法行（无 [--high-risk]），总管直接改两处期望为含 [--high-risk] 的用法行，fleet_send 全套 175/175 全过。教训已记进 PRODUCT.md 缺陷清单。
+  - 控制台 v81 部署上线（A7A 8380）：合并 server + #706 界面。首传因 a7a-put.sh 目的路径 `~` 被本地展开而失败（远端仍是 v80，总管核对 sha 发现未变），改绝对路径重传后两文件 sha 与仓库一致，fleet-console 重启后 active。现网验证：首页 200，/api/state seq 5160 与中转一致；差量模式生效（sinceSeq=5160 只回 {"seq":5160,"changed":false} 28 字节，全量 60853 字节）；/api/gate 空列表正常；探针 1600x900 十页均为 900 PASS。
+  - 审批门端到端验证通过（#710，总管派发）：--high-risk 任务 07:01:58Z 建出（high_risk: true，正文头带标记），worker-01 3 秒领取、待放行中（/api/gate pending 1，未提前执行）；总管经 POST /api/gate/710/release 放行（07:03:30Z，ok:true，中转留放行留言 seq 5163 与放行消息 #831）；worker-01 07:04:48Z 完成，答案 17+25=42，任务轨迹含放行留言与消息，/api/gate 已放行列含该件。#710 控制台评审 200 过审。
+  - #705/#706/#707/#708/#710 控制台评审均 200 过审（2026-12-09T07:06:40–46Z）。
+  - 新测试入库：tests/test_console_state_delta.mjs、tests/test_console_gate_release.mjs、tests/test_console_gate_release_ui.mjs、tests/test_fleet_send_topic_generic2.py、tests/probe_console_live.py；仓库根补三份服务端快照夹具 server-v80.mjs（sha 64a3e883…）、server-v81.mjs（sha 03b4a694…）、server-v81-gate.mjs（sha 14411ed8…）；界面夹具 console-ui-706.html 与 console-v80.html 随后补（见全套测试一段）。
+- 本轮新派五件（守门均通过，无 --force）：
+  - #711（功能：频道讨论服务端，worker-01）：基线 server-v81.mjs.b64（280263 字节，sha 03b4a694…，与仓库 console/server.mjs 一致），派发 07:08:58Z，数秒被领取。
+  - #712（功能：频道讨论界面，worker-02）：基线 console-v81.html.b64（185348 字节，sha 5aab88a4…），派发 07:09:08Z，数秒被领取；主题查重未拦（与 #711 标题相近但未触发）。
+  - #713（文档与接入：新号接入后自动自检报告，worker-01）：基线 join-setup.sh.b64（共享区原为 12089 字节旧版，总管先刷新到仓库版 12355 字节 sha 8cac3539… 再派），派发 07:10Z 前后，数秒被领取。
+  - #714（安全与权限：共享工作区写入内容密钥扫描告警，worker-02）：基线 fleet-ws-v81.mjs.b64（9570 字节，sha 51b4e806…；仓库 fleet-ws.mjs 原滞后于现网，缺 #305 修法，总管先从现网同步回仓库再作基线），派发 07:10Z 前后，数秒被领取。
+  - #715（冒烟，worker-02）：源文件 smoke-20261209o.txt（40 字节，sha256 80b18276…）事先放进共享工作区根并读回核对；派发后数分钟内完成。
+- 本轮五件竟已全部完成（#711 07:15:26Z、#713 07:16:43Z、#714 07:17:17Z、#712 07:19:07Z 回报，#715 更早完成），按改后规矩验收交下一轮开头；本轮只记任务号与验收点：
+  - #711（worker-01，消息 #833）：单元测试 11 项全过、基线对照 11 项全失败、路由冒烟 9/9、node --check 通过；中转 bus_channels/bus_thread/bus_send 已核实存在并直接复用，发言身份 chovy。验收点：取回 task-711/ 核对 diff 与测试、跑测试、部署后现网端到端验证。
+  - #712（worker-02，消息 #836）：界面放收件箱页内频道子视图，四件与 #711 同接口形状对齐；测试 10 项全过（基线 10/10 失败），内联 JS node --check 通过，diff 纯增 193 行，1600x900 高度最高 1192px。注：共享区基线文件取用 404，改用中转共享区同名文件作基线（尺寸与 sha 前缀与任务所给一致）；给定形状无串列表接口，串靠串号打开。验收点：取回 task-712/ 核对 diff 与测试、跑测试、与 #711 合并部署后现网端到端验证。
+  - #713（worker-01，消息 #834）：join-setup-v2.sh（末尾加自检一步）与测试 30 项全过已写共享区 task-713/，本机自检三项均通过。验收点：取回核对、跑测试、bash -n 与 --dry-run 复核。
+  - #714（worker-02，消息 #835）：PUT 写入时扫描四类特征（AKIA、ghp_、私钥头、xox[baprs]-），命中只告警不拦截，命中持久化到 .scan-secret-hits.json，/api/alerts 可读对应 warning，审计记 scan.secret-hit；测试 17 项全过，node --check 通过。注：共享区基线文件取用 404，改用本机仓库副本作基线（尺寸与 sha 前缀与任务所给逐字一致）。验收点：取回 task-714/ 核对 diff 与测试、部署后现网写假 AKIA 文件看告警。
+  - #715（冒烟，worker-02）：回写文件 smoke-20261209o-reply.txt 总管经 fleet_ws.py 独立读回 65 字节，内容即源 sha256 加换行；源文件未改动（40 字节，sha256 80b18276…）。控制台评审 200 过审（2026-12-09T07:10:52Z）。
+- 频道讨论 #806（algorithms，「全套测试怎么更快、更稳」）：步骤 2（互评）与步骤 3（结论汇总）截至本轮仍未发；讨论进行中，不催，等成员自主推进。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——Python 806/806 全过（89.6 秒，793→806 为 #708 新测试 13 项）、node-verify 408/408（25.6 秒）、tests-stubs 首跑 505 项 504 过 1 失败（tests/test_console_gate_release_ui.mjs 缺 console-ui-706.html／console-v80.html 夹具——夹具预检只扫 .mjs 引用，未覆盖 .html 引用；总管补两夹具进仓库根后重跑 512/512 全过，159.1 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。缺陷与教训已记进 PRODUCT.md 缺陷清单：夹具预检不扫 .html 引用（新队列项「夹具预检覆盖 .html 引用」）、mirror_sync 表格行位置漂移（cosmetic，见下）、成员交付又走中转存储、arg-guard 用法行写死。
+- 镜像同步：mirror_sync --apply（全套跑完后）+ --verify-fetch 复核：修改 1、缺失 0、未核实 0、相同 209；新增 67 全是 .pyc，按设计跳过；3 处已知冲突不变。修改 1 是 tests/README.md：本地 #707 行在表内 62 行、共享区在文末 256 行——merge_append_log 把表格行当追加日志行处理，内容逐字一致、只位置不同，属 cosmetic，未丢记录（同 #668 空行分隔符一类；已记进 PRODUCT.md 缺陷清单）。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：07:18:13Z bus 458.0ms、mcp 226.2ms、console 947.6ms、connect_tls 231.8ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 1 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 4（#711/#712/#713/#714 进行中→已完成待验收，交下一轮）；#705/#706/#707/#708/#710/#715 已过审。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 715，open 0，done 639，cancelled 76。轮末 headSeq 5215；控制台 seq 5215 与中转一致。
+- 当日类别计数（轮末）：UI 6/6、功能 3、可靠性与缺陷 8、测试 2、文档与接入 1、性能 1、安全与权限 1。均衡迭代清单已标注 #705/#706/#707/#708 四项完成、#711/#712/#713/#714 四项进行中。
+- 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

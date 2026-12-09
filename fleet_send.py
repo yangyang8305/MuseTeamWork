@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
-  fleet_send.py task [--force] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] <assignee> <title> <body...>
-  选项（--force、--deliverables）必须写在成员名之前；成员名之后
+  fleet_send.py task [--force] [--high-risk] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] <assignee> <title> <body...>
+  选项（--force、--high-risk、--deliverables）必须写在成员名之前；成员名之后
   出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
   （任务 #628：#623 事故——位置参数之后的 --title/--body 被静默
   当成标题与正文建出畸形任务）。
+  任务 #706：--high-risk 高风险任务执行前审批门——建任务时在正文头加
+  「【高风险·待放行】」标记（只放正文，不放标题，避免 300 字截断丢标记）；
+  控制台服务端以正文开头带该标记判定待放行任务，未放行前成员不得执行，
+  放行走控制台 GET /api/gate 与 POST /api/gate/:id/release。
   --deliverables 可重复，值是拟交付的仓库相对路径；派发前查重，
   已存在则拒绝建任务（exit 6），--force 可越过。
   任务 #571：交付文件名查重之外再加一层标题/主题查重：从标题提
@@ -116,7 +120,24 @@
   test_fleet_send_dupcheck.py 断言 --force 不调
   list_shared_files），把命中摘要写进派发日志的 topic_check
   字段；查重读不到时记 error 不阻塞 --force 派发。非 --force
-  时读不到仍 fail closed（exit 1）不变。"""
+  时读不到仍 fail closed（exit 1）不变。
+  任务 #708：主题查重领域通用词误拦（修法 a，扩 TOPIC_GENERIC_
+  TERMS）——#698 只收了 ui/usage/member/agent 四组通用词；#701
+  标题「UI：总览页告警摘要区只留最高等级＋计数，其余折叠」仍
+  被拦，命中全是 alert/overview/告警/总览/计数这类单领域通用
+  词（共享区 69 个文件名含 alert、19 个含 overview，近 30 天
+  #245/#246/#213 等只含 alert/告警，无一是“总览页告警摘要折
+  叠”本身）。修法：告警/总览/计数/摘要（中英三方写法，计数→
+  count、摘要→summary 为本轮新补同义词映射）扩进
+  TOPIC_GENERIC_TERMS，不单独构成命中；折叠/collapse 是区分
+  动作，不进通用集、只补同义词映射以便分词切出干净主题词、
+  改述重复仍能撞上。未选修法 (b)（须含 ≥2 个不同非通用概念，
+  或单主题词命中须是核心词）：那会改动所有主题的命中语义、
+  可能漏拦真重复——#698 已因同款理由否决过多词相交口径，且
+  本轮误拦纯属通用词表缺词，补表即够。extract_topic_words 与
+  _topic_match_is_hit 不动；只改 TOPIC_SYNONYMS、
+  TOPIC_GENERIC_TERMS、TOPIC_STOPWORDS 三处集合与相关注释。
+  不动用量／在岗／停派三道守门与 exit 码。"""
 import base64
 import hashlib
 import json
@@ -229,6 +250,22 @@ def pause_guard(assignee):
 
 
 TITLE_MAX_LEN = 300  # 中转任务标题上限（任务 #363 补充第 7 点，单位：字/字符）
+
+# 任务 #706：高风险任务标记（审批门）。只放正文头，不放标题，
+# 避免 300 字截断丢标记；控制台服务端以正文开头带该标记判定待放行任务。
+HIGH_RISK_MARK = "【高风险·待放行】"
+
+
+def mark_high_risk_body(body):
+    """--high-risk 打标（任务 #706）：在正文头加标记，空正文时正文即标记。
+
+    在标题截断（prepare_title_body）之后调用：截断可能把「完整标题」
+    追加进正文开头，打标放最后一步才能保证标记始终在正文最开头，
+    服务端 startsWith 判定才命中。已带标记的正文不再重复加。
+    """
+    if body.startswith(HIGH_RISK_MARK):
+        return body
+    return f"{HIGH_RISK_MARK}\n\n{body}" if body else HIGH_RISK_MARK
 
 
 def prepare_title_body(title, body):
@@ -523,6 +560,11 @@ TOPIC_STOPWORDS = {
     # 那会改动所有主题的命中语义、可能漏拦真重复，停用词只收
     # 一个通用词、改动最小，与 #571 的“测试”/test 同款。
     "自动",
+    # “其余”太通用：任务 #708 补“折叠”进同义词表后，分词会把
+    # “其余折叠”切成“其余”+“折叠”；“其余”本身是泛指词，单
+    # 凭它会误撞一切含“其余”的标题，收进停用词、只留“折叠”
+    # 定位主题。
+    "其余",
 }
 # 中文主题词到英文同义词：仓库文件名与 docstring 多为英文，
 # 没有这张表中文标题永远撞不上英文文件名（#567 的教训）。
@@ -539,6 +581,12 @@ TOPIC_SYNONYMS = {
     "停派": {"pause"}, "回写": {"writeback"}, "诊断": {"diagnostic"},
     "快照": {"snapshot"}, "心跳": {"heartbeat"}, "时间线": {"timeline"},
     "详情页": {"detail"}, "总览": {"overview"}, "轮次": {"round"},
+    # 任务 #708：计数/摘要是 #701 标题里的领域通用词（见下
+    # TOPIC_GENERIC_TERMS），折叠是区分动作（非通用）。三词
+    # 本轮新进同义词表：分词切出干净主题词（否则“计数”虽能切
+    # 出、“摘要”却埋进长词、“折叠”埋进“其余折叠”），改述重
+    # 复仍能撞上折叠/collapse。
+    "计数": {"count"}, "摘要": {"summary"}, "折叠": {"collapse"},
     "自查": {"selfcheck"}, "定位": {"locate"}, "根因": {"rootcause"},
     "去重": {"dedupe"}, "预检": {"precheck"}, "静默": {"silent"},
     "历史": {"history"}, "曲线": {"curve"}, "导出": {"export"},
@@ -575,10 +623,22 @@ TOPIC_GENERIC_EN = {
 # 定与命中摘要，只是不再单独（无论单用还是多词通用组合）构成
 # 命中。界面→{ui, frontend}、用量→{usage}、成员→{member, agent}
 # 均出自 TOPIC_SYNONYMS，收齐三方写法。
+# 任务 #708（选修法 a，见模块头）：告警/总览领域通用词扩进本
+# 集——告警→{alert}、总览→{overview} 均出自 TOPIC_SYNONYMS；
+# 计数→{count}、摘要→{summary} 是本轮新补的同义词映射，收齐
+# 三方写法。背景：#701 首派标题「UI：总览页告警摘要区只留最
+# 高等级＋计数，其余折叠」被拦，命中全是 alert/overview/告警/
+# 总览/计数这类单领域通用词（共享区 69 个文件名含 alert、19 个
+# 含 overview，近 30 天 #245/#246/#213 等只含 alert/告警，无
+# 一是“总览页告警摘要折叠”本身）。折叠/collapse 是区分动作，
+# 不进本集。未选修法 (b)（须 ≥2 个不同非通用概念）：那会改动
+# 所有主题的命中语义、可能漏拦真重复（#698 同款理由）。
 TOPIC_GENERIC_TERMS = {
     "ui", "frontend", "界面",
     "usage", "用量",
     "member", "agent", "成员",
+    "alert", "overview", "告警", "总览",
+    "count", "计数", "summary", "摘要",
 }
 
 
@@ -752,7 +812,8 @@ def check_topic_repo(topic_terms, work_root, shared_names,
     文件的文件名集合：改脚本本身时仓库里那个同名脚本是被改对象、
     不是重复实现，不算命中（否则 #571 这类改脚本任务会被自己的
     检查拦住）。任务 #698：只含通用主题词（ui/usage/member/agent
-    及其同义词映射）的匹配不构成命中，须至少含一个非通用主题词。
+    及其同义词映射；#708 再加 alert/overview/告警/总览/计数/摘要
+    领域通用词）的匹配不构成命中，须至少含一个非通用主题词。
     返回 [(path, location, sorted(matched_terms))]。"""
     return [c for c in _topic_repo_candidates(
         topic_terms, work_root, shared_names, exclude_basenames)
@@ -809,7 +870,8 @@ def _topic_task_candidates(topic_terms, tasks):
 def check_topic_tasks(topic_terms, tasks):
     """纯函数：查近 30 天已派任务，标题主题词重合即命中。
     任务 #698：只含通用主题词（ui/usage/member/agent 及其同义
-    词映射）的匹配不构成命中，须至少含一个非通用主题词。
+    词映射；#708 再加 alert/overview/告警/总览/计数/摘要领域
+    通用词）的匹配不构成命中，须至少含一个非通用主题词。
     返回 [(id, title, sorted(matched_terms))]。"""
     return [c for c in _topic_task_candidates(topic_terms, tasks)
             if _topic_match_is_hit(c[2])]
@@ -1146,22 +1208,24 @@ def append_dispatch_log(record):
 # 务调用；--help 与各用法行写明正确格式与“选项必须在成员名之前”。
 USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
-  fleet_send.py task [--force] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>
+  fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>
   fleet_send.py --help
-选项（--force、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；成员名之后
+选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；成员名之后
 出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
+--high-risk（任务 #706）：高风险任务，在正文头加「【高风险·待放行】」标记（只放正文，不放标题），控制台审批门放行后成员方可执行。
 --baseline <共享区 .b64 文件名>：派发前核对基线新鲜度，共享区基线 .b64 解码后 sha256 与仓库当前
 同名文件不一致时拒绝建任务（exit 7）；基线名可带子路径（如 console/server-v71.mjs.b64 → console/server.mjs），
 裸名且仓库里有多个同名文件时按基线内容 sha256 消歧；--refresh-baseline 先把仓库最新版重放进共享区再派（须与
 --baseline 同用）。--local-path <仓库内相对路径>：显式指定基线对应的本地文件（如 console/server.mjs），须与
 --baseline 同用，只接受仓库内相对路径。"""
 TASK_USAGE = (
-    "用法：fleet_send.py task [--force] "
+    "用法：fleet_send.py task [--force] [--high-risk] "
     "[--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] "
     "[--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>\n"
-    "选项（--force、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；"
+    "选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；"
     "成员名之后出现的 --flag 不会被当作选项，"
     "标题或正文以 -- 开头时拒绝建任务；"
+    "--high-risk 在正文头加「【高风险·待放行】」标记（任务 #706 审批门）；"
     "--baseline 滞后时拒绝建任务（exit 7），"
     "--refresh-baseline 与 --local-path 须与 --baseline 同用。")
 
@@ -1170,7 +1234,7 @@ def parse_task_args(args):
     """解析 task 子命令参数，返回 TaskArgs（5 元组，与旧调用兼容：
     (force, deliverables, assignee, title, body)，另带 .baseline
     、.refresh_baseline 属性，任务 #659；.local_path 属性，任务
-    #665）。
+    #665；.high_risk 属性，任务 #706）。
 
     用法错误时 raise SystemExit（exit 非零），并打印正确用法；
     其中标题或正文以 -- 开头时直接拒绝，绝不继续建任务。
@@ -1183,10 +1247,14 @@ def parse_task_args(args):
     baseline = None
     refresh_baseline = False
     local_path = None
+    high_risk = False
     while args and args[0].startswith("--"):
         flag = args[0]
         if flag == "--force":
             force = True
+            args = args[1:]
+        elif flag == "--high-risk":
+            high_risk = True
             args = args[1:]
         elif flag == "--deliverables":
             if len(args) < 2:
@@ -1253,7 +1321,7 @@ def parse_task_args(args):
             f"{TASK_USAGE}")
     return TaskArgs(force, deliverables, assignee, title, body,
                     baseline=baseline, refresh_baseline=refresh_baseline,
-                    local_path=local_path)
+                    local_path=local_path, high_risk=high_risk)
 
 
 class TaskArgs(tuple):
@@ -1261,15 +1329,18 @@ class TaskArgs(tuple):
     (force, deliverables, assignee, title, body)，保持旧测试的
     5 元组解包兼容，另带 .baseline（共享区 .b64 文件名或 None）
     、.refresh_baseline（bool）两个属性；任务 #665 再加
-    .local_path（--local-path 显式指定的仓库内相对路径或 None）。"""
+    .local_path（--local-path 显式指定的仓库内相对路径或 None）；
+    任务 #706 再加 .high_risk（--high-risk 是否给出，bool）。"""
 
     def __new__(cls, force, deliverables, assignee, title, body,
-                baseline=None, refresh_baseline=False, local_path=None):
+                baseline=None, refresh_baseline=False, local_path=None,
+                high_risk=False):
         self = super().__new__(
             cls, (force, deliverables, assignee, title, body))
         self.baseline = baseline
         self.refresh_baseline = refresh_baseline
         self.local_path = local_path
+        self.high_risk = high_risk
         return self
 
 
@@ -1290,6 +1361,7 @@ def main(argv):
         baseline = parsed.baseline
         refresh_baseline_flag = parsed.refresh_baseline
         local_path = parsed.local_path
+        high_risk = parsed.high_risk
         blocked, info = usage_guard(assignee)
         if blocked and not force:
             print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
@@ -1494,6 +1566,13 @@ def main(argv):
             title_info["title_warning"] = (
                 f"警告：标题共 {orig_title_len} 字，超 300 字上限，"
                 f"已截断到 {TITLE_MAX_LEN} 字；完整标题已追加进正文开头")
+        # 任务 #706：--high-risk 打标。放在标题截断之后调用
+        # （mark_high_risk_body）：截断可能把「完整标题」追加进正文
+        # 开头，打标放最后一步才能保证标记始终在正文最开头；只放
+        # 正文，不放标题。未给 --high-risk 时正文原样不动。
+        if high_risk:
+            body = mark_high_risk_body(body)
+            title_info["high_risk"] = True
         # 任务 #573：派发调用经 create_task，超时/响应丢失时自动
         # 读回确认（已建出则正常退出不重复建，未建出/读回失败则
         # exit 1）。守门与标题截断均在上方、保持不变。
@@ -1527,6 +1606,7 @@ def main(argv):
             "command": "task",
             "args": {"assignee": assignee, "title": title,
                      "title_truncated": title_truncated,
+                     "high_risk": high_risk,
                      "body": body, "deliverables": deliverables,
                      "baseline": baseline,
                      "local_path": local_path,

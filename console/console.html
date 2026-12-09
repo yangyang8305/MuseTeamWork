@@ -496,6 +496,10 @@ canvas.chart{width:100%;display:block}
               <button class="btn btn--small" id="rv-bulk-note-cancel">取消</button>
             </div>
             <div id="review-pending">—</div>
+            <section id="rv-gate-section" style="margin-top:16px">
+              <h3 class="panel-title">待放行（<span id="rv-gate-count">0</span>）</h3>
+              <div id="review-gate">—</div>
+            </section>
             <div id="rv-od-note-box" style="display:none;margin-top:8px">
               <input id="rv-od-note" placeholder="待主人决定原因（必填）" style="min-width:280px">
               <button class="btn btn--small" id="rv-od-note-ok">确认标记</button>
@@ -2121,6 +2125,51 @@ function ownerDecisionItem(t){
     ${t.result ? `<div class="review-card__result" id="rres-${t.id}">${esc(t.result)}</div>` : ''}
     <div style="margin-top:8px"><button class="btn btn--small btn--ok" data-decide="approved" data-id="${t.id}">过审</button> <button class="btn btn--small btn--danger" data-decide="rejected" data-id="${t.id}">驳回</button></div></div>`;
 }
+/* ---------- 待审区待放行（高风险审批门） #706 ---------- */
+// 服务端由 #706 定义：GET /api/gate 返回 {pending, released, counts}；
+// POST /api/gate/:id/release {by} 放行。待放行 = 任务正文以
+// 「【高风险·待放行】」开头（fleet_send.py --high-risk 只在正文头打标，
+// 不放标题）。放行后服务端给该成员发中转消息「任务 #N 已放行，可以执行」
+// 并记审计 gate.released，同时在任务上留一条放行留言进 history。
+let gateData = null;
+function gateItem(t){
+  return `<div class="review-card">
+    <div class="review-card__head"><strong>#${t.id} ${esc(t.title)}</strong><span class="badge badge--warn">待放行</span><span class="text-dim">${esc(t.claimedBy || t.assignee || '')} · 创建 ${jst(t.createdAt)}</span><button class="link-button" data-tasklink="${t.id}">轨迹</button></div>
+    ${t.body ? `<div class="review-card__result">${esc(t.body)}</div>` : ''}
+    <div style="margin-top:8px"><button class="btn btn--small btn--ok" data-gate-release="${t.id}">放行</button></div></div>`;
+}
+function gateListHtml(list){
+  return list.length ? list.map(gateItem).join('') : '<span class="text-dim">暂无待放行任务</span>';
+}
+function reviewCountsText(){
+  const v = reviewData;
+  const od = ownerDecisionList().length;
+  const gate = gateData ? gateData.counts.pending : 0;
+  return `待审 ${v.counts.pending} · 待放行 ${gate} · 待主人决定 ${od} · 已过审 ${v.counts.approved} · 已驳回 ${v.counts.rejected}`;
+}
+function renderGate(){
+  if (!gateData) return;
+  $('rv-gate-count').textContent = gateData.counts.pending;
+  $('review-gate').innerHTML = gateListHtml(gateData.pending);
+  if (reviewData) $('review-counts').textContent = reviewCountsText();
+  document.querySelectorAll('[data-gate-release]').forEach(b => b.onclick = ev => { ev.stopPropagation(); releaseGate(Number(b.dataset.gateRelease)); });
+  document.querySelectorAll('#review-gate [data-tasklink]').forEach(a => a.onclick = ev => { ev.stopPropagation(); showTask(a.dataset.tasklink); });
+}
+async function loadGate(){
+  try {
+    const r = await fetch('/api/gate');
+    gateData = await r.json();
+    renderGate();
+  } catch (e) { $('review-gate').textContent = '读取失败：' + e.message; }
+}
+async function releaseGate(id){
+  if (!confirm(`放行任务 #${id}？放行后成员可以执行，放行消息会发给该成员。`)) return;
+  try {
+    const r = await fetch(`/api/gate/${id}/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: $('reviewer').value }) });
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+    await loadGate(); loadReview(true); refresh(); // 放行后待放行列与待审列、总览一起刷新
+  } catch (e) { alert('放行失败：' + e.message); }
+}
 /* ---------- 待审区批量操作 #437 ---------- */
 let bulkSelected = new Set(); // 已勾选的待审任务 id（跨页保留，成功后清除）
 function bulkVisibleIds(){
@@ -2199,7 +2248,7 @@ function renderReview(){
   if (!reviewData) return;
   const v = reviewData;
   const od = ownerDecisionList();
-  $('review-counts').textContent = `待审 ${v.counts.pending} · 待主人决定 ${od.length} · 已过审 ${v.counts.approved} · 已驳回 ${v.counts.rejected}`;
+  $('review-counts').textContent = reviewCountsText(); // 待审计数含待放行（#706）
   const bdg = $('review-bdg');
   bdg.textContent = v.counts.pending; // 待审计数只计 pending，不含待主人决定
   bdg.classList.toggle('is-zero', v.counts.pending === 0);
@@ -2810,7 +2859,7 @@ async function refresh(){
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
-    loadAlerts(); loadUsageSpike(); loadReview(false); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadUsageSpike(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
@@ -2835,7 +2884,7 @@ document.querySelectorAll('#out-filters .chip').forEach(b => b.onclick = () => {
   b.classList.add('is-on'); outKind = b.dataset.kind; loadOutputs();
 });
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();
+loadProjects(); loadOutputs(); loadReview(false); loadGate(); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();
 </script>
 </body>
 </html>

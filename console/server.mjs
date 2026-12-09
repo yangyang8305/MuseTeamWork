@@ -1,4 +1,16 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
+// 任务 #706：高风险任务执行前审批门（见 buildGateListFromData 与
+//   GET /api/gate、POST /api/gate/:id/release）。fleet_send.py --high-risk
+//   建任务时在正文头加「【高风险·待放行】」标记（只放正文，不放标题，
+//   避免 300 字截断丢标记）；正文以该标记开头的任务为待放行任务，
+//   未放行前成员不得执行。放行状态持久化在控制台目录 gate-releases.json
+//   （对象，键为任务号字符串，值为 {by, at}），读写方式与 reviews.json
+//   相同；放行后经 console 号给该成员发一条中转消息「任务 #N 已放行，
+//   可以执行」，并记审计 gate.released；放行记录同时进任务 history——
+//   中转没有直接追加 history 的接口，history 即任务 comments（见
+//   taskTimelineFromData），放行沿用改派/评审的 bus_comment_task 留言
+//   机制（首行「放行：」），留言去重判定与 #433 评审 verdict 首行同法。
+//   不动用量守门与自动改派逻辑，不改其他接口行为；不部署。
 // 任务 #240：新增任务模板接口（见 /api/templates，模板存 templates.json）。
 // 任务 #245：告警历史与静默（见 /api/alerts/history 与 /api/alerts/silence，
 //   历史存 alerts-history.json，静默存 alerts-silence.json）。
@@ -285,6 +297,7 @@ const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
 // clearedHow: "manual"}）；只存控制台目录，不写中转数据文件。
 const ALERTS_CLEARED_FILE = path.join(DIR, "alerts-cleared.json");
 const AUDIT_FILE = path.join(DIR, "audit.json");
+const GATE_RELEASES_FILE = process.env.FLEET_CONSOLE_GATE_RELEASES || path.join(DIR, "gate-releases.json"); // #706：测试可用环境变量指向桩 gate-releases.json，缺省与 v80 的 reviews.json 同款做法
 const AVATARS_DIR = path.join(DIR, "avatars");
 const AVATAR_MAX_BYTES = 512 * 1024; // 解码后头像上限 512KB（任务 #310）
 const AVATAR_MAX_BODY = 2 * 1024 * 1024; // 请求体上限：512KB 图片的 base64 约 700KB，留余量
@@ -445,6 +458,81 @@ function readReviews() {
 }
 function writeReviews(r) {
   fs.writeFileSync(REVIEWS_FILE, JSON.stringify(r, null, 2));
+}
+
+// 任务 #706：高风险任务执行前审批门——标记判定与放行状态读写。
+// isHighRiskTask：任务正文以「【高风险·待放行】」开头即为待放行任务
+// （fleet_send.py --high-risk 只在正文头加标记，标题不动）；正文
+// 缺失、非字符串或标记不在开头时一律不算待放行（标记在正文中间
+// 出现也不算，避免旧任务正文偶然提到标记被误拦）。
+// gate-releases.json：对象，键为任务号字符串，值为 {by, at}；
+// 文件不存在或内容无效时视为空对象（与 readReviews 同款容错）。
+// hasGateReleaseComment：任务 comments 里已有首行「放行：」的留言
+// 时视为已放行留言落地（与 #433 评审 verdict 首行判定同法），
+// 供放行写留言前去重与认领（留言已落地但本地记录丢失时补记）。
+const HIGH_RISK_MARK = "【高风险·待放行】";
+function isHighRiskTask(t) {
+  return !!(t && typeof t.body === "string" && t.body.startsWith(HIGH_RISK_MARK));
+}
+function readGateReleases() {
+  try {
+    const v = JSON.parse(fs.readFileSync(GATE_RELEASES_FILE, "utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+function writeGateReleases(r) {
+  fs.writeFileSync(GATE_RELEASES_FILE, JSON.stringify(r, null, 2));
+}
+function gateReleaseOf(releases, id) {
+  return releases[String(id)] || null;
+}
+const GATE_RELEASE_COMMENT_FIRST_LINE = "放行：";
+function hasGateReleaseComment(task) {
+  const comments = (task && task.comments) || [];
+  return comments.some((c) => {
+    const body = typeof c.body === "string" ? c.body : "";
+    return body.split("\n")[0].trim().startsWith(GATE_RELEASE_COMMENT_FIRST_LINE);
+  });
+}
+// buildGateListFromData(d)：纯函数，待放行列表（与 buildReviewFromData
+// 同款形状）。pending：正文带标记、状态 queued/claimed 且无放行记录
+// 的任务；released：正文带标记且已有放行记录的任务（不限状态，
+// 供界面核对放行结果）；counts 只计两列长度。单项 body 截到 300 字
+// （与评审列表 item 同款），releasedBy/releasedAt 取自本地记录。
+function buildGateListFromData(d) {
+  const releases = readGateReleases();
+  const item = (t) => {
+    const rel = gateReleaseOf(releases, t.id);
+    return { id: t.id, title: t.title, assignee: t.assignee, claimedBy: t.claimedBy || null,
+      status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt,
+      body: (t.body || "").slice(0, 300),
+      released: !!rel, releasedBy: rel ? rel.by : null, releasedAt: rel ? rel.at : null };
+  };
+  const pending = (d.tasks || []).filter((t) =>
+    (t.status === "queued" || t.status === "claimed")
+    && isHighRiskTask(t) && !gateReleaseOf(releases, t.id)).map(item);
+  const released = (d.tasks || []).filter((t) =>
+    isHighRiskTask(t) && gateReleaseOf(releases, t.id)).map(item);
+  return { pending, released,
+    counts: { pending: pending.length, released: released.length } };
+}
+function buildGateList() {
+  return buildGateListFromData(readData());
+}
+async function buildGateListLive() {
+  return buildGateListFromData(await readDataLive());
+}
+// fetchTaskForGate(id)：放行前实时读回任务（与 fetchTaskForReview 同法，
+// 走 bus_list_tasks、30 秒超时；读回失败返回 null，调用方按 502 处理，
+// 不按“任务不存在”误判）。返回任务记录或 null。
+async function fetchTaskForGate(id) {
+  try {
+    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT }, 30000);
+    const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];
+    return tasks.find((x) => Number(x.id) === Number(id)) || null;
+  } catch {
+    return null;
+  }
 }
 
 // 任务 #433：评审写回去重（2026-12-03 #423 事故）。
@@ -1781,6 +1869,35 @@ function buildState(urgencyFilter) {
 }
 async function buildStateLive(urgencyFilter) {
   return buildStateFromData(await readDataLive(), urgencyFilter);
+}
+
+// 任务 #705：控制台 /api/state 差量模式（客户端带上次 seq，无新事件只回小响应）。
+// parseSinceSeq：只接受非负整数（字符串 "3598" 与 "3598.0" 均可）；
+// 非数字、负数、非整数、空串均视为未带（null），调用方回全量。
+// buildStateDelta(sinceSeq, urgencyFilter)：
+//   sinceSeq 为 null → 与 buildState 逐字节一致的全量（不带 changed 字段）；
+//   sinceSeq >= 当前 seq → { seq, changed: false } 小响应（无新事件，或未来 seq）；
+//   sinceSeq < 当前 seq → 全量（含新增内容，一次刷新即见新任务）。
+// 小响应不含任何全量字段；差量命中时不构建全量。
+function parseSinceSeq(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+function buildStateDelta(sinceSeq, urgencyFilter) {
+  const d = readDataCached();
+  if (sinceSeq !== null && sinceSeq !== undefined && typeof d.seq === "number" && sinceSeq >= d.seq) {
+    return { seq: d.seq, changed: false };
+  }
+  return buildStateFromData(d, urgencyFilter);
+}
+async function buildStateDeltaLive(sinceSeq, urgencyFilter) {
+  const d = await readDataLive();
+  if (sinceSeq !== null && sinceSeq !== undefined && typeof d.seq === "number" && sinceSeq >= d.seq) {
+    return { seq: d.seq, changed: false };
+  }
+  return buildStateFromData(d, urgencyFilter);
 }
 
 // 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期、
@@ -3478,18 +3595,98 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // 任务 #706：高风险任务审批门——待放行列表。
+  // GET /api/gate：返回 {pending, released, counts}（见 buildGateListFromData）。
+  // 与 GET /api/review 同款实时分支：journal 比快照新时走 buildGateListLive，
+  // 实时失败时 readDataLive 已回落快照，此处再兜底一次同步 buildGateList。
+  // 只读，不记审计。
+  if (url.pathname === "/api/gate" && req.method === "GET") {
+    buildGateListLive().then((g) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(g));
+    }).catch(() => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(buildGateList()));
+    });
+    return;
+  }
+  // 任务 #706：高风险任务审批门——放行。
+  // POST /api/gate/:id/release，入参 {by}（by 缺失时默认“总管”，与审计同款）。
+  // 顺序：实时读回任务 → 校验（不存在 404；正文不带标记 400 not-high-risk；
+  // 已完成/已取消 400；已有本地放行记录时直接回 200 already，不重复动作）
+  // → 任务 comments 里无放行留言时先留言（bus_comment_task，首行「放行：」，
+  // 留言即任务 history，见文件头 #706；留言失败回 502，不记放行、不发消息）
+  // → 经 console 号给该成员（claimedBy 或 assignee）发一条中转消息
+  // 「任务 #N 已放行，可以执行」（bus_send；失败回 502，不记放行）
+  // → 写 gate-releases.json 并记审计 gate.released。
+  // 留言已落地但本地无记录时：认领该留言（不重复留言），仍发一次放行消息
+  // 再记本地记录与审计——放行消息正文本身是幂等的，重复一次无害；只有
+  // 本地记录已存在时才完全跳过（already）。不碰用量守门与自动改派。
+  {
+    const m = url.pathname.match(/^\/api\/gate\/(\d+)\/release$/);
+    if (m && req.method === "POST") {
+      const id = Number(m[1]);
+      readJsonBody(req, res, 10000, async (input) => {
+        const by = auditActor(input);
+        const task = await fetchTaskForGate(id);
+        if (!task) { res.writeHead(404); return res.end('{"error":"no task"}'); }
+        if (!isHighRiskTask(task)) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "not-high-risk",
+            reason: "任务正文不以【高风险·待放行】开头，不是待放行任务" }));
+        }
+        if (task.status === "done" || task.status === "cancelled") {
+          res.writeHead(400); return res.end('{"error":"task already finished"}');
+        }
+        const releases = readGateReleases();
+        const existing = gateReleaseOf(releases, id);
+        if (existing) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, already: true, id,
+            assignee: task.assignee, to: task.claimedBy || task.assignee,
+            by: existing.by, at: existing.at }));
+        }
+        const at = new Date().toISOString();
+        const to = task.claimedBy || task.assignee;
+        const adoptedComment = hasGateReleaseComment(task);
+        if (!adoptedComment) {
+          const comment = `放行：任务 #${id} 已放行，可以执行\n${by} ${at}\n高风险审批门放行，成员可以执行`;
+          try {
+            await busCall("bus_comment_task", { agent: CONSOLE_AGENT, id, body: comment });
+          } catch (e) {
+            console.error("gate release comment failed:", e.message);
+            res.writeHead(502); return res.end(JSON.stringify({ error: "gate release failed" }));
+          }
+        }
+        try {
+          await busCall("bus_send", { agent: CONSOLE_AGENT, to, body: `任务 #${id} 已放行，可以执行` });
+        } catch (e) {
+          console.error("gate release notify failed:", e.message);
+          res.writeHead(502); return res.end(JSON.stringify({ error: "gate release notify failed" }));
+        }
+        releases[String(id)] = { by, at };
+        writeGateReleases(releases);
+        appendAudit("gate.released", `task:${id}`,
+          `任务 #${id} 已放行${adoptedComment ? "（认领中转已有放行留言）" : ""}：${to} 可以执行`, by);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, id, assignee: task.assignee, to, by, at, adoptedComment }));
+      });
+      return;
+    }
+  }
   if (url.pathname === "/api/state") {
     const uf = url.searchParams.get("urgency");
-    // 任务 #634：journal 比快照新时 buildStateLive 走实时分支覆盖热字段；
-    // 实时失败时 readDataLive 已回落快照，此处再兜底一次同步 buildState，
-    // /api/state 返回形状不变。
-    buildStateLive(uf === "urgent" ? "urgent" : null).then((st) => {
-      appendHeartbeatSamples(st.agents, Date.now()); // 在岗采样（#284）：每次 /api/state 刷新记一笔
+    const sinceSeq = parseSinceSeq(url.searchParams.get("sinceSeq"));
+    // 任务 #705：差量模式——客户端带上次 seq，无新事件只回 { seq, changed: false }；
+    // 其余情况回全量（形状与原来一致）。实时失败时回落同步 buildStateDelta。
+    // 在岗采样（#284）：只在全量刷新时记一笔；差量小响应无 agents，不采样。
+    buildStateDeltaLive(sinceSeq, uf === "urgent" ? "urgent" : null).then((st) => {
+      if (st.agents) appendHeartbeatSamples(st.agents, Date.now());
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(st));
     }).catch(() => {
-      const st = buildState(uf === "urgent" ? "urgent" : null);
-      appendHeartbeatSamples(st.agents, Date.now());
+      const st = buildStateDelta(sinceSeq, uf === "urgent" ? "urgent" : null);
+      if (st.agents) appendHeartbeatSamples(st.agents, Date.now());
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(st));
     });
@@ -4535,7 +4732,7 @@ export { computeAlerts, buildAlerts, applyUsageAutoPause, sampleAlertsHistory, u
 // 任务 #554：导出 buildState 供 tests/test_console_state_slim.mjs 导入断言，
 // 以及缓存统计/清理；其余导出与 v59 相同。
 // 任务 #564：导出 relayFiles 列表/摘要/分页供 tests/test_console_state_relayfiles.mjs 断言。
-export { buildState, buildStateFromData, buildStateLive, readDataLive, journalIsNewer, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache,
+export { buildState, buildStateFromData, buildStateLive, buildStateDelta, buildStateDeltaLive, parseSinceSeq, readDataLive, journalIsNewer, readData, readReviews, readDataCached, stateSlimStats, clearStateSlimCache,
   relayFilesList, relayFilesSummary, relayFilesPage };
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
@@ -4543,6 +4740,10 @@ export { runUsageAutoNudge };
 export { runAutoReassign };
 // 任务 #664：导出评审列表实时分支供 tests/test_console_review_live.mjs 断言。
 export { buildReview, buildReviewFromData, buildReviewLive };
+// 任务 #706：导出审批门标记判定、列表与放行留言判定供
+// tests/test_console_gate_release.mjs 导入断言。
+export { HIGH_RISK_MARK, isHighRiskTask, hasGateReleaseComment,
+  buildGateListFromData, buildGateList, buildGateListLive, readGateReleases };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
