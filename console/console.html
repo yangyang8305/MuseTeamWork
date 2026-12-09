@@ -105,7 +105,14 @@ textarea{line-height:1.5}
 .badge--warn{background:var(--warn-bg);color:var(--warn-ink)}
 .badge--bad{background:var(--bad-bg);color:var(--bad-ink)}
 .badge--accent{background:var(--surface-2);color:var(--accent)}
-.meter{height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden;margin-top:4px}
+.meter{position:relative;height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden;margin-top:4px}
+/* #694 总览用量迷你条阈值刻度：80% 告警线（注意色）、95% 停派线（告警色）；1px 细线克制不加粗，线下小字标 80／95 */
+.meter__tick{position:absolute;top:0;bottom:0;width:1px}
+.meter__tick--warn{left:80%;background:var(--warn)}
+.meter__tick--stop{left:95%;background:var(--bad)}
+.meter-scale{position:relative;height:11px;margin-top:2px;font-size:9px;line-height:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.meter-scale>span{position:absolute;top:0;transform:translateX(-50%)}
+.meter-scale>span:last-child{transform:translateX(-100%)}
 .meter>i{display:block;height:100%;background:var(--accent)}
 
 /* ---------- 告警条与通知 ---------- */
@@ -737,6 +744,16 @@ function renderKpis(){
     `<div class="kpi-card"><div class="kpi-card__value">${c.done}</div><div class="kpi-card__label">已完成（累计）</div></div>` +
     `<div class="kpi-card"><div class="kpi-card__value">${c.cancelled}</div><div class="kpi-card__label">已取消（累计）</div></div>`;
 }
+/* #693 成员卡用量行数据时间：显示 asof 原文（用量行内小字、辅助色）；按
+   usageFreshness 口径（asof 开头 YYYY-MM-DD HH:MM，东京时间，超 24 小时过期）
+   加弱提示标记（复用现有 .badge--warn 琥珀色，不用大面积红色）；解析失败只显
+   原文、不加标记、不报错；week_pct 与用量条数值不动。 */
+function usageCardAsof(usage){
+  const asof = usage && usage.asof != null ? String(usage.asof) : '';
+  const shown = asof || '—';
+  const mark = usageFreshness(asof) === 'stale' ? ' <span class="badge badge--warn">数据过期</span>' : '';
+  return ` · 数据时间 ${esc(shown)}${mark}`;
+}
 function renderAgents(){
   $('agents').innerHTML = state.agents.map(a => {
     const usage = (state.usage.members || []).find(m => m.name === a.name);
@@ -748,7 +765,7 @@ function renderAgents(){
     return `<div class="member-card"><div class="member-card__head">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="member-card__name" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="badge ${a.present ? 'badge--ok' : 'badge--bad'}">${a.present ? '在岗' : '离线'}</span><span class="badge">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}</div>
       <div class="text-dim" style="margin-top:6px">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</div>
       <div class="member-card__tasks">${tasks}</div>
-      ${usage ? `<div class="text-dim" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i></div>` : ''}</div>`;
+      ${usage ? `<div class="text-dim" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
