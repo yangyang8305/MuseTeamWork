@@ -247,6 +247,10 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .template-card__row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
 .template-vars{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
 .template-var{font-size:13px;color:var(--text-2)}
+/* #730 模板派发前主题查重预检提示：放行／拦截／未就绪三态各一行，沿用现有
+   文字色 class，不引入新颜色；拦截行内含显式越过复选框。 */
+.template-topic{margin-top:8px;font-size:13px;overflow-wrap:anywhere}
+.template-topic__override{margin-left:8px;white-space:nowrap}
 .stack-form{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
 .stack-form textarea{min-height:72px;resize:vertical}
 
@@ -2877,6 +2881,12 @@ let tplVars = {};
 let tplProfiles = null;
 let tplPositions = null;
 let tplFilter = {};
+// 任务 #730：模板派发前主题查重预检（GET /api/topic-check，服务端见 #729）。
+// tplTopic[id] = {title, state:'checking'|'allow'|'block'|'unavailable', data?}
+// tplTopicOverride[id] = true 表示用户显式越过拦截（与 fleet_send --force 同口径）。
+let tplTopic = {};
+let tplTopicOverride = {};
+let tplTopicTimer = {};
 const TEMPLATE_VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 function templateVars(body){
   const names = [];
@@ -2886,6 +2896,88 @@ function templateVars(body){
 function missingTplVars(names, vals){
   const obj = vals !== null && typeof vals === 'object' ? vals : {};
   return names.filter(n => obj[n] === undefined || obj[n] === null || String(obj[n]).trim() === '');
+}
+// 任务 #730：模板标题代入占位符后的待派发标题（与服务端派发时同款 {{name}} 替换）。
+function tplSubstitutedTitle(t){
+  const vals = tplVars[t.id] || {};
+  return String(t.title || '').replace(TEMPLATE_VAR_RE, (m, n) => {
+    const v = vals[n];
+    return v === undefined || v === null ? '' : String(v);
+  });
+}
+// 任务 #730：把 /api/topic-check 200 响应拼成一行命中摘要。
+function topicCheckSummary(d){
+  const hits = [];
+  (d.task_hits || []).slice(0, 3).forEach(h => hits.push('#' + h.id));
+  (d.repo_hits || []).slice(0, 3).forEach(h => hits.push(h.path));
+  const first = (d.task_hits && d.task_hits[0]) || (d.repo_hits && d.repo_hits[0]) || null;
+  return {
+    total: (d.task_total || 0) + (d.repo_total || 0),
+    shown: hits.join('、'),
+    matched: first && first.matched ? first.matched.slice(0, 5).join('、') : '',
+  };
+}
+// 任务 #730：模板卡片内的预检提示行（放行／拦截／未就绪／待输入四态）。
+function tplTopicLineHtml(t){
+  const st = tplTopic[t.id];
+  const open = '<div class="template-topic" data-tpl-topic="' + t.id + '">';
+  if (!st) return open + '<span class="text-dim">输入标题后自动查重预检</span></div>';
+  if (st.state === 'checking') return open + '<span class="text-dim">查重预检中…</span></div>';
+  if (st.state === 'allow') return open + '<span class="text-ok">预检放行：无重复主题</span></div>';
+  if (st.state === 'unavailable') return open + '<span class="text-dim">预检未就绪（接口失败），仍可派发</span></div>';
+  const s = topicCheckSummary(st.data || {});
+  const over = tplTopicOverride[t.id] ? ' checked' : '';
+  return open + '<span class="text-err">拦截：与 ' + esc(s.shown) + (s.total > 3 ? ' 等 ' + s.total + ' 处' : '') + ' 主题重复' +
+    (s.matched ? '（命中：' + esc(s.matched) + '）' : '') + '</span>' +
+    '<label class="template-topic__override"><input type="checkbox" data-tpl-override="' + t.id + '"' + over + '> 仍要派发（越过查重）</label></div>';
+}
+function bindTopicOverride(id){
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('[data-tpl-override="' + id + '"]').forEach(el => {
+    el.onchange = e => { tplTopicOverride[id] = !!e.target.checked; };
+  });
+}
+// 任务 #730：只刷新一行的预检提示，不整页重渲染（避免输入框失焦）。
+function refreshTopicLine(id){
+  if (typeof document === 'undefined') return;
+  const tpl = (templates || []).find(t => t.id === id);
+  if (!tpl) return;
+  const el = document.querySelector('[data-tpl-topic="' + id + '"]');
+  if (!el) { renderTemplates(); return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = tplTopicLineHtml(tpl);
+  el.replaceWith(tmp.firstChild);
+  bindTopicOverride(id);
+}
+// 任务 #730：对代入后的标题调一次 GET /api/topic-check；标题变了才重查。
+async function runTopicCheck(id){
+  const tpl = (templates || []).find(t => t.id === id);
+  if (!tpl) return;
+  const title = tplSubstitutedTitle(tpl).trim();
+  if (!title) { if (tplTopic[id]) { delete tplTopic[id]; refreshTopicLine(id); } return; }
+  tplTopic[id] = { title, state: 'checking' };
+  refreshTopicLine(id);
+  try {
+    const r = await fetch('/api/topic-check?title=' + encodeURIComponent(title));
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('预检失败（' + r.status + '）'));
+    if (tplSubstitutedTitle(tpl).trim() !== title) return;
+    tplTopic[id] = { title, state: data.decision === 'block' ? 'block' : 'allow', data };
+  } catch (e) {
+    if (tplSubstitutedTitle(tpl).trim() !== title) return;
+    tplTopic[id] = { title, state: 'unavailable' };
+  }
+  refreshTopicLine(id);
+}
+function scheduleTopicCheck(id){
+  const tpl = (templates || []).find(t => t.id === id);
+  if (!tpl) return;
+  const title = tplSubstitutedTitle(tpl).trim();
+  const prev = tplTopic[id];
+  if (!title) { if (prev) { delete tplTopic[id]; refreshTopicLine(id); } return; }
+  if (prev && prev.title === title) return;
+  clearTimeout(tplTopicTimer[id]);
+  tplTopicTimer[id] = setTimeout(() => runTopicCheck(id), 300);
 }
 function tplVarBoxHtml(t){
   const names = templateVars(t.body);
@@ -2990,6 +3082,7 @@ function renderTemplates(){
       <div class="template-card__title">${esc(t.title)}</div>
       <div class="template-card__body">${esc(tplExcerpt(t))}</div>
       ${tplVarBoxHtml(t)}
+      ${tplTopicLineHtml(t)}
       <div class="template-card__row">
         <select data-tpl-posfilter="${t.id}" title="按职位筛选成员"><option value="">全部职位</option>${tplPositionsList().map(p => `<option value="${esc(p)}"${p === filter ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select>
         <select data-tpl-member="${t.id}">${memberOpts}</select>
@@ -3011,9 +3104,12 @@ function renderTemplates(){
     const id = Number(el.dataset.tplVar);
     (tplVars[id] ||= {})[el.dataset.varName] = e.target.value;
     e.target.classList.remove('missing');
+    scheduleTopicCheck(id);
   });
+  box.querySelectorAll('[data-tpl-override]').forEach(el => el.onchange = e => { tplTopicOverride[Number(el.dataset.tplOverride)] = !!e.target.checked; });
   box.querySelectorAll('[data-tpl-dispatch]').forEach(el => el.onclick = () => dispatchTemplate(Number(el.dataset.tplDispatch)));
   box.querySelectorAll('[data-tpl-delete]').forEach(el => el.onclick = () => deleteTemplate(Number(el.dataset.tplDelete)));
+  (templates || []).forEach(t => scheduleTopicCheck(t.id));
 }
 async function createTemplate(){
   const name = $('tpl-name').value.trim();
@@ -3053,13 +3149,22 @@ async function dispatchTemplate(id){
     vars = {};
     names.forEach(n => { vars[n] = String(tplVars[id][n]).trim(); });
   }
+  // 任务 #730：被查重拦截且未显式越过时不派发，提示勾选越过。
+  const topic = tplTopic[id];
+  if (topic && topic.state === 'block' && !tplTopicOverride[id]) {
+    const s = topicCheckSummary(topic.data || {});
+    setMsg('已被主题查重拦截：与 ' + s.shown + ' 主题重复，勾选“仍要派发”越过后可派发');
+    return;
+  }
   try {
     const body = { assignee: member };
     if (vars) body.vars = vars;
+    if (topic && topic.state === 'block' && tplTopicOverride[id]) body.topicCheckOverride = true;
     const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { setMsg(typeof data.error === 'string' && data.error ? data.error : ('派发失败（' + r.status + '）')); return; }
     const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
+    delete tplTopicOverride[id]; // 任务 #730：越过只对本次派发有效，下次重勾
     setMsg(taskNo != null ? `已派发给 ${member}：新任务 #${taskNo}` : `已派发给 ${member}`);
   } catch (e) { setMsg('派发失败：' + e.message); }
 }

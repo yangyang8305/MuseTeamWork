@@ -48,7 +48,9 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
         与原文 base64 文本 sha）。
   put   把本地文件 PUT 到 fleet-ws，默认随即 GET 读回逐字节核对
         （--no-verify 跳过读回核对），并在 stderr 打印
-        "bytes: N sha256: <hex>"；读回不一致报错退出 1。
+        "bytes: N sha256: <hex>"；读回不一致时延迟重试再判
+        （任务 #738：3 次、间隔 2/5/10 秒），重试后仍不一致
+        报错退出 1。
   任何失败（令牌文件缺失、连接失败、服务端非 2xx、核对不一致）都打印
   明确错误到 stderr 并退出非零码，不静默成功。
 """
@@ -57,6 +59,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -69,6 +72,15 @@ DEFAULT_BUS_KEY_FILE = os.path.expanduser(
     "~/workspace/muse-fleet/relay-key.txt")
 DEFAULT_BUS_TOKEN_FILE = os.path.expanduser(
     "~/workspace/muse-fleet/worker-token.txt")
+
+# put 读回核对延迟重试（任务 #738）：fleet-ws 写落地有延迟，put 覆盖
+# 同名文件后立即 GET 可能仍读到旧版（如 19:49 轮复放 run_tests-v733.py.b64
+# 后立即读回为旧 sha dd8ec727…，数秒后重读才为新 sha 1b5c2fd1…）。
+# 核对失败时按 PUT_VERIFY_DELAYS 延迟重试 PUT_VERIFY_RETRIES 次再判，
+# 不要一次读回就报旧版。重试只针对内容失配；PUT 本身连接失败仍按
+# 现有报错路径走，不吞成核对失败；核对 GET 本身报错同样直接抛出。
+PUT_VERIFY_RETRIES = 3
+PUT_VERIFY_DELAYS = (2, 5, 10)  # 秒，与重试次数一一对应
 
 
 class FleetWsError(Exception):
@@ -359,8 +371,18 @@ def cmd_put(opener, base_url, token, path, local_file, verify):
         raise FleetWsError("put %s: unexpected HTTP status %s"
                            % (path, status))
     if verify:
-        _, back = request(opener, base_url, token, "GET",
-                          "/files/" + _quote_path(path))
+        # 读回核对带延迟重试（任务 #738）：写落地延迟时首次读回可能
+        # 是旧版；内容失配时按 PUT_VERIFY_DELAYS 睡眠后重读，最多
+        # PUT_VERIFY_RETRIES 次，仍失配才报错。核对 GET 本身报错
+        # （连接失败、非 2xx）直接抛出，不当作失配重试。
+        back = None
+        for attempt in range(PUT_VERIFY_RETRIES + 1):
+            _, back = request(opener, base_url, token, "GET",
+                              "/files/" + _quote_path(path))
+            if back == data:
+                break
+            if attempt < PUT_VERIFY_RETRIES:
+                time.sleep(PUT_VERIFY_DELAYS[attempt])
         if back != data:
             raise FleetWsError(
                 "put %s: readback mismatch: wrote %d bytes "

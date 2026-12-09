@@ -117,7 +117,14 @@ class ProbeLiveWiringTests(unittest.TestCase):
             "应含总览页超 1080 的失败：%r" % (result["failures"],))
         heights = result["viewports"]["1600x900"]["heights"]
         self.assertEqual(set(heights), set(TABS))
-        self.assertTrue(all(h > 1350 for h in heights.values()))
+        # 夹具设计（#707 README-707）：stub_tall 只有总览页是 2000px
+        # 高页，其余九页均为 900（视口高）。断言超限的是总览页，
+        # 其余页在限内——不要断言全部 >1350，那与夹具设计矛盾
+        # （2026-12-09 20:49 轮：原 all(h > 1350) 写法在首跑即失败）。
+        self.assertTrue(heights["overview"] > 1350)
+        self.assertTrue(all(
+            h <= 1080 for tab, h in heights.items()
+            if tab != "overview"))
 
     def test_within_limit_stub_passes(self):
         result = self._probe_single_viewport("stub_short.html")
