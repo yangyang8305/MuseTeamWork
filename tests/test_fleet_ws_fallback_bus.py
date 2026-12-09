@@ -83,7 +83,7 @@ class FallbackBusTest(unittest.TestCase):
         self.bus_calls = []
         self._env = {}
         for var in ("FLEET_BUS_KEY_FILE", "FLEET_BUS_TOKEN_FILE",
-                    "FLEET_BUS_BASE_URL"):
+                    "FLEET_BUS_BASE_URL", "FLEET_WS_TOKEN_FILE"):
             self._env[var] = os.environ.pop(var, None)
         self._tmp = tempfile.TemporaryDirectory()
         self.key_file = os.path.join(self._tmp.name, "bus-key.txt")
@@ -92,8 +92,16 @@ class FallbackBusTest(unittest.TestCase):
             f.write(FAKE_KEY + "\n")
         with open(self.token_file, "w") as f:
             f.write(FAKE_TOKEN + "\n")
+        # main() 进 get/list 前先读共享区令牌（FLEET_WS_TOKEN_FILE，
+        # 默认 ~/workspace/muse-fleet/fleet-ws-token.txt）；测试用
+        # 临时假值，与既有 test_fleet_ws.py 同款做法。
+        self.ws_token_file = os.path.join(self._tmp.name,
+                                          "fleet-ws-token.txt")
+        with open(self.ws_token_file, "w") as f:
+            f.write(FAKE_TOKEN + "\n")
         os.environ["FLEET_BUS_KEY_FILE"] = self.key_file
         os.environ["FLEET_BUS_TOKEN_FILE"] = self.token_file
+        os.environ["FLEET_WS_TOKEN_FILE"] = self.ws_token_file
 
     def tearDown(self):
         fleet_ws.request = self._orig_request

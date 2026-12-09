@@ -123,12 +123,14 @@ class TestTimeoutSummary(unittest.TestCase):
 
     def test_timeout_does_not_block_later_suites(self):
         # 超时不阻塞后续套件：python 超时后 node-verify 照跑、照记行、
-        # 计数正常解析。
+        # 计数正常解析。套件超时用 1.0 秒（不用 0.2 秒：合跑负载下
+        # python -c 启动可超 0.2 秒，node-verify 腿被误判 124；
+        # 2026-12-09 19:49 轮修，HANG_CMD 睡 30 秒仍会被杀）。
         with mock.patch.object(run_tests, "build_command",
                                self._hang_then_ok_commands):
             code = run_tests.run_all(
                 ["python", "node-verify"], self.tmp.name, self.summary,
-                timeout=SHORT_TIMEOUT)
+                timeout=1.0)
         self.assertNotEqual(code, 0)
         lines = self._read_lines()
         self.assertEqual([r["suite"] for r in lines],

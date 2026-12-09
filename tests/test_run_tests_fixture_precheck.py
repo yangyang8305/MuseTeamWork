@@ -246,8 +246,19 @@ class FixturePrecheckTests(unittest.TestCase):
                          "预检失败时套件不应启动、不应写摘要")
 
     def test_complete_fixtures_full_run_still_passes(self):
-        # 13. 端到端：夹具齐全时预检不影响正常跑，三套仍全过。
+        # 13. 端到端：夹具齐全时预检不影响正常跑，四套仍全过。
+        # (#731 后默认四套：探针层在夹具根里也要有脚本，否则探针层
+        # 以 exit 2 明确失败、整轮 returncode 为 1；此处放一个只打
+        # PASS 行的假探针，不碰现网。)
         self._complete_root()
+        _write(os.path.join(self.root, "tests", "probe_console_live.py"),
+               "import json\n"
+               "print(json.dumps({\"url\": \"http://127.0.0.1:9/x\", "
+               "\"homepageStatus\": 200, \"viewports\": "
+               "{\"1600x900\": {\"heights\": {\"overview\": 900}, "
+               "\"scrollWidths\": {\"overview\": 1600}, "
+               "\"screenshot\": \"\"}} , \"failures\": [], "
+               "\"result\": \"PASS\"}))\n")
         _write(os.path.join(self.root, "tests", "test_dummy.py"),
                "import unittest\n\n\n"
                "class DummyTests(unittest.TestCase):\n"
@@ -271,7 +282,7 @@ class FixturePrecheckTests(unittest.TestCase):
         self.assertTrue(os.path.exists(summary))
         with open(summary, encoding="utf-8") as f:
             lines = [line for line in f if line.strip()]
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
 
 
 if __name__ == "__main__":

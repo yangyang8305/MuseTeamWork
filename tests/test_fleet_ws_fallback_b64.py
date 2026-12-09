@@ -6,6 +6,8 @@ bus 路径返回未解码的 base64 文本，而 fleet-ws 路径会解码，两�
 不一致。修法：--fallback-bus 的 get 路径里，文件名以 .b64 结尾时对
 中转返回的内容先 base64 解码再写盘与打印；非 .b64 文件行为不变；
 --sha256 核对对解码后字节生效；解码失败明确报错、不写坏文件。
+任务 #728 把同一口径扩到 fleet-ws 路：fleet-ws 返回的 .b64 文本
+同样先解码（见第 7 项，现断言解码后取回）。
 
 只用标准库与本地桩，不连现网、不读真实凭证文件：
 fleet-ws 一侧桩 fleet_ws.request，中转一侧桩 fleet_ws.bus_mcp；
@@ -56,7 +58,7 @@ class FallbackB64Test(unittest.TestCase):
         self.bus_calls = []
         self._env = {}
         for var in ("FLEET_BUS_KEY_FILE", "FLEET_BUS_TOKEN_FILE",
-                    "FLEET_BUS_BASE_URL"):
+                    "FLEET_BUS_BASE_URL", "FLEET_WS_TOKEN_FILE"):
             self._env[var] = os.environ.pop(var, None)
         self._tmp = tempfile.TemporaryDirectory()
         self.key_file = os.path.join(self._tmp.name, "bus-key.txt")
@@ -65,8 +67,16 @@ class FallbackB64Test(unittest.TestCase):
             f.write(FAKE_KEY + "\n")
         with open(self.token_file, "w") as f:
             f.write(FAKE_TOKEN + "\n")
+        # main() 进 get/list 前先读共享区令牌（FLEET_WS_TOKEN_FILE，
+        # 默认 ~/workspace/muse-fleet/fleet-ws-token.txt）；测试用
+        # 临时假值，与既有 test_fleet_ws.py 同款做法。
+        self.ws_token_file = os.path.join(self._tmp.name,
+                                          "fleet-ws-token.txt")
+        with open(self.ws_token_file, "w") as f:
+            f.write(FAKE_TOKEN + "\n")
         os.environ["FLEET_BUS_KEY_FILE"] = self.key_file
         os.environ["FLEET_BUS_TOKEN_FILE"] = self.token_file
+        os.environ["FLEET_WS_TOKEN_FILE"] = self.ws_token_file
 
     def tearDown(self):
         fleet_ws.request = self._orig_request
@@ -193,21 +203,25 @@ class FallbackB64Test(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out.buffer.getvalue(), original)
 
-    # 7. 只动 fallback 路径：fleet-ws 成功时 .b64 文件原样返回，
-    #    不调中转、不二次解码。
-    def test_b64_fleet_ws_path_untouched(self):
-        body = b"already-decoded-by-fleet-ws"
+    # 7. 任务 #728 改口径：fleet-ws 路 .b64 同样先解码再写盘与打印，
+    #    与 fallback 路一致；仍不调中转。旧断言（原样返回）随 #728 作废。
+    def test_b64_fleet_ws_path_decodes_now(self):
+        original = b"decoded-by-fleet-ws-now"
+        encoded = base64.b64encode(original).decode()
 
         def request(opener, base_url, token, method, url_path,
                     data=None, timeout=60):
-            return 200, body
+            return 200, encoded.encode()
         fleet_ws.request = request
         self.stub_bus(lambda n, a: {"path": "x", "text": "nope"})
         code, out, err = self.run_main(
             ["get", "x.py.b64", "--fallback-bus"])
-        self.assertEqual(code, 0)
-        self.assertEqual(out.buffer.getvalue(), body)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(out.buffer.getvalue(), original)
         self.assertNotIn("source: bus", err.getvalue())
+        sha = hashlib.sha256(original).hexdigest()
+        self.assertIn("bytes: %d sha256: %s" % (len(original), sha),
+                      err.getvalue())
         self.assertEqual(self.bus_calls, [])
 
 

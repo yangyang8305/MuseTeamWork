@@ -9,8 +9,11 @@
 只用标准库；挂住的桩测试文件用人为挂住的桩（sleep 循环 /
 永不 resolve 的 Promise），临时目录离线跑，不联网、不读令牌、
 不写真实 tests/run-summary.jsonl（摘要写进临时目录）。
-超时一律用 1 秒短值（node --test 单文件启动约 0.3 秒，0.2 秒会
-误杀正常文件），全文件约 8 秒跑完。
+超时一律用 3 秒短值（node --test 单文件启动约 0.3 秒，0.2 秒会
+误杀正常文件；1 秒在全套合跑负载下曾误杀正常文件——2026-12-09
+19:49 轮 test_stubs_timeout_kills_file_and_lists_it 在合跑里
+total=0，单跑通过，改 3 秒留负载余量，挂住的桩仍会被杀），
+全文件约 20 秒跑完。
 运行：python3 -m unittest tests.test_run_tests_timeout_detection -v
 （在仓库根目录下）或
 python3 -m unittest discover -s tests -p 'test_run_tests_timeout_detection.py'。
@@ -41,8 +44,9 @@ def _load_run_tests():
 
 run_tests = _load_run_tests()
 
-SHORT_TIMEOUT = 1.0  # 短超时：node --test 单文件启动就要约 0.3 秒，
-# 0.2 秒会把正常文件也误杀，1 秒仍够快。
+SHORT_TIMEOUT = 3.0  # 短超时：node --test 单文件启动就要约 0.3 秒，
+# 0.2 秒会把正常文件也误杀；1 秒在全套合跑负载下曾误杀正常文件
+# （2026-12-09 19:49 轮），3 秒仍够快且留负载余量。
 
 # 挂住的 node 桩：永不 resolve 的测试，node --test 会一直等它。
 HANG_MJS = ("import { test } from 'node:test';\n"

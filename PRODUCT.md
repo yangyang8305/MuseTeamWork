@@ -173,9 +173,14 @@
 - 主题查重本轮四次误拦（2026-12-09 16:49 轮总管派发时发现，已立新队列项）：#716（命中 console/控制台 367 项）、#717（命中 asof/用量/台账）、#718（命中 fleet/send/check，全是工具名本身）、#719（命中 precheck/预检/夹具），四次核对后均 --force 越过。另记：总管为看 #718 的拦截原因又用正文 "probe" 真跑一次派发试探（被拦、未建任务），属不必要的重复操作——拦截原因应读首派输出，不用再试探。修法见新队列项「fleet_send 主题查重通用词再扩」。
 - smoke_channels_routes.mjs 未进合跑 glob（2026-12-09 16:49 轮总管现网发现，已修）：tests-stubs 只跑 tests/test_*.mjs，#711 的路由冒烟文件以 smoke_ 开头不在 glob 里——本轮合跑 545 项（512＋11＋10＋12），冒烟 9 项未计入。总管已把它改名 test_console_channels_routes.mjs（头注用法行同步改），单跑 9/9 通过；下轮合跑应为 546 项。教训：成员交付的测试文件名须以 test_ 开头才能进套件，任务书须写明；总管入库时核对合跑增量与新测试项数是否对得上。
 - #719 夹具预检 .html 误拦 12 项、套件无法启动（2026-12-09 17:49 轮总管现网发现，已回滚，返工 #726 已派）：#719 部署后总管跑全套，预检报 12 个缺失、套件未启动，12 个全是误报：(1) 注释里 .html.b64 中的 .html 被当成待建文件（5 处：test_console_alert_summary_collapse.mjs:4、test_console_member_card_hierarchy.mjs:2、test_console_task_card_durations.mjs:2、test_console_usage_card_asof.mjs:2、test_console_usage_mini_thresholds.mjs:4）；(2) 引号裸 .html 字符串不在读文件上下文也被报（verify/test_385_backend_unit.mjs:341 a.html、verify/test_385_frontend_unit.mjs:9 xxx-mut.html、verify/test_ghostbus_events_headseq.mjs:5 board.html）；(3) 候选组没认出来（test_console_channels_ui_712.mjs 用 [console-v82.html, console-ui-712.html] 二选一，console-v82.html 在仓库根存在仍报缺失）。总管已把仓库 run_tests.py 回滚到 #719 前版本、#719 测试文件暂撤下（副本存 /tmp/accept/719fix/，基线 run_tests-719.py.b64 在共享区）；#719 本身窄口径验收（新测试 6/6、删 console-ui-706.html 即拦）是通过的，缺的是真实仓库误报类的回归项——任务书验收标准须覆盖真实仓库全量跑通，不能只验夹具仓库。修法见新队列项「夹具预检 .html 误拦修复」（#726 已派 worker-01；2026-12-09 18:49 轮 #726 已过审并部署，全套 853/853、408/408、580/580 全过）。
-- fleet_ws.py get 在 fleet-ws 路上取 .b64 文件返回未解码的 base64 文本（2026-12-09 17:49 轮总管现网发现，未修）：#703 闭合记录称“两路统一为对解码后字节核对”，但代码核对显示解码只在 --fallback-bus 分支（cmd_get 里 bus_get_file 之后），fleet-ws 路直接返回原文；总管现网实测 server-v83.mjs.b64 取回 395036 字节 base64 文本（应为解码后 296277 字节），--sha256 对原文 sha 报错。#703 当时“fleet-ws 路用解码后 sha 通过”的验证用的是 fleet_ws-v680.py.b64——该文件在 fleet-ws 里存的本来就是原文（9624 字节），解码是空操作，故没测出。临时办法：成员取基线按任务书手动解码一次，或走 --fallback-bus（该路解码）；fleet-ws 里 server-v82.mjs.b64 等 .b64 文件存的也都是 base64 文本，与 fleet_ws-v680.py.b64 的原文存放不一致。修法见新队列项「fleet_ws get fleet-ws 路 .b64 解码」（#728 已派 worker-01，2026-12-09 18:49 轮）。
+- fleet_ws.py get 在 fleet-ws 路上取 .b64 文件返回未解码的 base64 文本（2026-12-09 17:49 轮总管现网发现，未修）：#703 闭合记录称“两路统一为对解码后字节核对”，但代码核对显示解码只在 --fallback-bus 分支（cmd_get 里 bus_get_file 之后），fleet-ws 路直接返回原文；总管现网实测 server-v83.mjs.b64 取回 395036 字节 base64 文本（应为解码后 296277 字节），--sha256 对原文 sha 报错。#703 当时“fleet-ws 路用解码后 sha 通过”的验证用的是 fleet_ws-v680.py.b64——该文件在 fleet-ws 里存的本来就是原文（9624 字节），解码是空操作，故没测出。临时办法：成员取基线按任务书手动解码一次，或走 --fallback-bus（该路解码）；fleet-ws 里 server-v82.mjs.b64 等 .b64 文件存的也都是 base64 文本，与 fleet_ws-v680.py.b64 的原文存放不一致。修法见新队列项「fleet_ws get fleet-ws 路 .b64 解码」——2026-12-09 19:49 轮闭合：#728 已过审并部署为仓库现行版（见队列项闭合记）。
 - test_console_review_cancelled.mjs 在全套合跑里反复挂起、9 项被排除在总数外（2026-12-09 17:49 轮总管现网发现，#727 已派）：run_tests.py 全套（09:08:40Z）把它在 180 秒单文件超时处杀掉，last_output 为 'Promise resolution is still pending but the event loop has already resolved'（test at 1:1）；合跑只记 552 项，9 项用例全被排除在总数之外（超时文件按 #651 设计不计入总数、只列 timed_out_files，标题 552/552 会让人误以为全量跑过）。同一文件直接 node --test 跑 9/9 通过，说明是负载相关的未决 promise，不是断言失败。计数核对（本轮总管以 16:49 提交态 worktree 直跑复核）：提交态 546 项（545＋改名后的 test_console_channels_routes.mjs 计 1 项文件测试）、现网直跑 561 项＝546＋#716 扫描告警 5 项＋#717 asof 校验 10 项（test_fleet_ws_scan.mjs 12 项是 #714 版替换、不是新增），合跑 552＝561－9（超时文件），三路数字对得上；另 worktree 直跑里 test_408.mjs 与 test_410.mjs 两文件级失败（148 秒／276 秒，并行直跑负载敏感，套件单文件执行里通过），同属时序偶发类。修法见新队列项「test_console_review_cancelled.mjs 挂起修复」（#727 已派 worker-02；2026-12-09 18:49 轮 #727 已过审，全套 tests-stubs 580/580 且无 timed_out）。
 - #726 新测试里虚构的 server-v99.mjs 被基线引用扫描器误当版本化基线（2026-12-09 18:49 轮总管部署后跑全套发现，已修）：tests/test_run_tests_fixture_html.py 里 test_mjs_precheck_still_works 用 path.join(HERE, "..", "server-v99.mjs") 造一个缺失夹具断言预检会报，全套 Python 首跑 852/853——test_all_baseline_refs_resolve 失败，扫描器把字面量当版本化基线引用、仓库里解析不到。总管把虚构名改成 server-v99x.mjs（扫描器只认 server-v\d+\.mjs，v99x 不匹配；预检仍把它当缺失 .mjs 引用，断言不变），复核 18/18、重跑 Python 853/853。教训：测试里造假基线名须避开扫描器认的 server-v<数字>.mjs 形状。
+- #731 回归：run_suite 给非探针层也传 probe_timeout，超时测试桩函数报 TypeError（2026-12-09 19:49 轮总管部署后跑全套发现，已修）：#731 给 build_command/run_suite 加了 probe_timeout 参数，run_suite 对三个旧套件也传 probe_timeout=…，超时测试的桩 build_command 是三参数 lambda，TypeError，全套 Python 首跑 861 项 5 败（其余 2 败见下两条）。总管直接修 run_suite：只对探针层传 probe_timeout，其余三层保持旧调用签名；复跑超时、接线、延迟三套 37 项全过。教训：给共享入口加参数时须保持旧调用签名、或同步改全部桩函数；新功能测试必须跑既有相关套件，不能只跑自己的新测试。
+- #731 集成缺口：默认四套后 test_complete_fixtures_full_run_still_passes 仍按三套断言（2026-12-09 19:49 轮总管部署后跑全套发现，已修）：该测试在夹具根里跑全套并断言 returncode 0 与摘要 3 行；#731 后默认四套，夹具根无探针脚本，探针层 exit 2、整轮 returncode 1。总管直接修测试：夹具根里放一个只打 PASS 行的假探针、断言改 4 行，复跑通过。教训与上条同款：加默认套件时须同步改断言套件数的测试。
+- 测试时序偶发：test_stubs_timeout_kills_file_and_lists_it 在合跑负载下误杀正常文件（2026-12-09 19:49 轮总管部署后跑全套发现，已修）：SHORT_TIMEOUT=1.0 秒，合跑负载下 node --test 单文件启动超 1 秒，正常文件也被杀、total=0（单跑通过）。总管把 SHORT_TIMEOUT 改 3.0 秒（挂住的桩永不 resolve，3 秒仍能区分），复跑超时检测 8 项全过。另：同轮 tests-stubs 的「9 大文件计时」一项在首跑失败、重跑通过，属同类负载敏感，未动。
+- 测试桩端口随机碰撞致 11 项全灭（2026-12-09 19:49 轮总管部署后跑全套发现，已临时修本文件、类级修法待派）：tests-stubs 合跑里 test_console_review_cancelled.mjs 11 项全败，Error: listen EADDRINUSE 127.0.0.1:32907（单跑 11/11 通过）。根因：十余个测试文件共用 21000–32999 随机端口段（PORT/BUS_PORT/WS_PORT 各取 random*9999），合跑 4 并发下生日碰撞概率不低。新增 #729 测试文件同段取端口后碰撞概率又涨一截。总管已在本文件内修重试（EADDRINUSE 即重选端口再试，最多 5 次），单跑 11/11 通过；类级修法见新队列项「测试桩端口随机碰撞改 listen 0 或统一重试」。
+- 0.2 秒套件超时在合跑负载下误杀正常腿（2026-12-09 19:49 轮总管部署后跑全套发现，已修）：test_timeout_does_not_block_later_suites 在合跑里失败（node-verify 腿 exit 124，期望 0），单跑通过。根因：run_all 的套件超时 0.2 秒，合跑负载下 python -c 启动可超 0.2 秒。总管把该测试的套件超时改 1.0 秒（其余 0.2 秒断言测试不动），复跑 3 项全过。教训与 SHORT_TIMEOUT 同款：亚秒级超时断言须留负载余量。
 
 ## 已知边界（写进说明，不藏着）
 - 成员本地进程全停时远程拉不起来，系统靠改派保任务
@@ -602,14 +607,18 @@
 - [x] 夹具预检 .html 误拦修复（2026-12-09 17:49 轮新提，见缺陷清单「#719 夹具预检 .html 误拦 12 项」）：#719 版预检三类误报——(1) 注释里 .html.b64 中的 .html 被当成待建文件；(2) 引号裸 .html 字符串不在读文件上下文也被报；(3) 同一解析器里的候选列表没算一组。修法：三类逐项排除，#706 原案（删 console-ui-706.html 即拦套件）仍要拦。验收：新测试不少于 6 项（三类误报各有回归项、#706 原案仍拦）；修后版在真实仓库跑 precheck 不再报这 12 项、套件正常启动；同套新测试跑 #719 版至少 3 项失败。
   - 进行中（2026-12-09 17:49 轮）：#726 已派 worker-01，基线 run_tests-719.py.b64（55477 字节，sha a306c9d7…，即 #719 部署版；仓库现行 run_tests.py 是回滚后的旧版，不要以它为基线），验收交下一轮。
   - 2026-12-09 18:49 轮闭合：#726 已过审（见上条「夹具预检覆盖 .html 引用」闭合记）。
-- [ ] fleet_ws get fleet-ws 路 .b64 解码（2026-12-09 17:49 轮新提，见缺陷清单）：fleet_ws.py get 在 fleet-ws 路上取 .b64 文件返回未解码的 base64 文本，--sha256 对原文 sha 报错；解码只在 --fallback-bus 分支有。修法：cmd_get 的 fleet-ws 路对 .b64 文件同样先解码再写盘与核对（与 fallback 路同一口径，非法 base64 明确报错不写坏文件；--sha256 失配报错同时打印解码后 sha 与原文 sha）。验收：新测试不少于 6 项（fleet-ws 路 .b64 取回为解码后原文、非 .b64 不变、非法 base64 明确报错、--sha256 对解码后字节核对、既有 fallback 测试仍过）；总管现网实测 server-v83.mjs.b64 两路同 sha 取回。
-  - 进行中（2026-12-09 18:49 轮）：#728 已派 worker-01，基线 fleet_ws-v728.py.b64（即仓库现行版 fleet_ws.py，sha c6088f02…），验收交下一轮。首派 --check-topic 被拦（命中 b64/fleet/ws/解码，全是工具名与通用词；#685 是 fallback 路解码、不是重复），核对后 --force 越过。基线名须用 -v728 形式（-728 剥不掉，首派被基线核对拒绝后已纠正，错名文件已从两路删除）。
+- [x] fleet_ws get fleet-ws 路 .b64 解码（2026-12-09 17:49 轮新提，见缺陷清单）：fleet_ws.py get 在 fleet-ws 路上取 .b64 文件返回未解码的 base64 文本，--sha256 对原文 sha 报错；解码只在 --fallback-bus 分支有。修法：cmd_get 的 fleet-ws 路对 .b64 文件同样先解码再写盘与核对（与 fallback 路同一口径，非法 base64 明确报错不写坏文件；--sha256 失配报错同时打印解码后 sha 与原文 sha）。验收：新测试不少于 6 项（fleet-ws 路 .b64 取回为解码后原文、非 .b64 不变、非法 base64 明确报错、--sha256 对解码后字节核对、既有 fallback 测试仍过）；总管现网实测 server-v83.mjs.b64 两路同 sha 取回。
+  - 进行中（2026-12-09 18:49 轮）：#728 已派 worker-01，基线 fleet_ws-v728.py.b64（即仓库现行版 fleet_ws.py，sha c6088f02…），验收交下一轮。首派 --check-topic 被拦（命中 b64/fleet/ws/解码，全是工具名与通用词；#685 是 fallback 路解码、不是重复），核对后 --force 越过。基线名须用 -v728 形式（-728 剥不掉，首派被基线核对拒绝后已纠正，错名文件已从两路删除）。  - 2026-12-09 19:49 轮闭合：#728（worker-01）已过审——交付 fleet_ws.py 19578 字节 sha fad341c7…、4 个测试文件，新测试 23 项＋既有 21 项合计 44 项全过，基线对照 9 项失败；已部署为仓库现行版；现网验证：fleet-ws 路取 server-v84.mjs.b64 返回解码后 300558 字节 sha fefb06aa…（修前返回 395036 字节 base64 文本）。控制台评审 200 过审。
 - [ ] 控制台模板派发前主题查重预检提示（2026-12-09 17:49 轮新提，#718 干跑的延伸）：控制台任务模板派发表单现在直接建任务，被主题查重拦下时才知道标题撞了（#701/#716–#719 均是事后才发现）。修法：控制台加 GET /api/topic-check?title=…（服务端复用中转任务表与共享工作区文件清单跑同一查重口径，不建任务），模板派发表单在输入标题时实时显示放行／拦截与命中摘要，被拦时仍可显式越过（与 fleet_send --force 同口径）。验收：#701 同款标题在表单里显示拦截与命中；新标题显示放行；越过后任务正常建出；服务端与界面各有测试入套件。
   - 进行中（2026-12-09 18:49 轮）：#729（服务端，worker-02，基线 server-v84.mjs.b64）与 #730（界面，worker-01，基线 console-v84.html.b64）已派，验收交下一轮。首派 --check-topic 双双被拦（命中 template/console/check/precheck/派发等通用词，无一是 topic-check 接口本身），核对后 --force 越过。
+  - 2026-12-09 19:49 轮闭合 #729（服务端）：已过审并随控制台 v85 部署上线——交付 server.mjs 312551 字节 sha 7fe134c5…，与 v84 基线 diff 260 行全新增、无删除；新测试 13/13（v84 基线 0/13）；测试默认被测文件按 #722 惯例适配为仓库根 server-v85.mjs 后仓库布局下复跑 13/13；现网验证：首页 200、/api/state seq 5539 与中转 headSeq 一致、#701 同款标题回 block（含 #701 命中）、新标题回 allow、CDP 探针十页均为 900 PASS；仓库 console/server.mjs 已同步为 v85；控制台评审 200 过审。#730（界面）仍进行中，本项整体待 #730 完成后再闭合。
 - [x] test_console_review_cancelled.mjs 挂起修复（2026-12-09 17:49 轮新提，见缺陷清单）：该文件在全套合跑里被 180 秒单文件超时杀掉（未决 promise），9 项用例被排除在总数之外。修法：定位永不决议的 promise 并加显式超时快速失败，原 9 项断言不动。验收：新测试不少于 1 项（挂起点现快速失败而非无限挂起）；文件单独跑 9/9 通过且 60 秒内完成；全套 tests-stubs 再跑时该文件被计入总数、无 timed_out 记录。
   - 进行中（2026-12-09 17:49 轮）：#727 已派 worker-02，验收交下一轮。首派被主题查重拦下（仓库 576＋任务 87 命中，全是 console/review/cancelled 通用词与旧任务标题），核对后 --force 越过。
   - 2026-12-09 18:49 轮闭合：#727（worker-02）已过审——交付测试文件 22991 字节 sha ef421113…，与仓库旧版 diff 104 行只动本文件，原 9 项断言未动；单跑 11/11（6.4 秒，fix1 服务端），v71 基线服务端亦 11/11；全套 tests-stubs 580/580 且无 timed_out，本文件已计入总数。控制台评审 200 过审。
-- [ ] 合跑标题如实反映排除项（2026-12-09 18:49 轮新提，见缺陷清单）：run_tests.py 合跑标题在 timed_out 文件存在时仍写“552/552”，会让人误以为全量跑过（#727 事件：9 项被排除在总数之外，标题却显示全过）。修法：合跑标题把 timed_out 排除项如实标出，如“552/561（9 项超时未计入）”；无超时时标题与总数一致。验收：超时场景下标题含排除数、正常全过时标题与总数一致、测试不少于 3 项。本轮只写进队列，不派发——容量已满，交下轮。
+- [x] 合跑标题如实反映排除项（2026-12-09 18:49 轮新提，见缺陷清单）：run_tests.py 合跑标题在 timed_out 文件存在时仍写“552/552”，会让人误以为全量跑过（#727 事件：9 项被排除在总数之外，标题却显示全过）。修法：合跑标题把 timed_out 排除项如实标出，如“552/561（9 项超时未计入）”；无超时时标题与总数一致。验收：超时场景下标题含排除数、正常全过时标题与总数一致、测试不少于 3 项。本轮只写进队列，不派发——容量已满，交下轮。
+  - 2026-12-09 19:49 轮闭合：#733（worker-02）已过审——交付 run_tests.py 75462 字节 sha 73784c12…、新测试 7854 字节 sha f85b00e1…；diff 仅 30 行（新增 summary_title＋文档＋run_all 写 record["title"] 一行）；新测试 5/5、基线 5 项报错；已部署为仓库现行版 run_tests.py，仓库布局下复跑 5/5。控制台评审 200 过审。
+- [ ] 测试桩端口随机碰撞改 listen 0 或统一重试（2026-12-09 19:49 轮新提，本轮现网发现）：十余个测试文件共用 21000–32999 随机端口段（PORT/BUS_PORT/WS_PORT 各取 random*9999），合跑 4 并发下生日碰撞概率不低——本轮 test_console_review_cancelled.mjs 的 WS_PORT 与另一文件撞车 EADDRINUSE，11 项全灭（单跑 11/11 通过）。修法二选一：桩服务改 listen(0) 由系统分配端口再读回实测端口，或各文件 listen 失败 EADDRINUSE 时重选端口重试（本轮总管已在该文件内临时修了重试，类级修法仍待做）。验收：同一文件连续 5 次合跑不再出现 EADDRINUSE 失败；新测试不少于 3 项（至少 1 项确定性复现碰撞后重试成功）。
+- [ ] fleet_ws put 复放后读回确认带延迟重试（2026-12-09 19:49 轮新提，本轮现网发现）：fleet_ws.py put 覆盖同名文件后立即 get 可能读到旧版（写落地延迟：本轮 run_tests-v733.py.b64 复放后立即读回为旧 sha dd8ec727…，数秒后重读才为新 sha 1b5c2fd1…；与 #452/#423 写操作落地慢同根因）。修法：fleet_ws.py put 的读回核对失败时延迟重试（如 3 次、间隔 2/5/10 秒）再判，不要一次读回就报旧版。验收：覆盖写后立即核对一次即过、旧版误判不再出现、测试不少于 3 项。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -748,7 +757,8 @@
 
 ### 四、性能
 
-- [ ] /api/state 响应体积与耗时基线复核
+- [x] /api/state 响应体积与耗时基线复核（#734，2026-12-09 19:49 轮过审，附总管订正：成员差量结论错——用过期序号 5484 测得全量即断言服务端未裁剪；总管现网用新鲜序号复测，?sinceSeq=5495 只回 28 字节 {"seq":5495,"changed":false}，#705 差量正常；已改脚本 docstring 与测试注释，部署 tests/probe_api_state_baseline.py，复跑 PASS）
+  - 进行中（2026-12-09 19:49 轮）：#734 已派 worker-02，基线 latency-baseline-v734.jsonl.b64（仓库 latency-baseline.jsonl 当前内容，sha 83b2ba25…）。--check-topic 被拦（命中 #705/#554/#564/#551/#552 等 /api/state 旧项与 state 通用词，无一是测量基线本身），核对后 --force 越过。验收交下一轮。
 - [ ] bus／mcp 延迟基线回归自动判定
 - [ ] 控制台首屏资源体积评估（单文件 html 瘦身）
 - [ ] fleet-ws 在 2000 文件上限下的列表分页耗时
@@ -761,8 +771,9 @@
 
 - [ ] 全功能测试套件覆盖缺口对照功能点清单逐项补齐
 - [ ] UI 视觉回归基线（关键页截图对照，390／1600／2560／3840 四视口）
-- [ ] 页面高度检查进全套常跑（不只部署时）
+- [x] 页面高度检查进全套常跑（不只部署时）
   - 进行中（2026-12-09 18:49 轮）：#731 已派 worker-02，基线 run_tests-v731.py.b64（即仓库现行版 run_tests.py，sha 4722108e…）与 probe_console_live-v731.py.b64（即 tests/probe_console_live.py，sha 7cea6b17…），验收交下一轮。首派 --check-topic 被拦（只命中探针脚本自身 tests/probe_console_live.py 与 #707——#707 只建了探针脚本、未进 run_tests.py 三行，接线本身是新活），核对后 --force 越过。
+  - 2026-12-09 19:49 轮闭合：#731（worker-02）已过审——交付 run_tests.py 60430 字节 sha 891d6858…、probe_console_live.py 13764 字节 sha e23f0e78…、新测试 10164 字节 sha 600fdefc…，两路取回与 README-731 自报逐字一致；新测试对合并版 8/8、基线 6/8 失败；交付版基于旧基线（含 #726 夹具预检修复前版本），总管三向合并（基线 49631 字节 sha 4722108e…＋仓库现行 #726 版＋#731 接线，0 冲突）后部署为仓库现行版 run_tests.py（sha 1b5c2fd1…，含总管修的 run_suite 探针参数回归修复）；合并版全套四层首跑 Python 861 项（5 败为 #731 回归与 2 项时序偶发，修后重跑见 STATUS.md）、node-verify 408/408、tests-stubs 580/580、probe-console-live 10/10 PASS（首页 200、1600x900 各页 900）。控制台评审 200 过审。
 - [ ] 测试杀伤力抽查轮换（每轮抽一项故意改坏验证变红）
 - [ ] 桩数据用真实格式规范推广（asof 教训）
 - [x] 现网 CDP 冒烟脚本进全套常跑（2026-12-09 考察轮新增，来源：OpenClaw 内置 Control UI——成员名册、子任务页、用量视图一处核对现网状态，https://www.betterclaw.io/blog/openclaw-mission-control；LangSmith 仪表盘图表构建器，https://releases.sh/langchain/langsmith）：把每轮手工做的现网 CDP 冒烟（首页 200、各标签页高度、四视口截图留存）写成 tests/ 里一个脚本，随全套测试每轮跑。验收：脚本在仓库内可一键跑，对现网 v80 报出各页高度与截图路径；故意把一页高度改超限后脚本判 FAIL。
@@ -785,7 +796,8 @@
 
 ### 七、文档与接入
 
-- [ ] 新号接入文件 v3 复查更新
+- [x] 新号接入文件 v3 复查更新（#735，2026-12-09 19:49 轮过审：实为 v6 修订；7 项逐条核对，守听 cap-3、看门狗 20m、令牌下发、用量自报与周一兜底四处一致未改，补控制台模板派发口、高风险审批门、密钥扫描三条并订正钩子结论；模板 21280 字节 sha 021243ae…、脚本 21540 字节 sha efb2f246…；bash -n 与 --dry-run 通过；已部署为仓库现行版 join-instruction-template.md / join-setup.sh；端到端新号演练待下次新号时核对）
+  - 进行中（2026-12-09 19:49 轮）：#735 已派 worker-01，基线 join-instruction-template-v735.md.b64（18959 字节，sha 0ddc67ec…）与 join-setup-v735.sh.b64（20660 字节，sha 299b2ae7…）。--check-topic 被拦（命中全是 文件/file 通用词与 #713 等旧项，无一是复查更新本身），核对后 --force 越过。验收交下一轮。
 - [ ] 仓库根目录整理（旧项）
 - [ ] ui-design.md 与现网实现差异对照更新
 - [ ] 成员协议文档与参考客户端配套说明

@@ -38,10 +38,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
-const WS_PORT = 23000 + Math.floor(Math.random() * 9999);
+// 端口随机重选（2026-12-09 19:49 轮：合跑 4 并发下十余文件共用
+// 21000–32999 随机段，EADDRINUSE 即重选端口再试，见 before）。
+let PORT = 21000 + Math.floor(Math.random() * 9999);
+let BASE = `http://127.0.0.1:${PORT}`;
+let BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+let WS_PORT = 23000 + Math.floor(Math.random() * 9999);
+function pickPorts() {
+  PORT = 21000 + Math.floor(Math.random() * 9999);
+  BASE = `http://127.0.0.1:${PORT}`;
+  BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+  WS_PORT = 23000 + Math.floor(Math.random() * 9999);
+}
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
 const T0 = Date.now();
 const MIN = 60 * 1000;
 
@@ -227,8 +238,21 @@ async function stopServer() {
 }
 
 before(async () => {
-  await listenAsync(bus, BUS_PORT);
-  await listenAsync(ws, WS_PORT);
+  // 端口随机碰撞重试：合跑 4 并发下十余文件共用 21000–32999 随机段，
+  // 两个文件同批随机到同一端口即 EADDRINUSE；重选端口再试，最多 5 次，
+  // 非 EADDRINUSE 错误直接抛（2026-12-09 19:49 轮，11 项曾因此全灭）。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await listenAsync(bus, BUS_PORT);
+      await listenAsync(ws, WS_PORT);
+      break;
+    } catch (e) {
+      await closeServer(bus);
+      await closeServer(ws);
+      if (e?.code !== "EADDRINUSE" || attempt === 4) throw e;
+      pickPorts();
+    }
+  }
   fs.writeFileSync(dataFile, JSON.stringify({ seq: 0, agents: [], tasks: [], messages: [], events: [], files: {} }));
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "stub-token");

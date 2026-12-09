@@ -3,9 +3,9 @@
 (task #703, option (a)).
 
 口径（方案 a）：fleet-ws 路与 fallback-bus 路统一对写盘/输出的字节
-核对 --sha256；fallback 路 .b64 文件即对解码后字节核对。失配报错
-同时打印解码后 sha 与原文（base64 文本）sha，以便对照手里拿的是
-哪一个。非 .b64 文件行为不变。
+核对 --sha256；.b64 文件即对解码后字节核对（任务 #728 起 fleet-ws
+路 .b64 同样先解码）。失配报错同时打印解码后 sha 与原文（base64
+文本）sha，以便对照手里拿的是哪一个。非 .b64 文件行为不变。
 
 只用标准库与本地桩，不连现网、不读真实凭证文件：
 fleet-ws 一侧桩 fleet_ws.request，中转一侧桩 fleet_ws.bus_mcp；
@@ -56,7 +56,7 @@ class Sha256B64Test(unittest.TestCase):
         self.bus_calls = []
         self._env = {}
         for var in ("FLEET_BUS_KEY_FILE", "FLEET_BUS_TOKEN_FILE",
-                    "FLEET_BUS_BASE_URL"):
+                    "FLEET_BUS_BASE_URL", "FLEET_WS_TOKEN_FILE"):
             self._env[var] = os.environ.pop(var, None)
         self._tmp = tempfile.TemporaryDirectory()
         self.key_file = os.path.join(self._tmp.name, "bus-key.txt")
@@ -65,8 +65,16 @@ class Sha256B64Test(unittest.TestCase):
             f.write(FAKE_KEY + "\n")
         with open(self.token_file, "w") as f:
             f.write(FAKE_TOKEN + "\n")
+        # main() 进 get/list 前先读共享区令牌（FLEET_WS_TOKEN_FILE，
+        # 默认 ~/workspace/muse-fleet/fleet-ws-token.txt）；测试用
+        # 临时假值，与既有 test_fleet_ws.py 同款做法。
+        self.ws_token_file = os.path.join(self._tmp.name,
+                                          "fleet-ws-token.txt")
+        with open(self.ws_token_file, "w") as f:
+            f.write(FAKE_TOKEN + "\n")
         os.environ["FLEET_BUS_KEY_FILE"] = self.key_file
         os.environ["FLEET_BUS_TOKEN_FILE"] = self.token_file
+        os.environ["FLEET_WS_TOKEN_FILE"] = self.ws_token_file
 
     def tearDown(self):
         fleet_ws.request = self._orig_request
@@ -104,15 +112,16 @@ class Sha256B64Test(unittest.TestCase):
             return handler(name, args)
         fleet_ws.bus_mcp = bus_mcp
 
-    # 1. 两路同 sha 同文件均通过：同一文件内容，fleet-ws 路返回解码后
-    #    字节、fallback 路返回 .b64 文本，用解码后 sha 作 --sha256，
-    #    两路都通过且取回字节相同。
+    # 1. 两路同 sha 同文件均通过：同一文件内容，fleet-ws 路返回 .b64
+    #    文本（本地解码）、fallback 路返回 .b64 文本（同样解码），用
+    #    解码后 sha 作 --sha256，两路都通过且取回字节相同。
+    #    （任务 #728 订正：fleet-ws 路此前被误写为返回解码后字节。）
     def test_both_routes_same_sha_same_file_pass(self):
         original = b"<html>same file both routes</html>\n"
         encoded = base64.b64encode(original).decode()
         sha_decoded = hashlib.sha256(original).hexdigest()
-        # fleet-ws 路：服务端返回解码后字节。
-        self.stub_fleet_ws_ok(original)
+        # fleet-ws 路：服务端返回 .b64 文本，本地解码。
+        self.stub_fleet_ws_ok(encoded.encode())
         self.stub_bus(lambda n, a: {"path": "x", "text": "nope"})
         code, out, err = self.run_main(
             ["get", "x.py.b64", "--fallback-bus",
@@ -189,19 +198,25 @@ class Sha256B64Test(unittest.TestCase):
         self.assertIn("sha256 mismatch", err.getvalue())
         self.assertNotIn("raw .b64 text sha256", err.getvalue())
 
-    # 5. fleet-ws 路失配仍报错：got/expected 单 sha 形式不变。
-    def test_fleet_ws_route_mismatch_still_errors(self):
-        body = b"already-decoded-by-fleet-ws"
-        self.stub_fleet_ws_ok(body)
+    # 5. fleet-ws 路失配报错同时给出两个 sha：.b64 文件取回为解码后
+    #    字节，--sha256 对解码后字节核对；失配时报错标出解码后 sha
+    #    与原文 base64 文本 sha（任务 #728：与 fallback 路同一口径）。
+    def test_fleet_ws_route_mismatch_shows_both_shas(self):
+        original = b"decoded-content-703"
+        encoded = base64.b64encode(original).decode()
+        self.stub_fleet_ws_ok(encoded.encode())
         self.stub_bus(lambda n, a: {"path": "x", "text": "nope"})
-        sha = hashlib.sha256(body).hexdigest()
+        sha_decoded = hashlib.sha256(original).hexdigest()
+        sha_raw = hashlib.sha256(encoded.encode()).hexdigest()
         code, out, err = self.run_main(
             ["get", "x.py.b64", "--fallback-bus",
              "--sha256", "0" * 64])
         self.assertEqual(code, 1)
         self.assertIn("sha256 mismatch", err.getvalue())
-        self.assertIn("got %s" % sha, err.getvalue())
-        self.assertNotIn("raw .b64 text sha256", err.getvalue())
+        self.assertIn("got %s (decoded bytes)" % sha_decoded,
+                      err.getvalue())
+        self.assertIn("raw .b64 text sha256 %s" % sha_raw, err.getvalue())
+        self.assertIn("expected %s" % ("0" * 64), err.getvalue())
         self.assertEqual(self.bus_calls, [])
 
     # 6. 失配不写坏文件：--out 目标在 sha256 失配时不被写出。

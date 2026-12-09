@@ -133,7 +133,19 @@ def shot(cdp, path):
 
 
 def probe(url, viewports, out_dir, timeout=120, use_proxy=True):
-    """返回结果 dict；失败时抛 chc.CannotRun。"""
+    """返回结果 dict；失败时抛 chc.CannotRun。
+
+    单次总时限有界（任务 #731）：从进入 probe 起算 deadline，超时
+    前在每个浏览器候选、每个视口开始前检查，耗尽即抛 CannotRun；
+    run_tests 层另有子进程超时（同为 120 秒）作外层兜底。
+    """
+    deadline = time.time() + timeout
+
+    def _check_deadline(stage):
+        if time.time() > deadline:
+            raise chc.CannotRun(
+                f"探针总时限 {timeout} 秒已耗尽（{stage}），停止测量")
+
     candidates = chc.discover_browsers()
     if not candidates:
         raise chc.CannotRun(
@@ -148,6 +160,7 @@ def probe(url, viewports, out_dir, timeout=120, use_proxy=True):
             raise chc.CannotRun(f"首页状态码 {status}（非 200），无法继续测量")
         attempts = []
         for chrome_path in candidates:
+            _check_deadline(f"尝试浏览器 {chrome_path}")
             if not (os.path.isfile(chrome_path)
                     and os.access(chrome_path, os.X_OK)):
                 attempts.append(f"{chrome_path}：不存在或不可执行")
@@ -168,6 +181,7 @@ def probe(url, viewports, out_dir, timeout=120, use_proxy=True):
                     result = {"url": url, "homepageStatus": status,
                               "viewports": {}, "failures": []}
                     for w, h in viewports:
+                        _check_deadline(f"视口 {w}x{h}")
                         label = f"{w}x{h}"
                         cdp.call("Emulation.setDeviceMetricsOverride",
                                  {"width": w, "height": h,

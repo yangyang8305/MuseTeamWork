@@ -30,8 +30,7 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
   list 在 fleet-ws 失败时走中转；默认不走中转，--fallback-bus 下
   fleet-ws 成功时不调中转。取回成功后在 stderr 注明 "source: bus"，
   bytes/sha256 行照常打印；--sha256 核对在 fallback 路径同样生效。
-  其中 .b64 结尾的文件在 fallback 路径先 base64 解码再写盘与打印
-  （与 fleet-ws 路径同一口径），--sha256 核对对解码后字节生效；
+  其中 .b64 结尾的文件在两路都先 base64 解码再写盘与打印；
   解码失败明确报错退出，不写坏文件。
   --sha256 口径（任务 #703 统一）：两路统一核对写盘/输出的字节
   （fallback 路 .b64 文件即解码后字节，与 fleet-ws 路一致）；
@@ -44,8 +43,8 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
   list  把服务端返回的目录清单原文打印到 stdout。
   get   把文件字节写到 stdout（或 --out 指定文件），并在 stderr 打印
         "bytes: N sha256: <hex>"；--sha256 给定期望值时逐字核对写盘/
-        输出的字节（fallback 路 .b64 文件即解码后字节），不一致报错
-        退出 1（fallback 路 .b64 文件失配时报错同时给出解码后 sha
+        输出的字节（.b64 文件即解码后字节），不一致报错
+        退出 1（.b64 文件失配时报错同时给出解码后 sha
         与原文 base64 文本 sha）。
   put   把本地文件 PUT 到 fleet-ws，默认随即 GET 读回逐字节核对
         （--no-verify 跳过读回核对），并在 stderr 打印
@@ -290,28 +289,41 @@ def bus_list_files(directory):
     return files
 
 
+def _decode_b64(path, body, source):
+    """解码 .b64 文件体：返回 (解码后字节, 原文 base64 文本的 sha256)。
+
+    两路共用（任务 #703 定口径，#728 扩到 fleet-ws 路）：--sha256
+    统一核对解码后字节；失配报错里同时打印解码后 sha 与原文 sha。
+    解码失败明确报错，不写坏文件。
+    """
+    raw_sha = hashlib.sha256(body).hexdigest()
+    try:
+        return (base64.b64decode(b"".join(body.split()), validate=True),
+                raw_sha)
+    except ValueError:
+        raise FleetWsError(
+            "get %s: %s returned invalid base64 "
+            "for .b64 file; refusing to write a bad file"
+            % (path, source))
+
+
 def cmd_get(opener, base_url, token, path, out, expected_sha256,
             fallback_bus=False):
-    raw_sha = None  # fallback 路 .b64：解码前原文（base64 文本）的 sha256
+    raw_sha = None  # .b64：解码前原文（base64 文本）的 sha256
     try:
         _, body = request(opener, base_url, token, "GET",
                           "/files/" + _quote_path(path))
+        if path.endswith(".b64"):
+            # 口径（任务 #703，方案 a；#728 扩到 fleet-ws 路）：
+            # --sha256 统一核对解码后字节；同时记下原文 sha，
+            # 失配报错里一并打印以便对照。
+            body, raw_sha = _decode_b64(path, body, "fleet-ws")
     except FleetWsError as ex:
         if not fallback_bus or ex.status != 404:
             raise
         body = bus_get_file(path)
         if path.endswith(".b64"):
-            # 口径（任务 #703，方案 a）：--sha256 统一核对解码后字节；
-            # 同时记下原文 sha，失配报错里一并打印以便对照。
-            raw_sha = hashlib.sha256(body).hexdigest()
-            try:
-                body = base64.b64decode(b"".join(body.split()),
-                                        validate=True)
-            except ValueError:
-                raise FleetWsError(
-                    "get %s: fallback bus returned invalid base64 "
-                    "for .b64 file; refusing to write a bad file"
-                    % path)
+            body, raw_sha = _decode_b64(path, body, "fallback bus")
         print("source: bus", file=sys.stderr)
     sha = hashlib.sha256(body).hexdigest()
     if expected_sha256 is not None and sha != expected_sha256.lower():

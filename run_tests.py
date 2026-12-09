@@ -25,11 +25,26 @@
               node --test，Node 24 会把目录当模块加载而报
               Cannot find module。tests/*.py 归 Python
               全套，tests/*.sh 按 README 单跑。）
+  probe-console-live 现网 CDP 冒烟探针（任务 #731）：跑
+              tests/probe_console_live.py，对现网控制台
+              （http://100.126.115.63:8380，经组网代理）报首页状态
+              码、逐标签页高度（只在 1600x900 基准视口判上限：总览
+              ≤1080、其余 ≤1350）与四视口截图路径；超限判 FAIL。
+              探针结果单独写一行进 tests/run-summary.jsonl（含各页
+              高度、截图路径与 PASS/FAIL）。单次总时限有界：子进程
+              超时上限 120 秒（--probe-timeout /
+              RUN_TESTS_PROBE_TIMEOUT 可改小，不可改大；超时记
+              exit 124、不阻塞后续套件）；现网不可达时探针快速失败
+              （退出码 2）并在摘要 note 里写明原因；探针脚本缺失时
+              本层明确报错（退出码 2），不得静默跳过、不得记通过。
 
 摘要行（JSONL，每行一个对象，追加不覆盖）字段：
   suite（套件名）、total（总数）、passed（通过）、failed（失败）、
   skipped（跳过）、elapsed_seconds（耗时秒）、timestamp（UTC ISO 8601）、
-  exit_code（该套命令退出码）。子集跑或异常时另有可选 note 字段说明。
+  exit_code（该套命令退出码）、title（合跑汇总标题，任务 #733：
+  '通过/总数'，有超时文件时分母含超时文件数并注明排除数，如
+  '552/561（9 项超时未计入）'；无超时时与总数一致，如 '552/552'）。
+  子集跑或异常时另有可选 note 字段说明。
   python 套件有失败时另有 failed_tests 字段：unittest 输出里
   FAIL:/ERROR: 行提取的失败用例名清单（全过时无该字段）；只改摘要，
   不改计数口径（任务 #636）。node-verify 与 tests-stubs 套件有失败
@@ -100,6 +115,13 @@ deadline 耗尽仍按 #607 旧行为（exit 124、note 写 timeout、计数
 未知、不阻塞后续套件）。单文件超时默认值不变（每层 180 秒）。
 只用标准库；不联网、不读令牌、不写共享区以外的文件。
 
+合跑汇总标题（任务 #733）：逐文件跑只汇总已完成文件的计数，
+超时文件不计入 total/passed，旧摘要行只看通过/总数会写成
+'552/552'、把 9 个超时文件藏起来。run_all 写摘要行前给每条记录
+加 title 字段：无超时时 '通过/总数' 与总数一致；有超时文件时
+分母含超时文件数并注明排除数，如 '552/561（9 项超时未计入）'。
+只动汇总标题相关处，不改计数口径与套件行为。
+
 夹具预检（任务 #648，#650 返工，#719 扩到 .html）：跑套件前先扫
 tests/test_*.mjs 与 verify/test_*.mjs 里约定引用的外部夹具文件
 （仓库根 server-*.mjs、core.mjs、tools.mjs、server-v*.mjs.b64，
@@ -129,8 +151,19 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-SUITES = ("python", "node-verify", "tests-stubs")
+SUITES = ("python", "node-verify", "tests-stubs", "probe-console-live")
 DEFAULT_SUMMARY = os.path.join("tests", "run-summary.jsonl")
+
+# 现网 CDP 冒烟探针层（任务 #731）：探针脚本相对仓库根的路径、单次
+# 总时限上限 120 秒（--probe-timeout / RUN_TESTS_PROBE_TIMEOUT 可
+# 改小，不可改大；见 resolve_probe_timeout）。时限在两处 enforcement：
+# run_tests 层用子进程超时杀掉超限探针；探针自身也在 probe() 内按
+# timeout 设 deadline，独立跑时同样有界。
+PROBE_SUITE = "probe-console-live"
+PROBE_SCRIPT_REL = os.path.join("tests", "probe_console_live.py")
+PROBE_TIMEOUT_SECONDS = 120
+PROBE_TIMEOUT_ENV_VAR = "RUN_TESTS_PROBE_TIMEOUT"
+PROBE_REFERENCE_VIEWPORT = "1600x900"
 
 # 单套超时保护（任务 #607）：默认上限 900 秒；超时退出码 124 与
 # timeout(1) 一致；terminate 后等 TERMINATE_GRACE_SECONDS 再 kill。
@@ -773,6 +806,94 @@ def parse_node_output(text):
             result["failed_tests"] = names
     return result
 
+
+def resolve_probe_timeout(cli_value=None):
+    """Resolve the probe layer's total timeout in seconds (#731).
+
+    Precedence: --probe-timeout value > RUN_TESTS_PROBE_TIMEOUT env
+    var > PROBE_TIMEOUT_SECONDS (120). The value is capped at 120:
+    a larger request is clamped to 120 with a stderr warning, so a
+    single probe run can never hang the suite past 120 seconds. An
+    unset or unparseable env var falls back to the default (with a
+    stderr warning when unparseable); a non-positive value likewise
+    falls back to the default.
+    """
+    if cli_value is not None:
+        value = cli_value
+    else:
+        raw = os.environ.get(PROBE_TIMEOUT_ENV_VAR)
+        if raw is None or raw.strip() == "":
+            return PROBE_TIMEOUT_SECONDS
+        try:
+            value = float(raw)
+        except ValueError:
+            print("run_tests: warning: %s=%r is not a number; using %s"
+                  % (PROBE_TIMEOUT_ENV_VAR, raw, PROBE_TIMEOUT_SECONDS),
+                  file=sys.stderr)
+            return PROBE_TIMEOUT_SECONDS
+    if value <= 0:
+        print("run_tests: warning: probe timeout %r is not positive; "
+              "using %s" % (value, PROBE_TIMEOUT_SECONDS), file=sys.stderr)
+        return PROBE_TIMEOUT_SECONDS
+    if value > PROBE_TIMEOUT_SECONDS:
+        print("run_tests: warning: probe timeout %r exceeds the %s "
+              "second cap; using %s"
+              % (value, PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS),
+              file=sys.stderr)
+        return PROBE_TIMEOUT_SECONDS
+    return value
+
+
+def parse_probe_output(text):
+    """Parse probe_console_live.py output -> result dict, or None.
+
+    The probe prints one JSON line last (json.dumps of its result
+    dict: url, homepageStatus, viewports {label: {heights,
+    scrollWidths, screenshot, ...}}, failures, result PASS/FAIL).
+    The last line starting with '{' that parses as JSON and carries
+    a 'viewports' key is the result; anything else (e.g. the
+    '无法执行：...' line when the probe cannot run) is not a result.
+    """
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and "viewports" in parsed:
+            return parsed
+    return None
+
+
+def probe_counts(parsed):
+    """Counts + per-page heights for a parsed probe result (#731).
+
+    total is the number of tab heights measured at the reference
+    viewport (1600x900, where the limits apply); failed is the number
+    of over-limit failures the probe reported; passed is the rest.
+    When the reference viewport is absent (e.g. a custom --viewports
+    run), total falls back to the heights counted over all viewports.
+    Returns (counts dict, heights dict, viewports-heights dict).
+    """
+    viewports = parsed.get("viewports") or {}
+    heights_map = {label: (vp.get("heights") or {})
+                   for label, vp in viewports.items()}
+    failures = parsed.get("failures") or []
+    if PROBE_REFERENCE_VIEWPORT in heights_map:
+        heights = heights_map[PROBE_REFERENCE_VIEWPORT]
+    else:
+        heights = {}
+        for per_vp in heights_map.values():
+            heights.update(per_vp)
+    total = len(heights)
+    failed = len(failures)
+    counts = {"total": total,
+              "passed": max(total - failed, 0),
+              "failed": failed, "skipped": 0}
+    return counts, heights, heights_map
+
 def suite_cwd(suite, root):
     """Working directory for one suite's command.
 
@@ -784,7 +905,7 @@ def suite_cwd(suite, root):
     return root
 
 
-def build_command(suite, root, file_filter=None):
+def build_command(suite, root, file_filter=None, probe_timeout=None):
     """Build the command list for one suite, or None to skip it.
 
     file_filter is an exact test filename (e.g. 'test_alert_push.py');
@@ -795,6 +916,9 @@ def build_command(suite, root, file_filter=None):
     tests-stubs commands likewise expand tests/test_*.mjs (sorted,
     full paths) instead of passing the tests/ directory (Node 24
     loads a directory argument as a module and fails).
+    probe_timeout is the probe layer's total timeout in seconds
+    (#731; None = resolve from --probe-timeout /
+    RUN_TESTS_PROBE_TIMEOUT / 120 default, capped at 120).
     """
     if suite == "python":
         cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
@@ -825,6 +949,13 @@ def build_command(suite, root, file_filter=None):
         if not files:
             return None
         return ["node", "--test"] + files
+    if suite == PROBE_SUITE:
+        # 探针层（任务 #731）：一键跑全套即含探针；--file 只认探针脚本
+        # 本身，其他文件名时本层无匹配文件（与另三层同法）。
+        if file_filter and file_filter != "probe_console_live.py":
+            return None
+        return [sys.executable, PROBE_SCRIPT_REL, "--timeout",
+                _format_timeout(resolve_probe_timeout(probe_timeout))]
     raise ValueError("unknown suite: %r" % (suite,))
 
 
@@ -1173,8 +1304,86 @@ def _run_suite_per_file(suite, root, record, file_commands, timeout,
     return record, "".join(outputs)
 
 
+def _run_probe_suite(root, record, cmd, probe_timeout=None, runner=None):
+    """Run the probe-console-live suite (#731); return (record, output).
+
+    runner is None for the real run (subprocess with a hard timeout)
+    or a stub runner(cmd, cwd) -> (code, output, elapsed) from tests
+    (task #605 protocol; no timeout is enforced for a stub run).
+    The probe script is checked for existence first: a missing script
+    is an explicit failure (exit 2, note says the script is missing),
+    never a silent skip and never a pass. The probe runs as one
+    subprocess with a hard timeout (default 120 s, capped at 120):
+    on timeout exit_code is 124 with a timeout note and unknown
+    counts, and later suites still run. Probe exit codes map through
+    unchanged: 0 = PASS, 1 = FAIL (over-limit pages), 2 = cannot run
+    (live console unreachable, no browser, ...), with the reason on
+    the probe's '无法执行：...' line copied into the note. On a
+    parsed result the record also carries homepage_status, heights
+    (reference-viewport tab heights), viewports (heights per
+    viewport), screenshots (path per viewport), failures and
+    probe_result (PASS/FAIL), so the summary line alone proves what
+    the probe measured. When the probe exits 0 but its JSON result
+    cannot be parsed, the suite fails explicitly (exit 2): a PASS
+    without heights in the summary is not a pass.
+    """
+    effective_timeout = resolve_probe_timeout(probe_timeout)
+    probe_path = os.path.join(root, PROBE_SCRIPT_REL)
+    if not os.path.isfile(probe_path):
+        record["exit_code"] = 2
+        record["note"] = (record.get("note", "") + " | " if "note" in record
+                          else "") + (
+            "probe script missing: %s not found; suite failed "
+            "explicitly, not skipped" % PROBE_SCRIPT_REL)
+        return record, None
+    if runner is None:
+        code, output, elapsed, timed_out = _run_command(
+            cmd, root, effective_timeout)
+    else:
+        code, output, elapsed = runner(cmd, root)
+        timed_out = False
+    record["elapsed_seconds"] = round(elapsed, 3)
+    record["exit_code"] = code
+    if timed_out:
+        timeout_note = ("timeout after %s seconds (suite %s)"
+                        % (_format_timeout(effective_timeout),
+                           PROBE_SUITE))
+        record["note"] = ((record.get("note", "") + " | ")
+                          if "note" in record else "") + timeout_note
+        return record, output
+    parsed = parse_probe_output(output)
+    if parsed is None:
+        if code == 2:
+            reason = next(
+                (ln for ln in (output or "").splitlines()
+                 if ln.startswith("无法执行：")),
+                "probe exited 2 without a reason line")
+            record["note"] = ((record.get("note", "") + " | ")
+                              if "note" in record else "") + (
+                "probe cannot run: %s" % reason[:300])
+        else:
+            record["note"] = ((record.get("note", "") + " | ")
+                              if "note" in record else "") + (
+                "unparseable probe output; heights unknown")
+            if code == 0:
+                record["exit_code"] = 2
+        return record, output
+    counts, heights, heights_map = probe_counts(parsed)
+    record.update(counts)
+    record["homepage_status"] = parsed.get("homepageStatus")
+    record["heights"] = heights
+    record["viewports"] = heights_map
+    record["screenshots"] = {
+        label: (vp.get("screenshot") or "")
+        for label, vp in (parsed.get("viewports") or {}).items()}
+    record["failures"] = parsed.get("failures") or []
+    record["probe_result"] = parsed.get("result")
+    return record, output
+
+
 def run_suite(suite, root, file_filter=None, runner=run_command,
-              timeout=None, file_timeout=None, workers=None):
+              timeout=None, file_timeout=None, workers=None,
+              probe_timeout=None):
     """Run one suite and return its summary record (not yet written).
 
     timeout is the per-suite limit in seconds (None = no limit). When
@@ -1191,6 +1400,10 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
     --file-timeout / RUN_TESTS_FILE_TIMEOUT / per-suite default);
     workers is the parallel worker count (None = resolve from
     --workers / RUN_TESTS_WORKERS / default 4).
+    probe_timeout is the probe layer's total limit in seconds (#731;
+    None = resolve from --probe-timeout / RUN_TESTS_PROBE_TIMEOUT /
+    120 default, capped at 120); it only applies to the
+    probe-console-live suite.
     """
     record = {"suite": suite, "total": 0, "passed": 0, "failed": 0,
               "skipped": 0, "elapsed_seconds": 0.0,
@@ -1199,12 +1412,23 @@ def run_suite(suite, root, file_filter=None, runner=run_command,
               "exit_code": 0}
     if file_filter:
         record["note"] = "subset run: file=%s" % file_filter
-    cmd = build_command(suite, root, file_filter)
+    if suite == PROBE_SUITE:
+        cmd = build_command(suite, root, file_filter,
+                            probe_timeout=probe_timeout)
+    else:
+        # probe_timeout 只用于探针层；其余三层保持旧调用签名，
+        # 否则 build_command 的桩函数（超时测试用三参数 lambda）
+        # 会因多余关键字参数报 TypeError（#731 回归，2026-12-09 19:49 轮修）。
+        cmd = build_command(suite, root, file_filter)
     if cmd is None:
         record["exit_code"] = 2
         record["note"] = (record.get("note", "") + " | " if file_filter
                           else "") + "no matching test files; suite skipped"
         return record, None
+    if suite == PROBE_SUITE:
+        stub = None if runner is run_command else runner
+        return _run_probe_suite(root, record, cmd, probe_timeout,
+                                runner=stub)
     if runner is run_command:
         expanded = build_file_commands(suite, root, file_filter)
         if expanded is not None:
@@ -1241,9 +1465,26 @@ def append_summary(summary_path, record):
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def summary_title(record):
+    """合跑汇总标题（任务 #733）：'通过/总数'，只读标题，不改计数口径。
+
+    无超时文件时标题与总数一致，如 '552/552'；有超时文件时分母
+    含超时文件数并注明排除数，如 '552/561（9 项超时未计入）'——
+    超时文件不计入 total/passed（计数未知），但标题不得仍写
+    '552/552' 假装全部跑完。分母 = total + 超时文件数。
+    """
+    total = record.get("total", 0)
+    passed = record.get("passed", 0)
+    excluded = len(record.get("timed_out_files") or [])
+    if excluded:
+        return "%d/%d（%d 项超时未计入）" % (
+            passed, total + excluded, excluded)
+    return "%d/%d" % (passed, total)
+
+
 def run_all(selected, root, summary_path, file_filter=None,
             runner=run_command, timeout=None, file_timeout=None,
-            workers=None):
+            workers=None, probe_timeout=None):
     """Run the selected suites in order; return the aggregate exit code.
 
     A failing suite never stops the later ones; every suite appends
@@ -1252,11 +1493,16 @@ def run_all(selected, root, summary_path, file_filter=None,
     A timed-out suite counts as failed (exit_code 124) and the later
     suites still run. A suite with timed-out files but no failing file
     exits 0 (#651), so it does not fail the aggregate.
+    probe_timeout is the probe layer's total limit in seconds (#731;
+    None = resolve from --probe-timeout / RUN_TESTS_PROBE_TIMEOUT /
+    120 default, capped at 120).
     """
     aggregate = 0
     for suite in selected:
         record, output = run_suite(suite, root, file_filter, runner,
-                                   timeout, file_timeout, workers)
+                                   timeout, file_timeout, workers,
+                                   probe_timeout=probe_timeout)
+        record["title"] = summary_title(record)
         append_summary(summary_path, record)
         if output:
             sys.stdout.write(output)
@@ -1274,7 +1520,7 @@ def main(argv=None):
                     "line per suite to tests/run-summary.jsonl.")
     parser.add_argument("--only", nargs="+", choices=list(SUITES),
                         default=list(SUITES),
-                        help="suites to run (default: all three)")
+                        help="suites to run (default: all four)")
     parser.add_argument("--file", default=None, metavar="NAME",
                         help="small-scale check: only run the test file "
                              "named NAME in each suite")
@@ -1303,6 +1549,14 @@ def main(argv=None):
                              "%s; or set the %s environment variable; "
                              "1 means serial, as in #651)"
                         % (DEFAULT_WORKERS, WORKERS_ENV_VAR))
+    parser.add_argument("--probe-timeout", type=float, default=None,
+                        metavar="SECONDS",
+                        help="probe-console-live total timeout in seconds "
+                             "(default: %s; or set the %s environment "
+                             "variable; capped at %s, smaller values "
+                             "allowed)"
+                        % (PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_ENV_VAR,
+                           PROBE_TIMEOUT_SECONDS))
     args = parser.parse_args(argv)
     root = os.path.abspath(args.root)
     summary_path = (os.path.abspath(args.summary) if args.summary
@@ -1320,7 +1574,8 @@ def main(argv=None):
         return 2
     return run_all(args.only, root, summary_path, args.file,
                    timeout=timeout, file_timeout=args.file_timeout,
-                   workers=args.workers)
+                   workers=args.workers,
+                   probe_timeout=args.probe_timeout)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,12 @@
 // fleet-console: 舰队控制台服务端，跑在 A7A 上（端口 8380）。
+// 任务 #729：控制台模板派发前主题查重预检接口（见 GET /api/topic-check、
+//   buildTopicCheckLive 与 runTopicCheck）。服务端读中转任务表（bus_list_tasks，
+//   近 30 天未取消）与共享工作区文件清单（wsWalk，与 /api/ws 同源），按
+//   fleet_send.py --check-topic 同款口径（extract_topic_words 提词、
+//   TOPIC_GENERIC_TERMS 通用词不单独构成命中、核心词命中才算）判定，不建任务；
+//   返回放行／拦截与命中摘要（仓库命中与任务命中各列前 10 条，另附通用词-only
+//   计数与例子）。标题缺失/空白/超 500 字回 400，中转读失败回 502。只动
+//   topic-check 相关处，不动其他接口与守门；不部署。
 // 任务 #711：控制台频道讨论服务端（见 CHANNEL_SPEAKER_AGENT、
 //   parseChannelsResponse、buildChannelThreadView、buildChannelSendParams、
 //   buildChannelReplyParams 与 GET /api/channels、GET /api/channel、
@@ -671,6 +679,239 @@ async function fetchBusTaskList() {
   } catch {
     return null;
   }
+}
+
+// 任务 #729：控制台模板派发前主题查重预检（见 GET /api/topic-check 与
+//   buildTopicCheckLive）。口径与 fleet_send.py --check-topic / run_topic_check
+//   完全一致（任务 #724 版）：extract_topic_words 提词（中文按同义词表最长匹配
+//   切词、停用词分隔；ASCII 词剔扩展名与通用词、版本号 token 跳过）、
+//   TOPIC_GENERIC_TERMS 通用词不单独构成命中（topicMatchIsHit：matched 里至少
+//   含一个非通用主题词）、仓库命中只比共享区文件名 token（不读 .b64 内容）、
+//   任务命中只比近 30 天未取消任务的标题。只读不建任务；中转 bus_list_tasks
+//   读失败调用方回 502；非法标题调用方回 400。表内容由 task-724/fleet_send.py
+//   经 ast 抽出，与 Python 版逐字一致（见 task-729/topic-tables.json）。
+const TOPIC_SYNONYMS = {
+  "用量": ["usage"],
+  "周报": ["report", "weekly"],
+  "邮件": ["email", "mail"],
+  "冒烟": ["smoke"],
+  "控制台": ["console"],
+  "成员": ["agent", "member"],
+  "头像": ["avatar"],
+  "告警": ["alert"],
+  "派发": ["dispatch"],
+  "查重": ["check", "dupcheck", "duplicate"],
+  "验收": ["acceptance"],
+  "模板": ["template"],
+  "评审": ["review"],
+  "报告": ["report"],
+  "修复": ["fix"],
+  "界面": ["frontend", "ui"],
+  "服务端": ["backend", "server"],
+  "归档": ["archive"],
+  "看门狗": ["watchdog"],
+  "守听": ["watch"],
+  "在岗": ["liveness"],
+  "停派": ["pause"],
+  "回写": ["writeback"],
+  "诊断": ["diagnostic"],
+  "快照": ["snapshot"],
+  "心跳": ["heartbeat"],
+  "时间线": ["timeline"],
+  "详情页": ["detail"],
+  "总览": ["overview"],
+  "轮次": ["round"],
+  "计数": ["count"],
+  "摘要": ["summary"],
+  "折叠": ["collapse"],
+  "自查": ["selfcheck"],
+  "定位": ["locate"],
+  "根因": ["rootcause"],
+  "去重": ["dedupe"],
+  "预检": ["precheck"],
+  "静默": ["silent"],
+  "历史": ["history"],
+  "曲线": ["curve"],
+  "导出": ["export"],
+  "报表": ["report"],
+  "上传": ["upload"],
+  "冲突": ["conflict"],
+  "防护": ["guard"],
+  "版本": ["version"],
+  "保留": ["retain"],
+  "搜索": ["search"],
+  "文件": ["file"],
+  "备份": ["backup"],
+  "恢复": ["restore"],
+  "演练": ["drill"],
+  "核对": ["verify"],
+  "瘦身": ["slim"],
+  "压力": ["stress"],
+  "协同": ["collab"],
+  "演示": ["demo"],
+  "偶发": ["flaky"],
+  "失败": ["failure"],
+};
+const TOPIC_GENERIC_EN = new Set(["a", "an", "automatic", "bus", "bus_list_tasks", "file", "html", "js", "json", "md", "mjs", "py", "script", "sh", "task", "test", "the", "txt", "yaml", "yml"]);
+const TOPIC_GENERIC_TERMS = new Set(["agent", "alert", "asof", "check", "console", "count", "dupcheck", "duplicate", "fleet", "frontend", "member", "overview", "precheck", "send", "summary", "topic", "ui", "usage", "台账", "告警", "夹具", "总览", "成员", "控制台", "摘要", "查重", "用量", "界面", "覆盖", "计数", "返工", "预检"]);
+const TOPIC_STOPWORDS = new Set(["一", "上", "下", "与", "个", "了", "任务", "传", "修", "做", "其余", "写", "加", "去", "发", "号", "和", "在", "地", "帮", "得", "或", "把", "改", "新", "是", "有", "来", "查", "次", "测试", "版", "的", "着", "第", "算", "给", "脚本", "自动", "补", "被", "要", "请", "读", "跑", "过"]);
+const TOPIC_CJK_RE = /[\u4e00-\u9fff]+/g;
+const TOPIC_ASCII_RE = /[A-Za-z0-9]+/g;
+const TOPIC_VERSION_RE = /^v\d+$/;
+const TOPIC_RECENT_DAYS = 30;
+const TOPIC_CHECK_MAX_HITS = 10;
+const TOPIC_CHECK_TITLE_MAX_LEN = 500;
+function topicSegmentCjk(run) {
+  const vocab = new Set(Object.keys(TOPIC_SYNONYMS));
+  const words = [];
+  let i = 0;
+  while (i < run.length) {
+    let matched = null;
+    for (const n of [4, 3, 2]) {
+      if (i + n <= run.length && vocab.has(run.slice(i, i + n))) { matched = run.slice(i, i + n); break; }
+    }
+    if (matched) { words.push(matched); i += matched.length; continue; }
+    if (TOPIC_STOPWORDS.has(run.slice(i, i + 2))) { i += 2; continue; }
+    if (TOPIC_STOPWORDS.has(run[i])) { i += 1; continue; }
+    let j = i;
+    while (j < run.length) {
+      if ([4, 3, 2].some((n) => j + n <= run.length && vocab.has(run.slice(j, j + n)))) break;
+      if (TOPIC_STOPWORDS.has(run.slice(j, j + 2)) || TOPIC_STOPWORDS.has(run[j])) break;
+      j += 1;
+    }
+    if (j - i >= 2) words.push(run.slice(i, j));
+    i = j;
+  }
+  return words;
+}
+function extractTopicWords(title) {
+  const terms = new Set();
+  const text = String(title || "").toLowerCase();
+  for (const run of text.match(TOPIC_CJK_RE) || []) {
+    for (const word of topicSegmentCjk(run)) {
+      if (TOPIC_STOPWORDS.has(word)) continue;
+      terms.add(word);
+      for (const s of TOPIC_SYNONYMS[word] || []) terms.add(s);
+    }
+  }
+  for (const token of text.match(TOPIC_ASCII_RE) || []) {
+    if (token.length < 2 || /^\d+$/.test(token)) continue;
+    if (TOPIC_GENERIC_EN.has(token)) continue;
+    if (TOPIC_VERSION_RE.test(token)) continue;
+    terms.add(token);
+  }
+  return terms;
+}
+function filenameTokens(p) {
+  let name = String(p || "").split("/").pop();
+  if (name.endsWith(".b64")) name = name.slice(0, -4);
+  const tokens = new Set();
+  for (const token of name.toLowerCase().split(/[^A-Za-z0-9]+/)) {
+    if (token.length < 2 || TOPIC_GENERIC_EN.has(token)) continue;
+    tokens.add(token);
+  }
+  return tokens;
+}
+function topicMatchIsHit(matched) {
+  return matched.some((t) => !TOPIC_GENERIC_TERMS.has(t));
+}
+function topicRepoCandidates(topicTerms, sharedNames) {
+  const candidates = [];
+  if (!topicTerms.size) return candidates;
+  for (const p of [...sharedNames].sort()) {
+    const ft = filenameTokens(p);
+    const matched = [...topicTerms].filter((t) => ft.has(t)).sort();
+    if (matched.length) candidates.push({ path: p, where: "\u5171\u4eab\u533a", matched });
+  }
+  return candidates;
+}
+function checkTopicRepo(topicTerms, sharedNames) {
+  return topicRepoCandidates(topicTerms, sharedNames).filter((c) => topicMatchIsHit(c.matched));
+}
+function checkTopicRepoGenericOnly(topicTerms, sharedNames) {
+  return topicRepoCandidates(topicTerms, sharedNames).filter((c) => !topicMatchIsHit(c.matched));
+}
+function topicTaskCandidates(topicTerms, tasks) {
+  const candidates = [];
+  if (!topicTerms.size) return candidates;
+  for (const t of tasks || []) {
+    const other = extractTopicWords((t && t.title) || "");
+    const matched = [...topicTerms].filter((w) => other.has(w)).sort();
+    if (matched.length) candidates.push({ id: t.id, title: (t && t.title) || "", matched });
+  }
+  return candidates;
+}
+function checkTopicTasks(topicTerms, tasks) {
+  return topicTaskCandidates(topicTerms, tasks).filter((c) => topicMatchIsHit(c.matched));
+}
+function checkTopicTasksGenericOnly(topicTerms, tasks) {
+  return topicTaskCandidates(topicTerms, tasks).filter((c) => !topicMatchIsHit(c.matched));
+}
+function listRecentTasks(allTasks, days, now) {
+  const cutoff = (now ? new Date(now) : new Date()).getTime()
+    - (days || TOPIC_RECENT_DAYS) * 24 * 60 * 60 * 1000;
+  const recent = [];
+  for (const t of allTasks || []) {
+    if (t && t.status === "cancelled") continue;
+    const created = Date.parse(String((t && t.createdAt) || ""));
+    if (Number.isNaN(created)) continue;
+    if (created >= cutoff) recent.push({ id: t.id, title: (t && t.title) || "", createdAt: t.createdAt });
+  }
+  return recent;
+}
+function summarizeTopicHits(repoHits, taskHits, repoGeneric, taskGeneric) {
+  const examples = [
+    ...repoGeneric.slice(0, 3).map((c) => ({ type: "repo", path: c.path, where: c.where, matched: c.matched })),
+    ...taskGeneric.slice(0, 2).map((c) => ({ type: "task", id: c.id, title: c.title, matched: c.matched })),
+  ];
+  return {
+    topic_hits: [
+      ...repoHits.map((c) => ({ type: "repo", path: c.path, where: c.where, matched: c.matched })),
+      ...taskHits.map((c) => ({ type: "task", id: c.id, title: c.title, matched: c.matched })),
+    ],
+    generic_only: { repo_count: repoGeneric.length, task_count: taskGeneric.length, examples },
+  };
+}
+function runTopicCheck(title, sharedNames, recentTasks) {
+  const topicTerms = extractTopicWords(title);
+  const repoCands = topicRepoCandidates(topicTerms, sharedNames || []);
+  const taskCands = topicTaskCandidates(topicTerms, recentTasks || []);
+  return {
+    title,
+    topic_terms: [...topicTerms].sort(),
+    repo_hits: repoCands.filter((c) => topicMatchIsHit(c.matched)),
+    repo_generic: repoCands.filter((c) => !topicMatchIsHit(c.matched)),
+    task_hits: taskCands.filter((c) => topicMatchIsHit(c.matched)),
+    task_generic: taskCands.filter((c) => !topicMatchIsHit(c.matched)),
+  };
+}
+function buildTopicCheck(title, sharedNames, recentTasks) {
+  const r = runTopicCheck(title, sharedNames, recentTasks);
+  const blocked = r.repo_hits.length > 0 || r.task_hits.length > 0;
+  const summary = summarizeTopicHits(r.repo_hits, r.task_hits, r.repo_generic, r.task_generic);
+  return {
+    decision: blocked ? "block" : "allow",
+    title: r.title,
+    topic_terms: r.topic_terms,
+    repo_hits: summary.topic_hits.filter((h) => h.type === "repo").slice(0, TOPIC_CHECK_MAX_HITS),
+    repo_total: r.repo_hits.length,
+    task_hits: summary.topic_hits.filter((h) => h.type === "task").slice(0, TOPIC_CHECK_MAX_HITS),
+    task_total: r.task_hits.length,
+    generic_only: summary.generic_only,
+  };
+}
+async function buildTopicCheckLive(title) {
+  let tasks = null;
+  try {
+    // bus_list_tasks 实测常近 10 秒（见文件头 #484），用 30 秒超时；失败返回 null，调用方回 502。
+    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT }, 30000);
+    tasks = Array.isArray(res && res.tasks) ? res.tasks : null;
+  } catch {
+    return null;
+  }
+  if (!tasks) return null;
+  const files = wsWalk("") || [];
+  return buildTopicCheck(title, files.map((f) => f.path), listRecentTasks(tasks));
 }
 // 任务上是否已有相同改派留言：按留言首行判定（与 hasReviewVerdict 同口径）。
 // 改派留言首行是「改派：<原因>，自动改派给 <目标>」，原因与目标在同一任务
@@ -4806,6 +5047,19 @@ const server = http.createServer((req, res) => {
       return;
     }
   }
+  // 主题查重预检（任务 #729）：GET /api/topic-check?title=…，见 buildTopicCheckLive。
+  // 只读不建任务；标题缺失/空白/超 500 字回 400；中转任务表读失败回 502。
+  if (url.pathname === "/api/topic-check" && req.method === "GET") {
+    const title = (url.searchParams.get("title") || "").trim();
+    if (!title) { res.writeHead(400); return res.end(JSON.stringify({ error: "title required" })); }
+    if (title.length > TOPIC_CHECK_TITLE_MAX_LEN) { res.writeHead(400); return res.end(JSON.stringify({ error: "title too long" })); }
+    buildTopicCheckLive(title).then((result) => {
+      if (!result) { res.writeHead(502); return res.end(JSON.stringify({ error: "relay_unavailable" })); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result));
+    }).catch(() => { res.writeHead(502); res.end(JSON.stringify({ error: "relay_unavailable" })); });
+    return;
+  }
   if (url.pathname === "/api/tasks") {
     const d = readData();
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -5112,6 +5366,12 @@ export { CHANNEL_SPEAKER_AGENT, parseChannelsResponse, buildChannelThreadView,
   buildChannelSendParams, channelInviteRecipients, buildChannelInviteBody,
   buildChannelReplyParams, extractSentMessageId, listChannels,
   readChannelThread, sendChannelThread, replyChannelThread };
+// 任务 #729：导出主题查重纯函数与主题预检供 tests/test_console_topic_check.mjs
+// 导入断言；其余导出与 v84 相同。
+export { extractTopicWords, filenameTokens, topicMatchIsHit,
+  checkTopicRepo, checkTopicRepoGenericOnly, checkTopicTasks, checkTopicTasksGenericOnly,
+  listRecentTasks, summarizeTopicHits, runTopicCheck, buildTopicCheck, buildTopicCheckLive };
+
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, "0.0.0.0", () => console.log("fleet-console on", PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
