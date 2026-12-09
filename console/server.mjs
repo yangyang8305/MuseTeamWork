@@ -304,6 +304,12 @@ const REVIEWS_FILE = process.env.FLEET_CONSOLE_REVIEWS || path.join(DIR, "review
 const TEMPLATES_FILE = path.join(DIR, "templates.json");
 const ALERTS_HISTORY_FILE = path.join(DIR, "alerts-history.json");
 const ALERTS_SILENCE_FILE = path.join(DIR, "alerts-silence.json");
+// 任务 #716：共享工作区密钥扫描命中记录（fleet-ws 在 PUT /files/ 时写，
+// 见 fleet-ws-v82-scan.mjs）。文件在 WS_ROOT 根目录（与 FLEET_WS_ROOT 同目录），
+// JSON 数组，每条 {at, path, features, size}；只含特征名与路径，不含密钥值。
+const SCAN_HITS_FILE = path.join(WS_ROOT, ".scan-secret-hits.json");
+// /api/alerts 最多同时展示的扫描命中条数（取最新）；完整记录仍在上述文件里。
+const MAX_SCAN_ALERTS = 50;
 // 任务 #406：手动清除记录（alerts-cleared.json，数组，每条
 // {fingerprint, level, kind, agent, taskId, title, clearedAt, clearedBy,
 // clearedHow: "manual"}）；只存控制台目录，不写中转数据文件。
@@ -782,6 +788,9 @@ function alertTaskId(a) {
   return m ? Number(m[1]) : null;
 }
 function alertFingerprint(a) {
+  // 任务 #716：自带 fingerprint 的告警（如扫描命中）直接用它做去重键，
+  // 使同一路径不同时间、不同路径的命中各成一条历史记录；其余沿用旧规则。
+  if (typeof a.fingerprint === "string" && a.fingerprint) return a.fingerprint;
   const taskId = alertTaskId(a);
   let fp = `${a.level}:${a.kind}:${a.agent ?? ""}${taskId !== null ? ":" + taskId : ""}`;
   // 任务 #425：用量突增指纹带起止值（如 warning:用量突增:worker-01:31-51）。
@@ -930,9 +939,27 @@ function appendAudit(action, target, detail, actor) {
     console.error("audit write failed:", e.message);
   }
 }
+// 任务 #716：读 fleet-ws 的密钥扫描命中记录；文件缺失/损坏时视为空，不报错。
+function readScanHits() {
+  try {
+    const v = JSON.parse(fs.readFileSync(SCAN_HITS_FILE, "utf8"));
+    return Array.isArray(v)
+      ? v.filter((h) => h && typeof h.path === "string" && Array.isArray(h.features))
+      : [];
+  } catch { return []; }
+}
 function listAudit(limit) {
   const n = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
-  return readAudit().slice().reverse().slice(0, n);
+  // 任务 #716：审计除 audit.json 外，并入扫描命中（action scan.secret-hit，
+  // actor fleet-ws）；按时间倒序，取前 n 条。
+  const merged = readAudit().map((e) => ({ ...e }));
+  for (const h of readScanHits()) {
+    merged.push({ at: h.at, actor: "fleet-ws", action: "scan.secret-hit",
+      target: h.path,
+      detail: `命中特征：${h.features.join("、")}；文件 ${typeof h.size === "number" ? h.size : "未知"} 字节` });
+  }
+  merged.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+  return merged.slice(0, n);
 }
 // 每次算 /api/alerts 时更新历史：仍在报的只更新 lastSeen/count（clearedAt
 // 清回 null，复发也按此处理）；本轮已消失的写 clearedAt 并保留记录。
@@ -2049,6 +2076,18 @@ function computeAlertsFromData(d, usage) {
       title: `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）接近上限`,
       detail: `文件数达上限的 ${filePct1}%，上限 ${QUOTA_MAX_FILES}；达 ${QUOTA_CRIT_PCT}% 时报 critical`,
       at: null });
+  // 任务 #716：共享工作区密钥扫描命中——fleet-ws 写的 .scan-secret-hits.json
+  // 里每条命中在 /api/alerts 出一条 warning（含路径与命中特征名）；写入本身
+  // 未被拦截，告警只提示检查并轮换相关密钥。fingerprint 带路径与命中时间，
+  // 使不同命中在告警历史里各成一条。
+  for (const h of readScanHits().slice(-MAX_SCAN_ALERTS)) {
+    const features = h.features.join("、");
+    alerts.push({ level: "warning", kind: "scan.secret-hit", agent: "fleet-ws",
+      fingerprint: `warning:scan.secret-hit:${h.path}:${h.at}`,
+      title: `共享工作区文件 ${h.path} 疑似含密钥（${features}）`,
+      detail: `写入于 ${h.at}，文件 ${typeof h.size === "number" ? h.size : "未知"} 字节，命中特征：${h.features.join(", ")}；写入未拦截，仅告警，请检查并轮换相关密钥。`,
+      at: h.at || null });
+  }
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
   // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]；

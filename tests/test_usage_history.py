@@ -6,10 +6,25 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import usage_history
+
+
+# asof 须是近期东京墙钟：#717 起 record() 校验 asof（不得早于 7 天前、
+# 不得晚于当前 1 小时以上），冻结旧日期的用例会随时间失效，改用相对时间。
+_TOKYO = timezone(timedelta(hours=9))
+
+
+def _recent(minutes_ago=60):
+    return (datetime.now(_TOKYO) - timedelta(minutes=minutes_ago)).strftime(
+        "%Y-%m-%d %H:%M")
+
+
+RECENT = _recent(60)
+RECENT2 = _recent(90)
 
 
 def write_usage(directory, data):
@@ -32,7 +47,7 @@ class TestRecord(unittest.TestCase):
     def test_append_adds_entry_with_fields(self):
         path = write_usage(self.tmp.name, {"members": []})
         self.assertTrue(
-            usage_history.record(path, "worker-01", 4, "0% 已用", "2026-11-30 11:07")
+            usage_history.record(path, "worker-01", 4, "0% 已用", RECENT)
         )
         data = read_usage(path)
         self.assertEqual(len(data["history"]), 1)
@@ -40,38 +55,38 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(entry["member"], "worker-01")
         self.assertEqual(entry["week_pct"], 4)
         self.assertEqual(entry["extra"], "0% 已用")
-        self.assertEqual(entry["asof"], "2026-11-30 11:07")
+        self.assertEqual(entry["asof"], RECENT)
         self.assertTrue(entry["recorded_at"].endswith("+09:00"))
         self.assertEqual(data["members"], [])
 
     def test_append_creates_history_when_missing(self):
         path = write_usage(self.tmp.name, {"alert_at_pct": 80})
-        usage_history.record(path, "worker-02", 1, "x", "2026-11-30 08:59")
+        usage_history.record(path, "worker-02", 1, "x", RECENT2)
         data = read_usage(path)
         self.assertEqual(len(data["history"]), 1)
         self.assertEqual(data["alert_at_pct"], 80)
 
     def test_consecutive_duplicate_is_skipped(self):
         path = write_usage(self.tmp.name, {"members": []})
-        args = (path, "worker-01", 4, "0% 已用", "2026-11-30 11:07")
+        args = (path, "worker-01", 4, "0% 已用", RECENT)
         self.assertTrue(usage_history.record(*args))
         self.assertFalse(usage_history.record(*args))
         self.assertEqual(len(read_usage(path)["history"]), 1)
 
     def test_same_values_after_different_entry_are_recorded(self):
         path = write_usage(self.tmp.name, {"members": []})
-        usage_history.record(path, "worker-01", 4, "e", "2026-11-30 11:07")
-        usage_history.record(path, "worker-02", 1, "e", "2026-11-30 08:59")
+        usage_history.record(path, "worker-01", 4, "e", RECENT)
+        usage_history.record(path, "worker-02", 1, "e", RECENT2)
         self.assertTrue(
-            usage_history.record(path, "worker-01", 4, "e", "2026-11-30 11:07")
+            usage_history.record(path, "worker-01", 4, "e", RECENT)
         )
         self.assertEqual(len(read_usage(path)["history"]), 3)
 
     def test_different_week_pct_is_not_a_duplicate(self):
         path = write_usage(self.tmp.name, {"members": []})
-        usage_history.record(path, "worker-01", 4, "e", "2026-11-30 11:07")
+        usage_history.record(path, "worker-01", 4, "e", RECENT)
         self.assertTrue(
-            usage_history.record(path, "worker-01", 5, "e", "2026-11-30 11:07")
+            usage_history.record(path, "worker-01", 5, "e", RECENT)
         )
         self.assertEqual(len(read_usage(path)["history"]), 2)
 
@@ -82,8 +97,8 @@ class TestRecord(unittest.TestCase):
             for i in range(499)
         ]}
         path = write_usage(self.tmp.name, data)
-        usage_history.record(path, "m", 500, "", "2026-11-30 01:00")
-        usage_history.record(path, "m", 501, "", "2026-11-30 01:01")
+        usage_history.record(path, "m", 500, "", RECENT)
+        usage_history.record(path, "m", 501, "", RECENT)
         history = read_usage(path)["history"]
         self.assertEqual(len(history), 500)
         self.assertEqual(history[0]["week_pct"], 1)
@@ -92,14 +107,14 @@ class TestRecord(unittest.TestCase):
     def test_missing_file_raises(self):
         missing = os.path.join(self.tmp.name, "nope.json")
         with self.assertRaises(FileNotFoundError):
-            usage_history.record(missing, "worker-01", 4, "e", "2026-11-30 11:07")
+            usage_history.record(missing, "worker-01", 4, "e", RECENT)
 
     def test_invalid_json_raises(self):
         path = os.path.join(self.tmp.name, "usage.json")
         with open(path, "w", encoding="utf-8") as f:
             f.write("{not json")
         with self.assertRaises(ValueError):
-            usage_history.record(path, "worker-01", 4, "e", "2026-11-30 11:07")
+            usage_history.record(path, "worker-01", 4, "e", RECENT)
 
 
 class TestCli(unittest.TestCase):
@@ -122,7 +137,7 @@ class TestCli(unittest.TestCase):
         proc = self.run_cli(
             "record", "--usage", path, "--name", "worker-01",
             "--week-pct", "4", "--extra", "0% 已用",
-            "--asof", "2026-11-30 11:07",
+            "--asof", RECENT,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
@@ -132,7 +147,7 @@ class TestCli(unittest.TestCase):
     def test_cli_duplicate_reports_not_appended(self):
         path = write_usage(self.tmp.name, {"members": []})
         argv = ["record", "--usage", path, "--name", "worker-01",
-                "--week-pct", "4", "--extra", "e", "--asof", "2026-11-30 11:07"]
+                "--week-pct", "4", "--extra", "e", "--asof", RECENT]
         self.run_cli(*argv)
         proc = self.run_cli(*argv)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -144,7 +159,7 @@ class TestCli(unittest.TestCase):
         proc = self.run_cli(
             "record", "--usage", os.path.join(self.tmp.name, "nope.json"),
             "--name", "worker-01", "--week-pct", "4",
-            "--extra", "e", "--asof", "2026-11-30 11:07",
+            "--extra", "e", "--asof", RECENT,
         )
         self.assertEqual(proc.returncode, 2)
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
+  fleet_send.py --check-topic <标题>
   fleet_send.py task [--force] [--high-risk] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] <assignee> <title> <body...>
   选项（--force、--high-risk、--deliverables）必须写在成员名之前；成员名之后
   出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
@@ -137,7 +138,17 @@
   本轮误拦纯属通用词表缺词，补表即够。extract_topic_words 与
   _topic_match_is_hit 不动；只改 TOPIC_SYNONYMS、
   TOPIC_GENERIC_TERMS、TOPIC_STOPWORDS 三处集合与相关注释。
-  不动用量／在岗／停派三道守门与 exit 码。"""
+  不动用量／在岗／停派三道守门与 exit 码。
+  任务 #718：--check-topic <标题> 干跑预检——要确认一个标题会
+  不会被主题查重拦下，总管只能用正文 probe-only 真跑一次派发
+  试探（12:49 轮 #701 前就是这么做的，试跑被拦、未建任务才无
+  害；若标题恰好不被拦，试跑会真的建出一个无用任务）。本模式
+  只跑主题查重两路（仓库脚本 + 近 30 天任务，与 task 派发同口
+  径：同一批纯函数、同一命中判定），打印命中清单与放行／拦截
+  判定，不建任务、不走用量／在岗／停派守门、不写中转、不写本
+  地日志。放行 exit 0、拦截 exit 6（与派发时主题查重被拦同码）、
+  查重读不到 fail closed exit 1。只动本模式与用法说明，不动
+  task 派发流程与既有退出码口径。"""
 import base64
 import hashlib
 import json
@@ -885,6 +896,33 @@ def check_topic_tasks_generic_only(topic_terms, tasks):
             if not _topic_match_is_hit(c[2])]
 
 
+def run_topic_check(title, work_root, shared_names=None, recent=None,
+                    exclude_basenames=None):
+    """任务 #718：主题查重两路的纯计算（--check-topic 干跑的口径，
+    与 task 派发时同一批纯函数、同一命中判定；只读不写）。
+    shared_names：共享区文件路径集合；recent：近 30 天任务
+    [(id, title, createdAt)]；exclude_basenames：拟交付文件名
+    集合（干跑无交付文件时为 None）。返回 dict：title、
+    topic_terms（排序后）、repo_hits / task_hits（会拦下派发的
+    命中）、repo_generic / task_generic（只含通用词的放行候选）。"""
+    topic_terms = extract_topic_words(title)
+    repo_cands = _topic_repo_candidates(
+        topic_terms, work_root, shared_names or set(), exclude_basenames)
+    task_cands = _topic_task_candidates(topic_terms, recent or [])
+    return {
+        "title": title,
+        "topic_terms": sorted(topic_terms),
+        "repo_hits": [c for c in repo_cands
+                      if _topic_match_is_hit(c[2])],
+        "repo_generic": [c for c in repo_cands
+                         if not _topic_match_is_hit(c[2])],
+        "task_hits": [c for c in task_cands
+                      if _topic_match_is_hit(c[2])],
+        "task_generic": [c for c in task_cands
+                         if not _topic_match_is_hit(c[2])],
+    }
+
+
 # ---- 派发超时自动读回确认（任务 #573）----
 # 背景：#495 与 #567 派发时 #568——bus_create_task 调用超时但任务
 # 实际已建出，现行办法靠总管人工读中转确认是否已建出再决定是否
@@ -1208,8 +1246,10 @@ def append_dispatch_log(record):
 # 务调用；--help 与各用法行写明正确格式与“选项必须在成员名之前”。
 USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
+  fleet_send.py --check-topic <标题>
   fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>
   fleet_send.py --help
+--check-topic <标题>（任务 #718）：干跑预检，只跑主题查重两路并打印命中清单与放行／拦截判定，不建任务、不走守门、不写中转；放行 exit 0、拦截 exit 6、查重读不到 exit 1。
 选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；成员名之后
 出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
 --high-risk（任务 #706）：高风险任务，在正文头加「【高风险·待放行】」标记（只放正文，不放标题），控制台审批门放行后成员方可执行。
@@ -1349,6 +1389,69 @@ def main(argv):
         print(USAGE)
         raise SystemExit(0)
     cmd = argv[1]
+    if cmd == "--check-topic" or cmd.startswith("--check-topic="):
+        # 任务 #718：干跑预检——只跑主题查重两路，不建任务、不走
+        # 用量／在岗／停派守门、不写中转、不写本地日志。标题可带
+        # 空格：--check-topic 后余下参数拼成标题（与 task 的标题
+        # 单参数不同，干跑标题常含空格与标点）。
+        if cmd.startswith("--check-topic="):
+            title = cmd.split("=", 1)[1]
+            if len(argv) > 2:
+                title = (title + " " + " ".join(argv[2:])).strip()
+        else:
+            title = " ".join(argv[2:]).strip()
+        if not title:
+            print("用法：fleet_send.py --check-topic <标题>",
+                  file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            _shared = list_shared_files()
+            _recent = list_recent_tasks()
+        except Exception as ex:
+            print(json.dumps({"check_topic": title, "verdict": "error",
+                              "verdict_zh": "查重失败",
+                              "error": f"无法完成主题查重（{ex}）"},
+                             ensure_ascii=False))
+            print(f"主题查重读不到，干跑失败：{ex}", file=sys.stderr)
+            raise SystemExit(1)
+        report = run_topic_check(title, os.getcwd(),
+                                 shared_names=_shared, recent=_recent)
+        blocked = bool(report["repo_hits"] or report["task_hits"])
+        verdict = "block" if blocked else "allow"
+        print(json.dumps({
+            "check_topic": title,
+            "verdict": verdict,
+            "verdict_zh": "拦截" if blocked else "放行",
+            "topic_terms": report["topic_terms"],
+            "repo_hits": [{"path": p, "where": w, "matched": m}
+                          for p, w, m in report["repo_hits"]],
+            "task_hits": [{"id": i, "title": t, "matched": m}
+                          for i, t, m in report["task_hits"]],
+            "generic_only": summarize_topic_hits(
+                [], [], report["repo_generic"],
+                report["task_generic"])["generic_only"],
+        }, ensure_ascii=False))
+        print(f"主题查重干跑：标题《{title}》", file=sys.stderr)
+        if blocked:
+            print(f"判定：拦截（仓库命中 {len(report['repo_hits'])} 个，"
+                  f"近 30 天任务命中 {len(report['task_hits'])} 个）",
+                  file=sys.stderr)
+            for p, w, m in report["repo_hits"][:10]:
+                print(f"同主题脚本已存在：{p}（{w}）"
+                      f"命中：{'、'.join(m)}", file=sys.stderr)
+            for i, t, m in report["task_hits"][:10]:
+                print(f"近 30 天已有同主题任务：#{i} 《{t}》"
+                      f"命中：{'、'.join(m)}", file=sys.stderr)
+            if (len(report["repo_hits"]) > 10
+                    or len(report["task_hits"]) > 10):
+                print("命中清单过长，只列前 10 条，完整清单见上行 JSON。",
+                      file=sys.stderr)
+        else:
+            print(f"判定：放行（无命中；只含通用词候选：仓库 "
+                  f"{len(report['repo_generic'])} 个、任务 "
+                  f"{len(report['task_generic'])} 个）", file=sys.stderr)
+        print("干跑未建任务、未走守门、未写中转。", file=sys.stderr)
+        raise SystemExit(6 if blocked else 0)
     if cmd == "msg":
         to, body = argv[2], " ".join(argv[3:])
         print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),

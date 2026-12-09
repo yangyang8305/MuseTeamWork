@@ -47,6 +47,10 @@
 //      { member, week_pct, extra, asof, recorded_at }，recorded_at 为
 //      Asia/Tokyo 的 ISO 8601；history 上限 500 条，超限去最旧。
 //      同时刷新 usage.updated 为当日东京日期。
+//   7. 任务 #717：写回前校验 asof（validateUsageAsof）：须以
+//      YYYY-MM-DD HH:MM 开头、按东京解读不得晚于当前时间 1 小时以上、
+//      不得早于 7 天前，否则拒绝写入并记一条日志（invalid-asof），
+//      不更新成员行、不追加 history 点。
 //
 // 回报文本格式（两号真实格式，见测试；均为 bus 实取原文）：
 //   worker-01：#687 用量自报（2026-12-09 08:15 JST 查）：本周已用 35%…；
@@ -118,6 +122,31 @@ function parseUsageAsof(value) {
     || c.getUTCHours() !== h || c.getUTCMinutes() !== mi || c.getUTCSeconds() !== sec)
     return NaN;
   return utcMs - 9 * 60 * 60 * 1000; // Asia/Tokyo = UTC+9
+}
+
+// 任务 #717：校验用量台账 asof。asof 须以 YYYY-MM-DD HH:MM 开头（其后可带
+// 自由文本后缀，如 " 任务 690 回报"，校验只看开头、后缀原样保留），按
+// Asia/Tokyo（UTC+9，无夏令时）解读：不得晚于当前时间 1 小时以上，不得
+// 早于 7 天前；否则拒绝写入并记日志。格式与范围口径与 parseUsageAsof
+// 一致（自由文本开头 YYYY-MM-DD HH:MM 按东京计）。nowMs 可选，默认 Date.now()。
+// 返回 { ok: true, asofMs } 或 { ok: false, reason }，reason 为
+// empty-asof / bad-format / bad-date / future-asof / too-old-asof。
+function validateUsageAsof(value, nowMs) {
+  if (typeof value !== "string" || !value) return { ok: false, reason: "empty-asof" };
+  const m = value.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+  if (!m) return { ok: false, reason: "bad-format" };
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const h = Number(m[4]), mi = Number(m[5]);
+  const utcMs = Date.UTC(y, mo - 1, d, h, mi);
+  const c = new Date(utcMs);
+  if (c.getUTCFullYear() !== y || c.getUTCMonth() !== mo - 1 || c.getUTCDate() !== d
+    || c.getUTCHours() !== h || c.getUTCMinutes() !== mi)
+    return { ok: false, reason: "bad-date" };
+  const asofMs = utcMs - 9 * 60 * 60 * 1000; // Asia/Tokyo = UTC+9
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  if (asofMs > now + 60 * 60 * 1000) return { ok: false, reason: "future-asof" };
+  if (asofMs < now - 7 * 24 * 60 * 60 * 1000) return { ok: false, reason: "too-old-asof" };
+  return { ok: true, asofMs };
 }
 
 // —— 回报文本解析 ——
@@ -347,6 +376,17 @@ function runUsageNudgeWriteback(deps) {
       markProcessed();
       continue;
     }
+    // 任务 #717：写回前校验 asof（格式 / 未来 1 小时 / 7 天前），不合规
+    // 拒绝写入并记日志，不更新成员行、不追加 history 点。
+    const check = validateUsageAsof(parsed.asof, now);
+    if (!check.ok) {
+      log("usage nudge writeback: invalid asof for task", task.id, member,
+        parsed.asof, check.reason);
+      results.push({ ...base, status: "skipped", skipped: "invalid-asof",
+        asof: parsed.asof, reason: check.reason });
+      markProcessed();
+      continue;
+    }
     const curAsof = parseUsageAsof(m.asof);
     if (Number.isFinite(curAsof) && parsed.asofMs <= curAsof) {
       results.push({ ...base, status: "skipped", skipped: "stale-asof",
@@ -385,6 +425,6 @@ function runUsageNudgeWriteback(deps) {
 }
 
 export { USAGE_NUDGE_TITLE, CONSOLE_AGENT, MAX_HISTORY,
-  parseUsageAsof, parseUsageReport, findReportText,
+  parseUsageAsof, validateUsageAsof, parseUsageReport, findReportText,
   readWritebackState, writeWritebackState, writeUsageFile,
   runUsageNudgeWriteback };

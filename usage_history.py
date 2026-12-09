@@ -16,7 +16,11 @@ Rules:
 * if the newest entry for the same member has identical
   ``member`` + ``week_pct`` + ``asof``, the new record is skipped
   (deduplication only looks at consecutive entries);
-* a missing file or invalid JSON raises an error (the CLI exits 2).
+* a missing file or invalid JSON raises an error (the CLI exits 2);
+* 任务 #717：asof 校验——record() 写入前校验 asof：须以 YYYY-MM-DD HH:MM
+  开头（其后可带自由文本后缀，原样保留），按 Asia/Tokyo 解读不得晚于
+  当前时间 1 小时以上、不得早于 7 天前，否则拒绝写入并报错（CLI 打印
+  error 到 stderr，退出码 2），不改文件。
 
 CLI::
 
@@ -30,6 +34,7 @@ Pure Python standard library, no secrets.
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +45,37 @@ except Exception:  # pragma: no cover - tzdata missing fallback
     JST = timezone(timedelta(hours=9))
 
 MAX_HISTORY = 500
+
+# 任务 #717：asof 须以 YYYY-MM-DD HH:MM 开头（其后可带自由文本后缀）。
+_ASOF_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})")
+
+
+def validate_asof(asof, now=None):
+    """校验台账 asof（任务 #717），返回 (ok, reason)。
+
+    规则：asof 须以 YYYY-MM-DD HH:MM 开头（其后自由文本后缀原样保留），
+    按 Asia/Tokyo 解读不得晚于当前时间 1 小时以上、不得早于 7 天前。
+    reason 为 ""（通过）或 empty-asof / bad-format / bad-date /
+    future-asof / too-old-asof。now 可选，默认当前东京时间（测试可注入）。
+    """
+    if not isinstance(asof, str) or not asof:
+        return False, "empty-asof"
+    m = _ASOF_RE.match(asof)
+    if not m:
+        return False, "bad-format"
+    try:
+        asof_dt = datetime(
+            int(m.group(1)), int(m.group(2)), int(m.group(3)),
+            int(m.group(4)), int(m.group(5)), tzinfo=JST,
+        )
+    except ValueError:
+        return False, "bad-date"
+    now_dt = now if now is not None else datetime.now(JST)
+    if asof_dt > now_dt + timedelta(hours=1):
+        return False, "future-asof"
+    if asof_dt < now_dt - timedelta(days=7):
+        return False, "too-old-asof"
+    return True, ""
 
 
 def now_iso():
@@ -64,12 +100,16 @@ def _load(usage_path):
     return data, history
 
 
-def record(usage_path, name, week_pct, extra, asof):
+def record(usage_path, name, week_pct, extra, asof, now=None):
     """Append one history entry; return True if appended, False if skipped.
 
     Skipped means the newest entry already has the same member,
     week_pct and asof (consecutive duplicate).
+    Raises ValueError on invalid asof (task #717): nothing is written.
     """
+    ok, reason = validate_asof(asof, now)
+    if not ok:
+        raise ValueError("invalid asof %r: %s" % (asof, reason))
     data, history = _load(usage_path)
     entry = {
         "member": name,

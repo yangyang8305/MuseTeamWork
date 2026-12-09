@@ -1,11 +1,12 @@
-// test_fleet_ws_scan.mjs — fleet-ws PUT /files/ 密钥扫描（任务 #714）。
+// test_fleet_ws_scan.mjs — fleet-ws PUT /files/ 密钥扫描（任务 #716，返工 #714）。
 // 隔离实例：每个测试起一个真 fleet-ws-v82-scan.mjs 进程（临时 FLEET_WS_ROOT
 // 与随机端口、假令牌），走 HTTP PUT/GET 验证，不碰现网、不联网。
 // 文中密钥全是公开示例/假值（AKIAIOSFODNN7EXAMPLE 为 AWS 文档示例）。
 // 运行：node --test tests/test_fleet_ws_scan.mjs
 // （与 fleet-ws-v82-scan.mjs 保持同一相对布局：测试在 tests/ 下，
-//  被测文件在上一级；交付时先把 task-714/fleet-ws-v82-scan.mjs.b64 解码
-//  到同目录的 fleet-ws-v82-scan.mjs 再跑。）
+//  被测文件在上一级。fleet-ws 一半 #716 不动：本文件与 #714 交付的
+//  fleet-ws-v82-scan.mjs 逐字节一致（12347 字节，sha256 5519c96e…），
+//  随任务目录一并交付，只为让本测试能独立跑；现网已部署上线。）
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
