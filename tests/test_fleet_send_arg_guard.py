@@ -107,7 +107,7 @@ class ArgGuardTest(unittest.TestCase):
         self.assertIn(
             "fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] "
             "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
-            "[--refresh-baseline] <成员> <标题> <正文>", msg)
+            "[--refresh-baseline] [--override-reason <文本>] <成员> <标题> <正文>", msg)
         self.assertIn("必须写在成员名之前", msg)
 
     def test_normal_dispatch_unaffected(self):
@@ -160,7 +160,7 @@ class ArgGuardTest(unittest.TestCase):
             self.assertIn(
                 "fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] "
                 "[--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] "
-                "[--refresh-baseline] <成员> <标题> <正文>", out)
+                "[--refresh-baseline] [--override-reason <文本>] <成员> <标题> <正文>", out)
             self.assertIn("必须写在成员名之前", out)
             self.assertEqual(self.calls, [])  # --help 不建任务
 

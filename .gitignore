@@ -58,3 +58,4 @@ work-588/
 dispatch-transcript.jsonl
 tests/run-summary.jsonl
 dispatch-log.jsonl
+fleet_send_overrides.jsonl

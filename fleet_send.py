@@ -2,7 +2,7 @@
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
   fleet_send.py --check-topic <标题>
-  fleet_send.py task [--force] [--high-risk] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] <assignee> <title> <body...>
+  fleet_send.py task [--force] [--high-risk] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] [--override-reason <文本>] <assignee> <title> <body...>
   选项（--force、--high-risk、--deliverables）必须写在成员名之前；成员名之后
   出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
   （任务 #628：#623 事故——位置参数之后的 --title/--body 被静默
@@ -163,7 +163,25 @@
   命中须是非通用核心词且与旧任务标题核心词重合）：核心词无现
   成定义、口径变化大；补表即够，与 #698/#708 同款。只动通用词
   集、版本号跳过与相关注释，不动 _topic_match_is_hit、用量／在
-  岗／停派守门与 exit 码。"""
+  岗／停派守门与 exit 码。
+  任务 #749：--force 越过审计记录——主题查重误拦频发，总管每轮
+  多次 --force 越过（如 #737/#738/#739 三件同轮越过），越过理由
+  只散在 STATUS.md 文字里、无结构记录，下一次扩通用词表时无据
+  可查。新增 --override-reason <文本> 选项（可选，写在成员名之
+  前；未传时记空字符串）：--force 建任务成功后，把一条越过记录
+  追加进仓库 fleet_send_overrides.jsonl（一行一条 JSON，字段：
+  at（ISO 8601 时间）、title、repo_hits（本次被越过的仓库命中，
+  路径与 matched 词摘要）、task_hits（本次被越过的任务命中，任
+  务号与标题摘要）、reason（--override-reason 的值）），同时在
+  stdout 打印同一条记录（JSON 单行）。--check-topic 被拦时，若
+  同一标题在 fleet_send_overrides.jsonl 里已有越过记录，在输出里
+  提示“该标题已有 N 条越过记录（最近一次 <at>，原因：<reason>）”，
+  只提示、不改放行／拦截判定、不改 exit 码。无 --deliverables 时
+  本次派发未跑主题查重，repo_hits/task_hits 记空列表；有
+  --deliverables 时记本次被越过的命中摘要（工作树与近 30 天任务
+  两路，共享区一路按 #698 既有口径不含在内）。不改三道守门、不改
+  标题截断防护、exit 码不变。记录写入尽力而为（写失败不阻塞派
+  发、不改退出码），且经 sanitize_for_transcript 清洗、不含令牌。"""
 import base64
 import hashlib
 import json
@@ -1278,6 +1296,76 @@ def append_dispatch_log(record):
                             DISPATCH_LOG_GITIGNORE_LINE, record)
 
 
+# ---- --force 越过审计记录（任务 #749）----
+# 背景见模块 docstring：--force 越过主题查重的理由只散在 STATUS.md
+# 文字里，下一次扩通用词表时无据可查。本节只读写仓库根的
+# fleet_send_overrides.jsonl（一行一条 JSON），不碰派发流程与守门。
+OVERRIDES_FILENAME = "fleet_send_overrides.jsonl"
+OVERRIDES_GITIGNORE_LINE = "fleet_send_overrides.jsonl"
+
+
+def overrides_path():
+    """越过记录文件路径：缺省为脚本所在目录（仓库根）的
+    fleet_send_overrides.jsonl；测试可用 FLEET_OVERRIDES_FILE
+    环境变量指到临时文件（与 FLEET_TRANSCRIPT_FILE 同法）。"""
+    return os.environ.get("FLEET_OVERRIDES_FILE") or os.path.join(
+        HERE, OVERRIDES_FILENAME)
+
+
+def build_override_record(title, repo_hits, task_hits, reason, at=None):
+    """拼一条越过记录：at（UTC ISO）、title、repo_hits（[{path,
+    where, matched}]，--check-topic 输出同款）、task_hits（[{id,
+    title, matched}]）、reason（--override-reason 的值，未传记空
+    字符串）。只含已打印过的命中摘要，不含令牌。"""
+    stamp = at or datetime.now(timezone.utc)
+    return {
+        "at": stamp.isoformat().replace("+00:00", "Z"),
+        "title": title,
+        "repo_hits": [{"path": p, "where": w, "matched": list(m)}
+                      for p, w, m in repo_hits],
+        "task_hits": [{"id": i, "title": t, "matched": list(m)}
+                      for i, t, m in task_hits],
+        "reason": reason or "",
+    }
+
+
+def append_override_record(record):
+    """把一条越过记录追加进 overrides 文件（先清洗令牌，再补
+    .gitignore；与 append_transcript 共用 _append_log_file）。
+    任何失败只返回 False，不抛异常、不阻塞派发、不改退出码。"""
+    return _append_log_file(overrides_path(),
+                            OVERRIDES_GITIGNORE_LINE, record)
+
+
+def read_override_records(path=None):
+    """读 overrides 文件全部记录（坏行跳过）。文件不存在或读
+    不到返回 []，不抛异常——--check-topic 提示只读不写。"""
+    records = []
+    try:
+        with open(path or overrides_path(), encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(rec, dict) and "title" in rec:
+                    records.append(rec)
+    except Exception:
+        return []
+    return records
+
+
+def find_prior_overrides(title, records=None):
+    """同一标题（精确相等）的既有越过记录，按文件顺序（即追加
+    顺序、at 升序）返回；最近一次即最后一条。"""
+    if records is None:
+        records = read_override_records()
+    return [r for r in records if r.get("title") == title]
+
+
 # ---- task 参数解析防串位（任务 #628）----
 # 背景：#623 事故——fleet_send.py task 的选项解析只处理成员名
 # 之前的 --flag，位置参数之后出现的 --title/--body 被静默当成
@@ -1288,12 +1376,13 @@ def append_dispatch_log(record):
 USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
   fleet_send.py --check-topic <标题>
-  fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>
+  fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] [--override-reason <文本>] <成员> <标题> <正文>
   fleet_send.py --help
 --check-topic <标题>（任务 #718）：干跑预检，只跑主题查重两路并打印命中清单与放行／拦截判定，不建任务、不走守门、不写中转；放行 exit 0、拦截 exit 6、查重读不到 exit 1。
-选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；成员名之后
+选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline、--override-reason）必须写在成员名之前；成员名之后
 出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
 --high-risk（任务 #706）：高风险任务，在正文头加「【高风险·待放行】」标记（只放正文，不放标题），控制台审批门放行后成员方可执行。
+--override-reason <文本>（任务 #749）：--force 越过主题查重的理由；--force 建任务成功后连同本次被越过的命中摘要记进 fleet_send_overrides.jsonl，未传记空字符串。
 --baseline <共享区 .b64 文件名>：派发前核对基线新鲜度，共享区基线 .b64 解码后 sha256 与仓库当前
 同名文件不一致时拒绝建任务（exit 7）；基线名可带子路径（如 console/server-v71.mjs.b64 → console/server.mjs），
 裸名且仓库里有多个同名文件时按基线内容 sha256 消歧；--refresh-baseline 先把仓库最新版重放进共享区再派（须与
@@ -1302,11 +1391,13 @@ USAGE = """用法：
 TASK_USAGE = (
     "用法：fleet_send.py task [--force] [--high-risk] "
     "[--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] "
-    "[--local-path <仓库内路径>] [--refresh-baseline] <成员> <标题> <正文>\n"
-    "选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline）必须写在成员名之前；"
+    "[--local-path <仓库内路径>] [--refresh-baseline] "
+    "[--override-reason <文本>] <成员> <标题> <正文>\n"
+    "选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline、--override-reason）必须写在成员名之前；"
     "成员名之后出现的 --flag 不会被当作选项，"
     "标题或正文以 -- 开头时拒绝建任务；"
     "--high-risk 在正文头加「【高风险·待放行】」标记（任务 #706 审批门）；"
+    "--override-reason 是 --force 越过主题查重的理由（任务 #749），未传记空字符串；"
     "--baseline 滞后时拒绝建任务（exit 7），"
     "--refresh-baseline 与 --local-path 须与 --baseline 同用。")
 
@@ -1315,7 +1406,8 @@ def parse_task_args(args):
     """解析 task 子命令参数，返回 TaskArgs（5 元组，与旧调用兼容：
     (force, deliverables, assignee, title, body)，另带 .baseline
     、.refresh_baseline 属性，任务 #659；.local_path 属性，任务
-    #665；.high_risk 属性，任务 #706）。
+    #665；.high_risk 属性，任务 #706；.override_reason 属性，任务
+    #749）。
 
     用法错误时 raise SystemExit（exit 非零），并打印正确用法；
     其中标题或正文以 -- 开头时直接拒绝，绝不继续建任务。
@@ -1329,6 +1421,7 @@ def parse_task_args(args):
     refresh_baseline = False
     local_path = None
     high_risk = False
+    override_reason = ""
     while args and args[0].startswith("--"):
         flag = args[0]
         if flag == "--force":
@@ -1336,6 +1429,15 @@ def parse_task_args(args):
             args = args[1:]
         elif flag == "--high-risk":
             high_risk = True
+            args = args[1:]
+        elif flag == "--override-reason":
+            if len(args) < 2:
+                raise SystemExit(
+                    "usage: --override-reason 需要一段越过理由文本")
+            override_reason = args[1]
+            args = args[2:]
+        elif flag.startswith("--override-reason="):
+            override_reason = flag.split("=", 1)[1]
             args = args[1:]
         elif flag == "--deliverables":
             if len(args) < 2:
@@ -1397,12 +1499,13 @@ def parse_task_args(args):
     assignee, title, body = args[0], args[1], " ".join(args[2:])
     if title.startswith("--") or body.startswith("--"):
         raise SystemExit(
-            "错误：选项（--force、--deliverables）必须写在成员名之前；"
+            "错误：选项（--force、--deliverables、--override-reason）必须写在成员名之前；"
             f"标题或正文以 -- 开头（标题={title!r}），拒绝建任务。\n"
             f"{TASK_USAGE}")
     return TaskArgs(force, deliverables, assignee, title, body,
                     baseline=baseline, refresh_baseline=refresh_baseline,
-                    local_path=local_path, high_risk=high_risk)
+                    local_path=local_path, high_risk=high_risk,
+                    override_reason=override_reason)
 
 
 class TaskArgs(tuple):
@@ -1411,17 +1514,20 @@ class TaskArgs(tuple):
     5 元组解包兼容，另带 .baseline（共享区 .b64 文件名或 None）
     、.refresh_baseline（bool）两个属性；任务 #665 再加
     .local_path（--local-path 显式指定的仓库内相对路径或 None）；
-    任务 #706 再加 .high_risk（--high-risk 是否给出，bool）。"""
+    任务 #706 再加 .high_risk（--high-risk 是否给出，bool）；
+    任务 #749 再加 .override_reason（--override-reason 的值，
+    未传记空字符串）。"""
 
     def __new__(cls, force, deliverables, assignee, title, body,
                 baseline=None, refresh_baseline=False, local_path=None,
-                high_risk=False):
+                high_risk=False, override_reason=""):
         self = super().__new__(
             cls, (force, deliverables, assignee, title, body))
         self.baseline = baseline
         self.refresh_baseline = refresh_baseline
         self.local_path = local_path
         self.high_risk = high_risk
+        self.override_reason = override_reason
         return self
 
 
@@ -1459,6 +1565,18 @@ def main(argv):
                                  shared_names=_shared, recent=_recent)
         blocked = bool(report["repo_hits"] or report["task_hits"])
         verdict = "block" if blocked else "allow"
+        # 任务 #749：被拦时查同一标题的既有越过记录，只提示、不改
+        # 判定与 exit 码；放行时不读记录文件。
+        prior_overrides = None
+        if blocked:
+            _prior = find_prior_overrides(title)
+            if _prior:
+                _latest = _prior[-1]
+                prior_overrides = {
+                    "count": len(_prior),
+                    "latest_at": _latest.get("at"),
+                    "latest_reason": _latest.get("reason", ""),
+                }
         print(json.dumps({
             "check_topic": title,
             "verdict": verdict,
@@ -1471,6 +1589,7 @@ def main(argv):
             "generic_only": summarize_topic_hits(
                 [], [], report["repo_generic"],
                 report["task_generic"])["generic_only"],
+            "prior_overrides": prior_overrides,
         }, ensure_ascii=False))
         print(f"主题查重干跑：标题《{title}》", file=sys.stderr)
         if blocked:
@@ -1486,6 +1605,11 @@ def main(argv):
             if (len(report["repo_hits"]) > 10
                     or len(report["task_hits"]) > 10):
                 print("命中清单过长，只列前 10 条，完整清单见上行 JSON。",
+                      file=sys.stderr)
+            if prior_overrides is not None:
+                print(f"该标题已有 {prior_overrides['count']} 条越过记录"
+                      f"（最近一次 {prior_overrides['latest_at']}，"
+                      f"原因：{prior_overrides['latest_reason']}）",
                       file=sys.stderr)
         else:
             print(f"判定：放行（无命中；只含通用词候选：仓库 "
@@ -1506,6 +1630,7 @@ def main(argv):
         refresh_baseline_flag = parsed.refresh_baseline
         local_path = parsed.local_path
         high_risk = parsed.high_risk
+        override_reason = parsed.override_reason
         blocked, info = usage_guard(assignee)
         if blocked and not force:
             print(json.dumps({"blocked": True, **info}, ensure_ascii=False))
@@ -1786,6 +1911,24 @@ def main(argv):
                           "deliverables_checked": deliverables,
                           "baseline_checked": baseline_info,
                           **title_info} | created, ensure_ascii=False))
+        # 任务 #749：--force 建任务成功后记一条越过记录（追加进
+        # fleet_send_overrides.jsonl，同时在 stdout 打印同一条记
+        # 录）。命中取本次派发已算的 topic_check_info；无
+        # --deliverables 时本次未跑主题查重，命中记空列表，不另
+        # 调中转补查；写失败不阻塞派发、不改退出码。
+        if force:
+            _hits = (topic_check_info or {}).get("topic_hits", [])
+            # 先清洗再写再打印：理由文本万一夹带令牌原文，文件与
+            # stdout 里的同一条记录都不含它（与派发日志同款纵深防御）。
+            _override = sanitize_for_transcript(build_override_record(
+                title,
+                [(h["path"], h["where"], h["matched"]) for h in _hits
+                 if h.get("type") == "repo"],
+                [(h["id"], h["title"], h["matched"]) for h in _hits
+                 if h.get("type") == "task"],
+                override_reason))
+            append_override_record(_override)
+            print(json.dumps(_override, ensure_ascii=False))
     else:
         raise SystemExit(f"未知子命令：{cmd}\n{USAGE}")
 

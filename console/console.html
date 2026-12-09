@@ -1543,6 +1543,7 @@ function bindExpand(){
    GET  /api/channels -> {channels:[{name, count}]}
    GET  /api/channel?name=<频道名>&thread=<串号> -> {name, thread, messages:[{id, from, body, at}]}
    GET  /api/channel?name=<频道名>（不带 thread）-> {name, threads:[{thread, title, firstAt, lastAt, count}]}（#722 服务端，#723 界面：串按串号倒序）
+   #741 服务端：串对象另带 stale（布尔）与 lastActivityAt（ISO，最后活动时间）；#747 界面只按 stale 显示停滞标记。
    POST /api/channel/send {name, title, body, invite:[成员名]} -> {ok, threadId}
    POST /api/channel/:name/thread/:id/reply {body} -> {ok}
    参考：中转 bus_channels 返回 {channels:[{channel, messages}]}，字段名与
@@ -1614,9 +1615,28 @@ async function fetchChannelThreads(name){
     $('ch-threads').innerHTML = '<span class="text-dim">串列表暂不可用：服务端串列表接口未就绪（GET /api/channel 不带 thread 应回串列表），可手工输入串号打开。</span>';
   }
 }
+/* ---------- 频道串停滞提醒（#747，界面） ---------- */
+/* 以后端 stale 字段为准：stale 为真才显示标记，前端不自己判停滞，
+   有新回复后后端 stale 变假，下次拉列表标记即消失。静默时长只做
+   展示：取 lastActivityAt（无则 lastAt）距今的整小时数，与服务端
+   silentHours 同口径（向下取整）；时间非法时只显「停滞」不带时长。
+   样式复用既有告警徽标 .badge--warn（琥珀底＋文字双编码），不用
+   大面积红色；行内徽标，不增页面高度。 */
+function staleHoursSince(iso, now){
+  const t = Date.parse(iso || '');
+  if (isNaN(t)) return null;
+  const ms = (now == null ? Date.now() : now) - t;
+  if (ms < 0) return 0;
+  return Math.floor(ms / 3600000);
+}
+function staleThreadMark(t, now){
+  if (!t || t.stale !== true) return '';
+  const h = staleHoursSince(t.lastActivityAt || t.lastAt, now);
+  return ' <span class="badge badge--warn">停滞' + (h == null ? '' : ' ' + h + ' 小时') + '</span>';
+}
 function renderChannelThreads(){
   $('ch-threads').innerHTML = chThreads.length ? chThreads.map(t =>
-    `<div class="line-item${t.thread === chThreadId ? ' is-selected' : ''}" data-thread="${esc(String(t.thread))}"><strong>#${esc(String(t.thread))}</strong> ${esc(t.title || '')} <span class="text-dim">${jst(t.firstAt)} ~ ${jst(t.lastAt)} · ${Number(t.count) || 0} 条</span></div>`).join('')
+    `<div class="line-item${t.thread === chThreadId ? ' is-selected' : ''}" data-thread="${esc(String(t.thread))}"><strong>#${esc(String(t.thread))}</strong> ${esc(t.title || '')}${staleThreadMark(t)} <span class="text-dim">${jst(t.firstAt)} ~ ${jst(t.lastAt)} · ${Number(t.count) || 0} 条</span></div>`).join('')
     : '<span class="text-dim">该频道暂无讨论串</span>';
   $('ch-threads').querySelectorAll('[data-thread]').forEach(el => el.onclick = () => openThreadById(Number(el.dataset.thread)));
 }
@@ -1642,7 +1662,7 @@ async function openThread(){
 function renderThread(){
   const d = chThreadData || {};
   const msgs = Array.isArray(d.messages) ? d.messages : [];
-  $('ch-thread-title').textContent = '#' + (d.name || chSelected) + ' · 串 ' + (d.thread != null ? d.thread : chThreadId);
+  $('ch-thread-title').innerHTML = '#' + esc(d.name || chSelected) + ' · 串 ' + esc(String(d.thread != null ? d.thread : chThreadId)) + staleThreadMark(d);
   $('ch-thread').innerHTML = msgs.length ? msgs.map(m =>
     `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from || '')}</strong>：<span class="body-text">${esc(m.body || '')}</span></div>`).join('')
     : '<span class="text-dim">该串暂无消息</span>';
