@@ -268,6 +268,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+// 任务 #690：用量自报完成回报自动写回台账（独立模块，部署在控制台目录）。
+import { runUsageNudgeWriteback, writeUsageFile } from "./server-usage-nudge-writeback.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
@@ -4557,6 +4559,16 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
     sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
     runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
     runUsageAutoNudge().catch((e) => console.error("usage auto-nudge check failed:", e.message));
+    // 任务 #690：用量自报完成回报自动写回台账（与自动催报同节拍；
+    // 只扫 console 建的「用量自报」已完成任务，解析回报写回 usage.json）。
+    (async () => {
+      try {
+        const r = runUsageNudgeWriteback({ data: await readDataLive(), usage: readUsage(),
+          writeUsage: (u) => writeUsageFile(u, USAGE_FILE),
+          appendAudit: (a, t, d, actor) => appendAudit(a, t, d, actor) });
+        if (!r.ok) console.error("usage nudge writeback failed:", JSON.stringify(r.results));
+      } catch (e) { console.error("usage nudge writeback failed:", e.message); }
+    })();
   }, AUTO_REASSIGN_INTERVAL_MS);
   autoReassignTimer.unref();
 }

@@ -3198,3 +3198,29 @@
 - 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 35%（asof 2026-12-08 23:15 任务 687 回报）、worker-02 27%（asof 2026-12-08 23:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过：④ 用量新鲜度 PASS（三号 age 18.77/9.81/9.76 小时，stale 空），轮初④ FAIL 随台账更新闭合。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 自查（2026-12-09 09:16 JST，fleet-audit）
+
+- 任务总数 690，open 0（queued 0、claimed 0），done 614，cancelled 76。无 queued 超 10 分钟、无 claimed 超 30 分钟未更新的任务。
+- 成员动静（40 分钟窗）：worker-01 最近事件 2026-12-09T00:06:50Z（消息 #802，#690 完成回报），约 9 分钟前；worker-02 最近事件 2026-12-08T23:54:32Z（消息 #801），约 22 分钟前。两号均活着，无任务压在没动静的成员身上。
+- 无需催办、无需改派、无需试探任务、无需叫醒邮件。未给用户发消息。
+
+## 建造（2026-12-09 09:49–10:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v126.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v127.md 清单。
+- 本机 VM 本轮初又重启过（uptime 1 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 4976，任务 690（open 0、done 614、cancelled 76），控制台 seq 4976 与中转一致，告警 2 条 warning、0 critical，待审 pending 1（#690）。
+- 轮次开头验收（#690 用量自报回执自动写回台账，worker-01）：交付取回核对与消息 #802 一致——模块 server-usage-nudge-writeback.mjs（19568 字节，sha256 2ed69d20…）与测试 test_console_usage_nudge_writeback.mjs（15528 字节，sha256 847a1809…），两件均在 fleet-ws task-690/；总管独立复跑新测试 10/10 全过，v75 基线对照 9 失败 1 通过（与成员回报一致）。两处小订正已随部署改入：① 测试基线默认路径 ../../task-683/server-v75.mjs 在仓库布局里不存在，改成仓库根 ../server-v75.mjs（连同头注释里的对照命令）；② 模块头注释称解析失败“不记已处理（下轮再试）”，与代码实际记已处理不符，注释改成与代码一致（记已处理，避免每 4 分钟重复刷日志；下次催报建新任务时再处理）。订正后重跑：新模块 10/10，基线对照仍 9 失败 1 通过。
+- #690 部署为控制台 v76：server.mjs 接入写回模块（import + 4 分钟节拍内调用，与 runUsageAutoNudge 同节拍；模块文件同时放在仓库根与 console/，两份 sha 775c8149… 一致，console/ 份为部署源）；新 server.mjs 268741 字节，sha 64a3e883…；node --check 通过；A7A 备份 server.mjs.bak-v76（v75，sha 325f6721…），两文件推上后 sha 与本地一致，fleet-console 重启后 active，三服务均 active。
+- #690 现网验证通过：首个节拍 00:59:27Z（服务 00:55:25Z 重启后约 4 分钟）写回扫描跑通，状态文件 usage-nudge-writeback.json 已生成，#620/#622/#687/#688 四件记已处理；#687/#688 各追加 1 条 history（worker-01 35% asof 2026-12-09 08:15 任务 687 回报、worker-02 27% asof 2026-12-09 08:18 任务 688 回报，recorded_at 2026-12-09T09:59:27+09:00），审计记 2 条 usage.nudge-writeback；台账值 35%/27% 未变。附带发现：08:49 轮手工更新把 UTC 小时（23:15/23:18）写进了按东京解读的 asof 字段，写回模块按东京墙钟订正为 08:15/08:18，worker-02 的 reset 同步订正为报告原文 2026-12-13 15:46 UTC（与原 2026-12-14 00:46 JST 同一时刻）；仓库 console/usage.json 已从 A7A 同步回（sha bfc2d99a… 一致，history 29 条），usage-ledger.md 表与条目已更新。今后 asof 以写回模块的东京墙钟为准。#690 控制台评审 200 过审。PRODUCT.md 队列本项划掉。
+- 本轮新派两件（守门均通过）：
+  - #691（冒烟，worker-02）：约 2 分钟内完成；源文件 smoke-20261209j.txt（25 字节，sha256 cf1952b7…），回写文件总管经 fleet_ws.py 独立读回，内容即源 sha256（65 字节），源文件未改动；控制台评审 200 过审。
+  - #692（测试基线引用路径仓库内校验，worker-01）：本轮新提功能，见下；领取后进行中，验收交下一轮开头。
+- 本轮新功能推进两项：队列「用量自报回执自动写回台账」#690 已部署并现网验证（上轮新提、本轮闭合）；新提「测试基线引用路径仓库内校验」#692 已派（根因：#661 与 #690 两次出现同一类缺陷——成员测试里写的基线默认路径在成员工作区能解析、在仓库里不存在；修法：元测试扫描 tests/ 下测试文件引用的基线默认路径并断言仓库内存在，杀伤力用改坏一处引用验证）。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——首跑 Python 767 项、766 过 1 失败（test_latency_baseline 的 test_run_regression_names_segment，全套负载下时序偶发，单跑 20 项全过），tests-stubs 首跑 456 项、455 过 1 失败（test_usage_autopause.mjs：v76 的 server.mjs 新增 import 写回模块，测试只拷 server.mjs 到临时目录致模块找不到——总管修测试夹具同拷模块后单跑通过）；修后重跑全绿：Python 767/767 全过（85.2 秒）、node-verify 408/408（24.5 秒）、tests-stubs 456/456 全过（152.0 秒）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。
+- 镜像同步：mirror_sync --apply（全套跑完后，不并行写）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0（复核前 24 个未核实项取回解码后定性为相同）、相同 196；新增 63 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：01:03:14Z bus 483.5ms、mcp 263.6ms、console 806.8ms、connect_tls 219.9ms，均无回归旗标。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 2 条 warning（用量突增 15→35、13→27），0 critical，不推邮件。
+- 待审队列：pending 0（#690/#691 已过审）；#692 进行中，验收交下一轮。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 692，open 1（#692 claimed），done 615，cancelled 76。headSeq 4984；控制台 seq 4984 与中转一致。
+- 用量：总管 0%（asof 2026-12-08 14:17 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报，写回模块订正）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报，写回模块订正）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

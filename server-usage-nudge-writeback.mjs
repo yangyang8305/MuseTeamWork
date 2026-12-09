@@ -1,0 +1,390 @@
+// server-usage-nudge-writeback.mjs — 用量自报完成回报自动写回台账（任务 #690）。
+//
+// 背景：#687/#688 的用量自报完成回报只发了消息，总管须手工把数字写进
+// usage.json（23:15/23:19Z 完成回报，23:52Z 台账仍是旧值 15%/13%，总管
+// 手工更新后才变 35%/27%）。本模块在 4 分钟定时器节拍内扫描最近完成的、
+// 由 console 建的、标题为「用量自报」的任务，解析完成回报并写回 usage.json。
+//
+// 与 v75 基线（仓库根 server-v75.mjs，267904 字节）的关系：
+//   - 本模块是新增的独立模块，不改 v75 服务端文件本身；v75 无写回能力，
+//     同套测试跑 v75 对应入口至少 4 项失败（见 tests/
+//     test_console_usage_nudge_writeback.mjs 的“基线检出”与 TEST_WRITEBACK_SRC 对照）。
+//   - 不改 auto-nudge 建任务逻辑（runUsageAutoNudge、USAGE_NUDGE_TITLE、
+//     usageNudgeBody 均不动）；不动 usage.json 现有字段形状，只更新成员行
+//     week_pct / extra / reset / asof 并追加 history 点。
+//   - asof 解析复用 #581 的 parseUsageAsof 口径（自由文本 YYYY-MM-DD HH:MM
+//     按 Asia/Tokyo 计，带时区 ISO 仍走 Date.parse）。
+//
+// 接入方法（部署时由总管把下面三行接进控制台服务端的 4 分钟节拍，
+// 与 runUsageAutoNudge 同节拍；本模块自身不启定时器、不调中转、不建任务）：
+//   import { runUsageNudgeWriteback, writeUsageFile } from "./server-usage-nudge-writeback.mjs";
+//   const r = runUsageNudgeWriteback({ data: await readDataLive(), usage: readUsage(),
+//     writeUsage: (u) => writeUsageFile(u, USAGE_FILE),
+//     appendAudit: (a, t, d, actor) => appendAudit(a, t, d, actor) });
+//   if (!r.ok) console.error("usage nudge writeback failed:", JSON.stringify(r.results));
+// 其中 readDataLive 含 journal 合并的消息（#675 口径，bus_inbox 一路已拿掉），
+// readUsage / USAGE_FILE 与 v75 同名同义。
+//
+// 写回规则：
+//   1. 只扫 title === "用量自报" 且 status === "done" 的任务；建任务者字段
+//      （createdBy/agent/creator）存在且不是 "console" 时跳过（not-console）；
+//      字段缺失时按 console 建处理（中转任务对象目前不持久化建任务者，
+//      同标题任务均由 console 自动催报或总管手工催报产生，回报都应写回）。
+//   2. 回报文本来源：先取 task.result（完成时填的结果文本），为空再取
+//      该成员发来的、引用本任务（#id / 任务 #id / taskId）或含「用量自报」
+//      的最新一条消息（bus_inbox / journal 合并后的 messages）。
+//   3. 解析三项（本周用量、额外池、重置时间）加 asof，任一项缺失即解析失败：
+//      只记一条 console.error（经 logError 注入，默认 console.error），
+//      不写台账、不建任务、并记已处理（避免每 4 分钟重复刷日志；
+//      下次催报建新任务时再处理）。
+//   4. 只当解析出的 asof 新于 usage.json 现有 asof（parseUsageAsof 比较）
+//      时才更新该成员行并追加 history 点；asof 旧于台账跳过（stale-asof）。
+//   5. 幂等：已处理任务 id 持久化在 usage-nudge-writeback.json
+//      （与 usage-auto-nudge.json 同目录同风格）；重复扫描不再追加 history，
+//      即使台账 asof 事后被人工改旧也不重复追加。台账无此成员行时跳过
+//      （no-member，不新建成员行）。
+//   6. history 点形状与 usage_history.py 一致：
+//      { member, week_pct, extra, asof, recorded_at }，recorded_at 为
+//      Asia/Tokyo 的 ISO 8601；history 上限 500 条，超限去最旧。
+//      同时刷新 usage.updated 为当日东京日期。
+//
+// 回报文本格式（两号真实格式，见测试；均为 bus 实取原文）：
+//   worker-01：#687 用量自报（2026-12-09 08:15 JST 查）：本周已用 35%…；
+//     额外池已用 0%，剩余 1B tokens；重置时间 Dec 13 at 11:11 PM JST
+//   worker-02：用量自报（2026-12-08 23:18 UTC 查询）：
+//     - 本周用量：27%（免费周限额），与上次记录持平，无订阅
+//     - 额外池：0% 已用，剩余 1B tokens
+//     - 重置时间：2026-12-13 15:46 UTC（2026-12-14 00:46 JST）
+// asof 取回报时间：worker-01 从 "YYYY-MM-DD HH:MM JST 查" 按东京取；
+// worker-02 从 "YYYY-MM-DD HH:MM UTC 查询" 直接按 UTC 取文中日期，
+// 文中只有 "HH:MM UTC 查询"（缺日期）时才配任务完成日期。
+// asof 不认裸日期：重置时间本身就是日期，裸 "YYYY-MM-DD HH:MM" 若无
+// 查/查询标记、不带时区 ISO，一律不认，避免把重置时间误认成 asof。
+// 台账 asof 文本统一写东京墙钟时间：
+//   "YYYY-MM-DD HH:MM 任务 <id> 回报"（与台账现有 "2026-12-01 05:52 任务 236 回报" 同形）。
+// reset 归一化进台账现有形状：月名式 "Dec 13 at 11:11 PM JST" 写成
+// "2026-12-13 23:11 JST"（年取 asof 所在东京年，重置月小于 asof 月时进一年）；
+// 数字式 "2026-12-13 15:46 UTC" 原样保留。extra 写成 "0% 已用，剩 1B"
+// （与台账现有 "0% 已用，剩 1B" 同形）。
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const USAGE_NUDGE_TITLE = "用量自报";
+const CONSOLE_AGENT = "console";
+const WRITEBACK_STATE_FILE = path.join(DIR, "usage-nudge-writeback.json");
+const MAX_HISTORY = 500; // 与 usage_history.py 的上限一致
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+// —— 东京墙钟换算（Asia/Tokyo = UTC+9，无夏令时；与 #581 同法）——
+function tokyoParts(ms) {
+  const t = new Date(ms + 9 * 60 * 60 * 1000);
+  return { y: t.getUTCFullYear(), mo: t.getUTCMonth() + 1, da: t.getUTCDate(),
+    h: t.getUTCHours(), mi: t.getUTCMinutes(), s: t.getUTCSeconds() };
+}
+function tokyoDateTime(ms) {
+  const p = tokyoParts(ms);
+  return `${p.y}-${pad2(p.mo)}-${pad2(p.da)} ${pad2(p.h)}:${pad2(p.mi)}`;
+}
+function tokyoDate(ms) {
+  const p = tokyoParts(ms);
+  return `${p.y}-${pad2(p.mo)}-${pad2(p.da)}`;
+}
+function tokyoISO(ms) {
+  const p = tokyoParts(ms);
+  return `${p.y}-${pad2(p.mo)}-${pad2(p.da)}T${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}+09:00`;
+}
+
+// 任务 #581：解析用量台账 asof。自由文本取开头的 YYYY-MM-DD HH:MM
+// （可带秒），按 Asia/Tokyo（UTC+9，无夏令时）计；带 Z 或 ±HH:MM 时区
+// 标记的 ISO 时间仍走 Date.parse；其余解析不到返回 NaN。
+// （本模块复用 #581 口径原文；v75 内同一函数未导出，部署接入时以 v75 为准。）
+function parseUsageAsof(value) {
+  if (typeof value !== "string" || !value) return NaN;
+  const v = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v)) {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : NaN;
+  }
+  const m = v.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return NaN;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const h = Number(m[4]), mi = Number(m[5]), sec = Number(m[6] || 0);
+  const utcMs = Date.UTC(y, mo - 1, d, h, mi, sec);
+  const c = new Date(utcMs);
+  if (c.getUTCFullYear() !== y || c.getUTCMonth() !== mo - 1 || c.getUTCDate() !== d
+    || c.getUTCHours() !== h || c.getUTCMinutes() !== mi || c.getUTCSeconds() !== sec)
+    return NaN;
+  return utcMs - 9 * 60 * 60 * 1000; // Asia/Tokyo = UTC+9
+}
+
+// —— 回报文本解析 ——
+function parseWeekPct(text) {
+  let m = text.match(/本周已用\s*(\d+(?:\.\d+)?)\s*%/);
+  if (!m) m = text.match(/本周[^\d%]{0,8}(\d+(?:\.\d+)?)\s*%/);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return v >= 0 && v <= 100 ? v : null;
+}
+
+function parseExtra(text) {
+  const pctM = text.match(/额外池[^0-9]{0,8}(\d+(?:\.\d+)?)\s*%/);
+  if (!pctM) return null;
+  const pct = Number(pctM[1]);
+  if (!(pct >= 0 && pct <= 100)) return null;
+  let remM = text.match(/剩余\s*(\d+(?:\.\d+)?)\s*([BMK])\s*tokens?/i);
+  if (!remM) remM = text.match(/剩\s*(\d+(?:\.\d+)?)\s*([BMK])\s*tokens?/i);
+  if (!remM) return null;
+  const remaining = `${remM[1]}${remM[2].toUpperCase()}`;
+  return { extra_pct: pct, extra_remaining: remaining,
+    extra: `${String(pct)}% 已用，剩 ${remaining}` };
+}
+
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+
+function parseReset(text, asofMs) {
+  // 月名式：重置时间 Dec 13 at 11:11 PM JST（"重置时间" 后可带全角/半角冒号）
+  const m1 = text.match(/重置时间\s*[:：]?\s*([A-Za-z]{3,9})\s+(\d{1,2})\s+at\s+(\d{1,2}):(\d{2})\s*([AP])\.?M\.?\s*(JST|UTC)/i);
+  if (m1) {
+    const mo = MONTHS[m1[1].toLowerCase().slice(0, 3)];
+    if (!mo) return null;
+    const day = Number(m1[2]);
+    let h = Number(m1[3]) % 12;
+    if (/p/i.test(m1[5])) h += 12;
+    const mi = Number(m1[4]);
+    const asofTokyo = tokyoParts(asofMs);
+    let y = asofTokyo.y;
+    if (mo < asofTokyo.mo) y += 1; // 跨年进位：asof 在 12 月、重置在 1 月
+    const t = Date.UTC(y, mo - 1, day, h, mi);
+    const c = new Date(t);
+    if (c.getUTCFullYear() !== y || c.getUTCMonth() !== mo - 1 || c.getUTCDate() !== day
+      || c.getUTCHours() !== h || c.getUTCMinutes() !== mi) return null;
+    return `${y}-${pad2(mo)}-${pad2(day)} ${pad2(h)}:${pad2(mi)} ${m1[6].toUpperCase()}`;
+  }
+  // 数字式：重置时间 2026-12-13 15:46 UTC（时区标记可缺，缺时不补）
+  const m2 = text.match(/重置时间\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(UTC|JST)?/);
+  if (m2) {
+    const y = Number(m2[1]), mo = Number(m2[2]), d = Number(m2[3]);
+    const h = Number(m2[4]), mi = Number(m2[5]), sec = Number(m2[6] || 0);
+    const t = Date.UTC(y, mo - 1, d, h, mi, sec);
+    const c = new Date(t);
+    if (c.getUTCFullYear() !== y || c.getUTCMonth() !== mo - 1 || c.getUTCDate() !== d
+      || c.getUTCHours() !== h || c.getUTCMinutes() !== mi || c.getUTCSeconds() !== sec)
+      return null;
+    return `${m2[1]}-${m2[2]}-${m2[3]} ${m2[4]}:${m2[5]}${m2[7] ? " " + m2[7] : ""}`;
+  }
+  return null;
+}
+
+// asof 取回报时间：
+//   (1) "YYYY-MM-DD HH:MM JST 查"（worker-01）按东京取；
+//   (1b) "YYYY-MM-DD HH:MM UTC 查询"（worker-02 实文）直接按 UTC 取文中日期；
+//   (2) "HH:MM UTC 查询"（缺日期时）配任务完成日期（updatedAt 的 UTC 日期）取；
+//   (3) 文中带时区标记的 ISO 时间。
+// 不认裸日期，避免把重置时间误认成 asof。
+function parseReportAsof(text, completedAt) {
+  let m = text.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(?:JST)?\s*查/);
+  if (m) {
+    const ms = parseUsageAsof(`${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}${m[6] ? ":" + m[6] : ""}`);
+    if (Number.isFinite(ms)) return ms;
+  }
+  m = text.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*UTC\s*查询/);
+  if (m) {
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+      Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  }
+  m = text.match(/(\d{1,2}):(\d{2})\s*UTC\s*查询/);
+  if (m && completedAt) {
+    const c = new Date(completedAt);
+    if (Number.isFinite(c.getTime()))
+      return Date.UTC(c.getUTCFullYear(), c.getUTCMonth(), c.getUTCDate(),
+        Number(m[1]), Number(m[2]));
+  }
+  m = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/);
+  if (m) {
+    const ms = parseUsageAsof(m[0]);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+// 解析一条完成回报文本。成功返回
+//   { week_pct, extra_pct, extra_remaining, extra, reset, asofMs, asof }，
+// 任一项缺失返回 null。opts: { taskId, completedAt }。
+function parseUsageReport(text, opts = {}) {
+  if (typeof text !== "string" || !text) return null;
+  const weekPct = parseWeekPct(text);
+  if (weekPct === null) return null;
+  const extra = parseExtra(text);
+  if (!extra) return null;
+  const asofMs = parseReportAsof(text, opts.completedAt);
+  if (!Number.isFinite(asofMs)) return null;
+  const reset = parseReset(text, asofMs);
+  if (!reset) return null;
+  const taskId = opts.taskId ?? null;
+  const asof = taskId === null || taskId === undefined
+    ? tokyoDateTime(asofMs)
+    : `${tokyoDateTime(asofMs)} 任务 ${taskId} 回报`;
+  return { week_pct: weekPct, extra_pct: extra.extra_pct,
+    extra_remaining: extra.extra_remaining, extra: extra.extra,
+    reset, asofMs, asof };
+}
+
+// 回报文本来源：先取 task.result，为空再取该成员发来的、引用本任务或含
+// 「用量自报」的最新一条消息（bus_inbox / journal 合并后的 messages）。
+// 消息须不早于任务创建（有 createdAt 可比时），避免取到旧回报。
+function findReportText(task, messages) {
+  if (typeof task.result === "string" && task.result.trim()) return task.result;
+  const id = task.id;
+  const createdMs = Number.isFinite(Date.parse(task.createdAt || ""))
+    ? Date.parse(task.createdAt) : null;
+  const refRes = [];
+  if (id !== undefined && id !== null) {
+    refRes.push(new RegExp(`#\\s*${id}\\b`), new RegExp(`任务\\s*#?\\s*${id}\\b`));
+  }
+  const cands = [];
+  for (const m of messages || []) {
+    const body = typeof m.body === "string" ? m.body
+      : (typeof m.text === "string" ? m.text : "");
+    if (!body || !body.trim()) continue;
+    if (m.from !== task.assignee) continue;
+    if (createdMs !== null && Number.isFinite(Date.parse(m.createdAt || ""))
+      && Date.parse(m.createdAt) < createdMs) continue;
+    const taskIdMatch = id !== undefined && id !== null
+      && m.taskId !== undefined && String(m.taskId) === String(id);
+    const refMatch = refRes.some((re) => re.test(body));
+    if (!taskIdMatch && !refMatch && !/用量自报/.test(body)) continue;
+    const at = Number.isFinite(Date.parse(m.createdAt || "")) ? Date.parse(m.createdAt) : 0;
+    cands.push({ body, at, idx: cands.length });
+  }
+  if (!cands.length) return null;
+  cands.sort((a, b) => (b.at - a.at) || (b.idx - a.idx));
+  return cands[0].body;
+}
+
+// —— 已处理任务状态（usage-nudge-writeback.json）——
+function readWritebackState(stateFile) {
+  const file = stateFile || WRITEBACK_STATE_FILE;
+  try {
+    const v = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (v && typeof v === "object" && v.processed
+      && typeof v.processed === "object" && !Array.isArray(v.processed))
+      return { processed: v.processed };
+  } catch {}
+  return { processed: {} };
+}
+function writeWritebackState(stateFile, state) {
+  fs.writeFileSync(stateFile || WRITEBACK_STATE_FILE,
+    JSON.stringify(state, null, 2));
+}
+
+// 写 usage.json（2 空格缩进，与台账现有文件同形）。部署接入时传 USAGE_FILE。
+function writeUsageFile(usage, usageFile) {
+  fs.writeFileSync(usageFile, JSON.stringify(usage, null, 2));
+}
+
+// 定时器节拍内跑一次写回扫描。deps:
+//   data: 中转数据 { tasks, messages }（readDataLive 的结果，messages 已含 journal 合并）
+//   usage: 已解析的 usage.json 对象（原地更新；有改动时经 writeUsage 写回）
+//   nowMs: 可选，默认 Date.now()
+//   writeUsage(usage): 必填，持久化 usage 对象
+//   stateFile: 可选，已处理状态文件路径，默认与本模块同目录的 usage-nudge-writeback.json
+//   logError(...): 可选，默认 console.error；解析失败只记一条
+//   appendAudit(action, target, detail, actor): 可选，成功写回时记审计
+// 返回 { ok, updated, results }；results 每项含 taskId/member/status，
+// status 为 updated / skipped（skipped 标明原因）/ parse-failed。
+function runUsageNudgeWriteback(deps) {
+  const { data = {}, usage = { members: [] }, nowMs, writeUsage,
+    stateFile, logError, appendAudit } = deps || {};
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const log = typeof logError === "function" ? logError : (...a) => console.error(...a);
+  const state = readWritebackState(stateFile);
+  const results = [];
+  let updated = 0;
+  let changed = false;
+  let stateDirty = false;
+  const members = Array.isArray(usage.members) ? usage.members : [];
+  for (const task of data.tasks || []) {
+    if (!task || task.title !== USAGE_NUDGE_TITLE) continue;
+    if (task.status !== "done") continue;
+    const member = task.assignee;
+    const base = { taskId: task.id ?? null, member: member ?? null };
+    const creator = task.createdBy ?? task.agent ?? task.creator ?? null;
+    if (creator !== null && creator !== CONSOLE_AGENT) {
+      results.push({ ...base, status: "skipped", skipped: "not-console", creator });
+      continue;
+    }
+    if (task.id !== undefined && task.id !== null
+      && state.processed[String(task.id)] !== undefined) {
+      results.push({ ...base, status: "skipped", skipped: "already-processed" });
+      continue;
+    }
+    const m = members.find((x) => x && x.name === member);
+    if (!m) {
+      results.push({ ...base, status: "skipped", skipped: "no-member" });
+      continue;
+    }
+    const markProcessed = () => {
+      if (task.id === undefined || task.id === null) return;
+      state.processed[String(task.id)] = new Date(now).toISOString();
+      stateDirty = true;
+    };
+    const text = findReportText(task, data.messages || []);
+    if (!text) {
+      log("usage nudge writeback: no report text for task", task.id, member);
+      results.push({ ...base, status: "parse-failed", reason: "no-report-text" });
+      markProcessed();
+      continue;
+    }
+    const parsed = parseUsageReport(text,
+      { taskId: task.id, completedAt: task.updatedAt || task.completedAt });
+    if (!parsed) {
+      log("usage nudge writeback: cannot parse report for task", task.id, member);
+      results.push({ ...base, status: "parse-failed" });
+      markProcessed();
+      continue;
+    }
+    const curAsof = parseUsageAsof(m.asof);
+    if (Number.isFinite(curAsof) && parsed.asofMs <= curAsof) {
+      results.push({ ...base, status: "skipped", skipped: "stale-asof",
+        asof: parsed.asof, currentAsof: m.asof });
+      markProcessed();
+      continue;
+    }
+    m.week_pct = parsed.week_pct;
+    m.extra = parsed.extra;
+    m.reset = parsed.reset;
+    m.asof = parsed.asof;
+    if (!Array.isArray(usage.history)) usage.history = [];
+    usage.history.push({ member, week_pct: parsed.week_pct, extra: parsed.extra,
+      asof: parsed.asof, recorded_at: tokyoISO(now) });
+    if (usage.history.length > MAX_HISTORY)
+      usage.history.splice(0, usage.history.length - MAX_HISTORY);
+    usage.updated = tokyoDate(now);
+    markProcessed();
+    changed = true;
+    updated += 1;
+    if (typeof appendAudit === "function") {
+      try {
+        appendAudit("usage.nudge-writeback", `member:${member}`,
+          `用量自报任务 #${task.id} 写回台账：本周 ${parsed.week_pct}%，额外池 ${parsed.extra}，asof ${parsed.asof}`,
+          "系统");
+      } catch {}
+    }
+    results.push({ ...base, status: "updated", week_pct: parsed.week_pct,
+      extra: parsed.extra, reset: parsed.reset, asof: parsed.asof });
+  }
+  if (changed && typeof writeUsage === "function") writeUsage(usage);
+  if (stateDirty) {
+    try { writeWritebackState(stateFile, state); } catch (e) { log("usage nudge writeback: cannot save state:", e.message); }
+  }
+  return { ok: true, updated, results };
+}
+
+export { USAGE_NUDGE_TITLE, CONSOLE_AGENT, MAX_HISTORY,
+  parseUsageAsof, parseUsageReport, findReportText,
+  readWritebackState, writeWritebackState, writeUsageFile,
+  runUsageNudgeWriteback };

@@ -14,6 +14,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "autopause-"));
 fs.copyFileSync(path.join(here, "..", "console", "server.mjs"), path.join(dir, "server.mjs"));
+// 任务 #690：server.mjs  import ./server-usage-nudge-writeback.mjs，
+// 临时目录里须与部署布局一致、把同目录模块一起拷过去，否则 import 失败。
+fs.copyFileSync(path.join(here, "..", "console", "server-usage-nudge-writeback.mjs"), path.join(dir, "server-usage-nudge-writeback.mjs"));
 const write = (f, v) => fs.writeFileSync(path.join(dir, f), JSON.stringify(v, null, 2));
 const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
 write("usage.json", { alert_at_pct: 80, pause_at_pct: 95, members: [
