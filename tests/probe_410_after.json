@@ -16,7 +16,7 @@
       "rowW": 523,
       "wraps": false,
       "shot": "workspace_1600x900_after.png",
-      "shot_bytes": 136840
+      "shot_bytes": 136880
     },
     "3_usage_dup": {
       "at_click": {
@@ -40,7 +40,7 @@
         "spikeSpikeTitles": 2
       },
       "shot": "usage_1600x900_after.png",
-      "shot_bytes": 146091
+      "shot_bytes": 146137
     },
     "4_alerts_clear_col": {
       "found": true,
@@ -55,7 +55,7 @@
       "lastCellLines": 3,
       "tableClass": "data-table data-table--alerts",
       "shot": "alerts_1600x900_after.png",
-      "shot_bytes": 223197
+      "shot_bytes": 223376
     },
     "2_project_filename": {
       "found": true,
@@ -85,7 +85,7 @@
         "h": 19
       },
       "shot": "project_390x844_after.png",
-      "shot_bytes": 89796
+      "shot_bytes": 89724
     }
   },
   "ok": true

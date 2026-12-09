@@ -49,6 +49,17 @@ tests/README.md 合并（任务 #653，选方案 a 合并，不选方案 b 跳�
   （并清掉同前缀的其他重复行），而不是追加；不同轮次仍各保留一条。
   空行分隔符行为（#668）不变。
 
+哈希缓存（任务 #790，性能优化）：
+  每次 --apply 都对全部文件重读重算 sha256，仓库越大越慢。scan_repo_dir
+  现在可用 --hash-cache（默认 <repo 根>/.mirror_sync_cache.json）缓存未
+  变文件的哈希：键为（路径、字节数、mtime_ns），命中时只 stat 不读盘；
+  字节数或 mtime_ns 变了就重读重算，缓存随即更新。缓存文件在仓库根、
+  tests/ 之外，绝不进入同步清单；损坏或版本不对时丢弃重建，等价于
+  全量重算。--no-hash-cache 可强制全量重算。注意：与 make 同款取舍——
+  内容变了但字节数与 mtime_ns 都被刻意还原时会命中旧哈希；正常写入
+  一定会改 mtime_ns，所以日常同步不受影响。只改校验的读盘/哈希环节，
+  不改比对、合并与写入结果（见 tests/test_mirror_sync_perf_790.py）。
+
 共享区访问（实时模式）：经 GhostBus MCP，凭证从环境变量或文件读：
   BUS_KEY / BUS_KEY_FILE（默认 ./relay-key.txt），
   BUS_TOKEN / BUS_TOKEN_FILE（默认 ./chovy-agent-token.txt），
@@ -69,6 +80,10 @@ import urllib.request
 
 TESTS_PREFIX = "tests/"
 B64_SUFFIX = ".b64"
+
+# 哈希缓存（任务 #790）：缓存文件格式版本，变了就丢弃重建。
+HASH_CACHE_VERSION = 1
+HASH_CACHE_FILENAME = ".mirror_sync_cache.json"
 
 # 追加式日志文件的合并白名单（任务 #653，方案 a）：--apply 写这些文件时
 # 不直接覆盖，而是以共享区现行版本为基线合并（见 merge_append_log）。
@@ -195,21 +210,88 @@ def load_manifest(path):
     return out
 
 
-def scan_repo_dir(repo_root):
-    """扫描 <repo_root>/tests，返回 {tests/<相对路径>: {"bytes", "sha256"}}。"""
+def load_hash_cache(path):
+    """读哈希缓存文件，返回 {相对路径: {"bytes", "mtime_ns", "sha256"}}。
+
+    文件不存在、JSON 损坏、格式不对时返回 {}（调用方等价于全量重算）。
+    缓存纯属性能手段，读失败绝不影响同步正确性。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != HASH_CACHE_VERSION:
+        return {}
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return {}
+    out = {}
+    for p, rec in files.items():
+        if (isinstance(p, str) and isinstance(rec, dict)
+                and isinstance(rec.get("sha256"), str)
+                and isinstance(rec.get("bytes"), int)
+                and isinstance(rec.get("mtime_ns"), int)):
+            out[p] = {"bytes": rec["bytes"], "mtime_ns": rec["mtime_ns"],
+                      "sha256": rec["sha256"]}
+    return out
+
+
+def save_hash_cache(path, entries):
+    """原子写哈希缓存（先写临时文件再 os.replace）。写失败静默忽略：
+    缓存丢了下次全量重算即可，绝不能让同步因缓存写失败而失败。"""
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": HASH_CACHE_VERSION, "files": entries}, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def scan_repo_dir(repo_root, cache_path=None):
+    """扫描 <repo_root>/tests，返回 {tests/<相对路径>: {"bytes", "sha256"}}。
+
+    cache_path 给出时（任务 #790）：用（字节数、mtime_ns）命中缓存，未变
+    文件跳过读盘与哈希；变了的文件重读重算并更新缓存，扫完后原子写回。
+    cache_path 为空时行为与旧版完全一致（全量读盘重算，不碰缓存文件）。
+    """
     tests_dir = os.path.join(repo_root, TESTS_PREFIX.rstrip("/"))
     if not os.path.isdir(tests_dir):
         raise MirrorSyncError(f"仓库 tests/ 目录不存在：{tests_dir}")
+    cache = load_hash_cache(cache_path) if cache_path else {}
+    new_cache = {}
+    dirty = False  # 只有新增/更新/删除了条目才写回；全命中时跳过写盘。
     out = {}
     for dirpath, dirnames, filenames in os.walk(tests_dir):
         dirnames.sort()
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
+            try:
+                st = os.stat(full)
+            except OSError:
+                st = None
+            hit = None
+            if st is not None and cache_path:
+                rec = cache.get(rel)
+                if (rec is not None and rec["bytes"] == st.st_size
+                        and rec["mtime_ns"] == st.st_mtime_ns):
+                    hit = rec
+            if hit is not None:
+                out[rel] = {"bytes": hit["bytes"], "sha256": hit["sha256"]}
+                new_cache[rel] = hit
+                continue
             with open(full, "rb") as f:
                 data = f.read()
-            out[rel] = {"bytes": len(data),
-                        "sha256": hashlib.sha256(data).hexdigest()}
+            sha = hashlib.sha256(data).hexdigest()
+            out[rel] = {"bytes": len(data), "sha256": sha}
+            if cache_path and st is not None:
+                new_cache[rel] = {"bytes": st.st_size,
+                                  "mtime_ns": st.st_mtime_ns, "sha256": sha}
+                dirty = True
+    if cache_path and (dirty or len(new_cache) != len(cache)):
+        save_hash_cache(cache_path, new_cache)
     return out
 
 
@@ -572,6 +654,10 @@ def build_parser():
     p.add_argument("--yes", action="store_true", help="显式确认 --prune 删除")
     p.add_argument("--verify-fetch", action="store_true",
                    help="取回解码 unverified 的 .b64 条目再定性")
+    p.add_argument("--hash-cache", default=None,
+                   help="哈希缓存文件路径（任务 #790，默认 <repo 根>/.mirror_sync_cache.json）")
+    p.add_argument("--no-hash-cache", action="store_true",
+                   help="禁用哈希缓存，每次全量读盘重算（任务 #790）")
     return p
 
 
@@ -604,7 +690,13 @@ def main(argv=None):
         if args.repo_manifest:
             repo_map = load_manifest(args.repo_manifest)
         else:
-            repo_map = scan_repo_dir(args.repo_dir)
+            # 哈希缓存只在扫描仓库目录时用（任务 #790）；--repo-manifest
+            # 不走扫描，缓存不生效。缓存默认放仓库根（tests/ 之外）。
+            cache_path = None
+            if not args.no_hash_cache:
+                cache_path = args.hash_cache or os.path.join(
+                    args.repo_dir, HASH_CACHE_FILENAME)
+            repo_map = scan_repo_dir(args.repo_dir, cache_path=cache_path)
         repo_total = len(repo_map)
         if args.mirror_listing:
             mirror_map = load_manifest(args.mirror_listing)
