@@ -19,6 +19,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickPorts, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, "..");
@@ -191,9 +192,8 @@ test("A7 diff 范围：服务端与界面相对基线的新增 hunk 全部含停
 });
 
 // ---------- B. 真实服务端 ----------
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let { PORT, BASE, BUS_PORT } = pickPorts();
 const CREATED_AGO = new Date(Date.now() - 20 * 60 * 1000).toISOString();
 const DATA = {
   seq: 12,
@@ -276,7 +276,10 @@ function auditCount(action) {
 }
 
 before(async () => {
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740）。
+  await listenStubsWithRetry([bus],
+    () => ({ PORT, BUS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; });
   fs.writeFileSync(dataFile, JSON.stringify(DATA));
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "fake-console-token");

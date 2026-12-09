@@ -20,13 +20,13 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickPorts, listenStubsWithRetry, pickFreePort } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // 被测服务端：默认修复版；TEST_SERVER_SRC 可改成 server-v63.mjs 跑基线对照。
 const SERVER_SRC = process.env.TEST_SERVER_SRC || "server-auto-nudge-fix.mjs";
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let { PORT, BASE, BUS_PORT } = pickPorts();
 const NOW = new Date().toISOString();
 const SILENT = new Date(Date.now() - 40 * 60 * 1000).toISOString(); // 静默 40 分钟
 
@@ -163,7 +163,10 @@ async function waitReady(base) {
 }
 
 before(async () => {
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740）。
+  await listenStubsWithRetry([bus],
+    () => ({ PORT, BUS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; });
   writeData(NOW);
   writeUsage(usageMembers());
   writePause(false);
@@ -443,7 +446,7 @@ test("失败重试：中转建任务失败不记审计、不记限流，下轮�
 
 test("定时器：4 分钟节拍（环境变量加速）自动触发，无需手动跑", async () => {
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "task-usage-auto-nudge-tick-"));
-  const port2 = 21000 + Math.floor(Math.random() * 9999);
+  const port2 = await pickFreePort(21000); // 撞车即重选（任务 #740）。
   const base2 = `http://127.0.0.1:${port2}`;
   const dataFile2 = path.join(tmp2, "ghostbus-data.json");
   fs.writeFileSync(dataFile2, JSON.stringify(makeData(NOW)));
@@ -489,7 +492,7 @@ test("定时器：4 分钟节拍（环境变量加速）自动触发，无需手
 
 test("基线检出：同套检查跑 v63 基线——真实格式 asof 记 no-asof，过期也不建任务", async () => {
   const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), "task-usage-auto-nudge-base-"));
-  const port3 = 21000 + Math.floor(Math.random() * 9999);
+  const port3 = await pickFreePort(21000); // 撞车即重选（任务 #740）。
   const base3 = `http://127.0.0.1:${port3}`;
   const dataFile3 = path.join(tmp3, "ghostbus-data.json");
   fs.writeFileSync(dataFile3, JSON.stringify(makeData(NOW)));

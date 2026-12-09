@@ -8,8 +8,9 @@
 只用标准库；挂住的桩测试文件用人为挂住的桩（sleep 循环 /
 永不 resolve 的 Promise），临时目录离线跑，不联网、不读令牌、
 不写真实 tests/run-summary.jsonl（摘要写进临时目录）。
-超时一律用 1 秒短值（node --test 单文件启动约 0.3 秒，0.2 秒会
-误杀正常文件），全文件约 8 秒跑完。
+超时一律用 3 秒短值（node --test 单文件启动约 0.3 秒，合跑负载下可超
+1 秒，1 秒会误杀正常文件；挂住的桩永不 resolve，3 秒仍能区分），
+全文件约 8 秒跑完。
 运行：python3 -m unittest tests.test_run_tests_summary_title_733 -v
 （在仓库根目录下）或
 python3 -m unittest discover -s tests -p 'test_run_tests_summary_title_733.py'。
@@ -38,8 +39,10 @@ def _load_run_tests():
 
 run_tests = _load_run_tests()
 
-SHORT_TIMEOUT = 1.0  # 短超时：node --test 单文件启动就要约 0.3 秒，
-# 0.2 秒会把正常文件也误杀，1 秒仍够快。
+SHORT_TIMEOUT = 3.0  # 短超时：挂住的桩永不 resolve，3 秒仍能区分；
+# 1 秒在合跑负载下不够（node --test 单文件启动可超 1 秒，正常文件
+# 也被误杀，2026-12-09 22:49 轮全套里本测试因此红过一次；
+# 同款修法见 19:49 轮缺陷「测试时序偶发」）。
 
 # 挂住的 node 桩：永不 resolve 的测试，node --test 会一直等它。
 HANG_MJS = ("import { test } from 'node:test';\n"

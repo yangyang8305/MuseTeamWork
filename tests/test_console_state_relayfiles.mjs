@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { pickFreePort } from "./stub_ports.mjs";
 
 const MODULE_URL = new URL(process.env.STATE_MODULE || "../server-relayfiles-slim.mjs", import.meta.url);
 const BASELINE_URL = new URL(process.env.BASELINE_MODULE || "../server-v61-export.mjs", import.meta.url);
@@ -285,7 +286,7 @@ test("13 浏览器无回归：工作区浏览器的数据源 /api/ws 仍正常�
 });
 
 async function startServer() {
-  const port = 18741 + Math.floor(Math.random() * 200);
+  const port = await pickFreePort(18741, 200); // 撞车即重选（任务 #740）。
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [MODULE_COPY], {
     env: { ...process.env, FLEET_CONSOLE_PORT: String(port),

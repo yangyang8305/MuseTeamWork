@@ -17,14 +17,16 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { listenAsync, closeServer, pickPort, pickFreePort } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
 const CHROME = process.env.OD_CHROME ||
   path.join(os.homedir(), ".cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell");
-const PORT = 23100 + Math.floor(Math.random() * 900);
-const CDP_PORT = 24100 + Math.floor(Math.random() * 900);
-const BASE = `http://127.0.0.1:${PORT}`;
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let PORT = pickPort(23100, 900);
+let CDP_PORT = pickPort(24100, 900);
+let BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---------- 桩数据 ---------- */
@@ -71,9 +73,9 @@ function send(res, code, obj) { res.writeHead(code, { "Content-Type": "applicati
 
 /* ---------- 桩服务 ---------- */
 let server;
-function startServer() {
-  return new Promise((resolve) => {
-    server = http.createServer(async (req, res) => {
+async function startServer() {
+  // 端口随机碰撞重试（任务 #740）：桩服务 listen 失败 EADDRINUSE 时重选再试，最多 5 次。
+  server = http.createServer(async (req, res) => {
       const u = new URL(req.url, BASE);
       const p = u.pathname;
       if (req.method === "GET" && (p === "/console-owner-decision.html" || p === "/console-v47.html" || p === "/")) {
@@ -131,8 +133,17 @@ function startServer() {
       if (p.startsWith("/api/")) { send(res, 200, {}); return; } // 其余接口桩：空对象，各 loader 自带 try/catch
       res.writeHead(404); res.end("not found");
     });
-    server.listen(PORT, "127.0.0.1", resolve);
-  });
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await listenAsync(server, PORT);
+      return;
+    } catch (e) {
+      await closeServer(server);
+      if (e?.code !== "EADDRINUSE" || attempt === 4) throw e;
+      PORT = pickPort(23100, 900);
+      BASE = `http://127.0.0.1:${PORT}`;
+    }
+  }
 }
 
 /* ---------- CDP ---------- */
@@ -181,6 +192,7 @@ async function measureHeights() {
 
 before(async () => {
   await startServer();
+  CDP_PORT = await pickFreePort(24100, 900); // CDP 端口先探查，撞车即重选（任务 #740）。
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "od-chrome-"));
   chrome = spawn(CHROME, ["--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
     `--remote-debugging-port=${CDP_PORT}`, "--window-size=1600,900", `--user-data-dir=${profile}`, "about:blank"],

@@ -1119,7 +1119,13 @@ def create_task(title, body, assignee, since=None, transcript=None):
 
 
 hp = os.environ.get("HTTPS_PROXY", "")
-PROXY = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+# 3130 组网口不需 egress 凭证：HTTPS_PROXY 里的凭证会轮换，带着它发
+# 请求会在凭证过期后被拒（2026-12-09 22:49 轮定位：大 PUT 间歇失败
+# 不是请求体尺寸问题，是代理凭证过期；无凭证的请求始终通过）。
+# 只取 host，绝不把 userinfo 带进代理 URL（urllib 会把它转成
+# Proxy-Authorization 头）。
+_host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
+PROXY = "http://%s:3130" % _host if _host else None
 OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
 

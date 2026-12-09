@@ -43,12 +43,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickPorts, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
-const WS_PORT = 23000 + Math.floor(Math.random() * 9999);
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let { PORT, BASE, BUS_PORT, WS_PORT } = pickPorts();
 const T0 = Date.now();
 const mins = (m) => new Date(T0 - m * 60000).toISOString();
 
@@ -299,8 +298,10 @@ async function stopServer() {
 }
 
 before(async () => {
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
-  await new Promise((resolve) => ws.listen(WS_PORT, "127.0.0.1", resolve));
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740）。
+  await listenStubsWithRetry([bus, ws],
+    () => ({ PORT, BUS_PORT, WS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; WS_PORT = p.WS_PORT; });
   fs.writeFileSync(dataFile, JSON.stringify({ seq: 0, agents: [], tasks: [], messages: [], events: [], files: {} }));
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "fake-console-token");

@@ -81,7 +81,11 @@ print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 ')" || exit $?
 
 if [ -n "${HTTPS_PROXY:-}" ]; then
-    TUNNEL_PROXY="${HTTPS_PROXY%:*}:3130"
+    # 3130 组网口不需 egress 凭证：只取 host，不带 userinfo（curl 会把
+    # userinfo 转成 Proxy-Authorization 头；凭证轮换过期后请求会被拒，
+    # 2026-12-09 22:49 轮定位；无凭证的请求始终通过）。
+    _host="${HTTPS_PROXY#*://}"; _host="${_host##*@}"; _host="${_host%%:*}"
+    TUNNEL_PROXY="http://${_host}:3130"
     PROXY_ARGS=(--proxy "$TUNNEL_PROXY")
 else
     TUNNEL_PROXY=""

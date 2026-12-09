@@ -740,8 +740,24 @@ class TestProxy(unittest.TestCase):
         os.environ["HTTPS_PROXY"] = (
             "http://user:pass@hatch-egress-proxy:3128")
         try:
+            # 3130 组网口不需 egress 凭证：只取 host，userinfo 须剥离
+            # （2026-12-09 22:49 轮定位：urllib 把 userinfo 转成
+            # Proxy-Authorization 头，凭证轮换过期后请求被拒）。
             self.assertEqual(rc.tunnel_proxy(),
-                             "http://user:pass@hatch-egress-proxy:3130")
+                             "http://hatch-egress-proxy:3130")
+        finally:
+            if old is None:
+                del os.environ["HTTPS_PROXY"]
+            else:
+                os.environ["HTTPS_PROXY"] = old
+
+    def test_tunnel_proxy_strips_userinfo_other_port(self):
+        old = os.environ.get("HTTPS_PROXY")
+        os.environ["HTTPS_PROXY"] = (
+            "http://u:p@hatch-egress-proxy:3129")
+        try:
+            self.assertEqual(rc.tunnel_proxy(),
+                             "http://hatch-egress-proxy:3130")
         finally:
             if old is None:
                 del os.environ["HTTPS_PROXY"]

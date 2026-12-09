@@ -114,7 +114,11 @@ def build_opener(base_url):
     if host in ("localhost", "127.0.0.1", "::1"):
         return urllib.request.build_opener()
     hp = os.environ.get("HTTPS_PROXY", "")
-    proxy = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+    # 3130 组网口不需 egress 凭证：只取 host，不带 userinfo（urllib 会把
+    # userinfo 转成 Proxy-Authorization 头；凭证轮换过期后请求会被拒，
+    # 2026-12-09 22:49 轮定位；无凭证的请求始终通过）。
+    _host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
+    proxy = "http://%s:3130" % _host if _host else None
     return urllib.request.build_opener(
         urllib.request.ProxyHandler(
             {"http": proxy, "https": proxy} if proxy else {}))

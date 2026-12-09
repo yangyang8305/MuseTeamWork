@@ -37,6 +37,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pickFreePort } from "./stub_ports.mjs";
 
 const CONSOLE_URL = process.env.CONSOLE_URL || "http://100.126.115.63:8380";
 const TABS = ["overview", "alerts", "audit", "board", "review", "inbox",
@@ -320,7 +321,7 @@ async function main() {
   const proxy = await startForwardProxy(tunnel);
   const proxyUrl = `http://127.0.0.1:${proxy.port}`;
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "task-385-chrome-"));
-  const remotePort = 19300 + Math.floor(Math.random() * 500);
+  const remotePort = await pickFreePort(19300, 500); // CDP 端口先探查，撞车即重选（任务 #740）。
   let proc = null, cdp = null;
   try {
     const candidates = discoverBrowsers();

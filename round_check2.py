@@ -83,11 +83,15 @@ class CannotRun(Exception):
 
 
 def tunnel_proxy():
-    """组网代理：从 HTTPS_PROXY 取 host、端口改 3130（与参考脚本一致）。"""
+    """组网代理：从 HTTPS_PROXY 取 host、端口改 3130（与参考脚本一致）。
+    只取 host，不带 userinfo：3130 组网口不需 egress 凭证，urllib 会把
+    userinfo 转成 Proxy-Authorization 头，凭证轮换过期后请求会被拒
+    （2026-12-09 22:49 轮定位；无凭证的请求始终通过）。"""
     hp = os.environ.get("HTTPS_PROXY", "")
     if not hp:
         return None
-    return hp.rsplit(":", 1)[0] + ":3130"
+    host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0]
+    return "http://%s:3130" % host if host else None
 
 
 def read_secret(env_name, file_env, default_file):

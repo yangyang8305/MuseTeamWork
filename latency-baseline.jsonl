@@ -76,3 +76,4 @@
 {"ts": "2026-12-09T20:19:00+09:00", "op": "api_state", "bytes": 55248, "ms_mean": 864.1, "ms_p95": 874.9, "delta_bytes": 28, "round": "19:49"}
 {"ts": "2026-12-09T20:57:00+09:00", "op": "api_state", "bytes": 55696, "ms_mean": 1010.6, "ms_p95": 1074.9, "delta_bytes": null, "round": "20:49"}
 {"ts": "2026-12-09T22:01:00+09:00", "op": "api_state", "bytes": 56050, "ms_mean": 1292.4, "ms_p95": 1714.1, "delta_bytes": null, "round": "21:49"}
+{"at": "2026-12-09T14:42:52Z", "bus_ms": 774.4, "console_ms": 1276.9, "connect_tls_ms": 315.0, "mcp_ms": 459.5, "console_http_ms": 1276.9}

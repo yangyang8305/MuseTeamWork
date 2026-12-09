@@ -36,23 +36,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickPorts, listenAsync, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// 端口随机重选（2026-12-09 19:49 轮：合跑 4 并发下十余文件共用
-// 21000–32999 随机段，EADDRINUSE 即重选端口再试，见 before）。
-let PORT = 21000 + Math.floor(Math.random() * 9999);
-let BASE = `http://127.0.0.1:${PORT}`;
-let BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
-let WS_PORT = 23000 + Math.floor(Math.random() * 9999);
-function pickPorts() {
-  PORT = 21000 + Math.floor(Math.random() * 9999);
-  BASE = `http://127.0.0.1:${PORT}`;
-  BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
-  WS_PORT = 23000 + Math.floor(Math.random() * 9999);
-}
-function closeServer(server) {
-  return new Promise((resolve) => server.close(() => resolve()));
-}
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+// （总管 2026-12-09 19:49 轮在本文件内的临时重试已并入统一修法，不再单写。）
+let { PORT, BASE, BUS_PORT, WS_PORT } = pickPorts();
 const T0 = Date.now();
 const MIN = 60 * 1000;
 
@@ -64,15 +53,6 @@ const WAIT_READY_FETCH_MS = 2000;
 const WAIT_READY_DEADLINE_MS = 15000;
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
-}
-function listenAsync(server, port) {
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.removeListener("error", reject);
-      resolve();
-    });
-  });
 }
 const mins = (m) => new Date(T0 - m * MIN).toISOString();
 const EVIDENCE = "交付 task-656/run_tests.py sha256 9cbda21c53b90e5c36525b32eecd35a749a09b1c7c56885fba3266af50fb8572；测试 10/10 通过";
@@ -238,21 +218,10 @@ async function stopServer() {
 }
 
 before(async () => {
-  // 端口随机碰撞重试：合跑 4 并发下十余文件共用 21000–32999 随机段，
-  // 两个文件同批随机到同一端口即 EADDRINUSE；重选端口再试，最多 5 次，
-  // 非 EADDRINUSE 错误直接抛（2026-12-09 19:49 轮，11 项曾因此全灭）。
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      await listenAsync(bus, BUS_PORT);
-      await listenAsync(ws, WS_PORT);
-      break;
-    } catch (e) {
-      await closeServer(bus);
-      await closeServer(ws);
-      if (e?.code !== "EADDRINUSE" || attempt === 4) throw e;
-      pickPorts();
-    }
-  }
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740，统一修法）。
+  await listenStubsWithRetry([bus, ws],
+    () => ({ PORT, BUS_PORT, WS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; WS_PORT = p.WS_PORT; });
   fs.writeFileSync(dataFile, JSON.stringify({ seq: 0, agents: [], tasks: [], messages: [], events: [], files: {} }));
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "stub-token");

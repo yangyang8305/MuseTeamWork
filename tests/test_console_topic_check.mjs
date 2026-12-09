@@ -20,11 +20,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { pickPorts, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let { PORT, BASE, BUS_PORT } = pickPorts();
 const T0 = Date.now();
 const MIN = 60 * 1000;
 const mins = (m) => new Date(T0 - m * MIN).toISOString();
@@ -217,7 +217,10 @@ const topicCheck = (title) => req("GET", "/api/topic-check?title=" + encodeURICo
 before(async () => {
   resetBus();
   for (const t of stubTasks()) seedBusTask(t);
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740）。
+  await listenStubsWithRetry([bus],
+    () => ({ PORT, BUS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; });
   fs.copyFileSync(resolveServerSource(), serverFile);
   fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"), WRITEBACK_STUB);
   fs.writeFileSync(dataFile, JSON.stringify({ agents: [], tasks: [], messages: [], events: [], files: {}, seq: 0 }));

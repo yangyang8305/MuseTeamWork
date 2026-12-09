@@ -19,12 +19,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickPorts, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
-const PORT = 21000 + Math.floor(Math.random() * 9999);
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
+// 端口分配走共用 helper（任务 #740）：EADDRINUSE 重选重试，见 stub_ports.mjs。
+let { PORT, BASE, BUS_PORT } = pickPorts();
 const NOW = new Date().toISOString();
 
 // 假中转任务状态：id -> { id, status, comments: [{by, body, at}] }
@@ -140,7 +140,10 @@ async function waitReady() {
 }
 
 before(async () => {
-  await new Promise((resolve) => bus.listen(BUS_PORT, "127.0.0.1", resolve));
+  // 桩服务监听失败 EADDRINUSE 时重选全部端口再试（任务 #740）。
+  await listenStubsWithRetry([bus],
+    () => ({ PORT, BUS_PORT }),
+    (p) => { PORT = p.PORT; BASE = p.BASE; BUS_PORT = p.BUS_PORT; });
   writeData();
   resetReviews();
   resetAudit();
