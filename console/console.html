@@ -137,10 +137,16 @@ textarea{line-height:1.5}
 .member-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .member-card{border:1px solid var(--border);border-radius:var(--radius-card);padding:14px 16px;background:var(--surface-1)}
 .member-card__head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.member-card__name{font-weight:600;cursor:pointer;color:var(--accent)}
+.member-card__name{font-size:16px;font-weight:700;cursor:pointer;color:var(--accent)}
 .member-card__name:hover{text-decoration:underline}
 .member-card__sys{font-size:12px;color:var(--text-3)}
-.member-card__tasks{margin-top:6px}
+.member-card__tasks{margin-top:6px;font-size:13px;font-weight:500}
+/* #696 总览页成员墙卡片信息层级：名字／状态／当前任务／用量四档，
+   字号与字重逐档递减（16/700 → 14/600 → 13/500 → 12/400），只动成员卡，
+   不动其他页、不动数据逻辑。 */
+.member-card__head .badge{font-size:14px;font-weight:600;line-height:22px}
+.member-card__seen{font-size:14px;font-weight:600;color:var(--text-2)}
+.member-card__usage{font-size:12px;font-weight:400;color:var(--text-2)}
 .avatar{border-radius:50%;object-fit:cover;vertical-align:-6px;background:var(--surface-2);color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-weight:500;flex:0 0 auto}
 .avatar--sm{width:22px;height:22px;font-size:11px}
 .avatar--md{width:40px;height:40px;font-size:16px}
@@ -203,6 +209,10 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .board-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
 .board-column{border:1px solid var(--border);border-radius:var(--radius-card);background:var(--surface-1);padding:12px 14px;min-width:0}
 .board-column__title{font-size:13px;font-weight:500;color:var(--text-2);margin:0 0 10px}
+/* #697 看板三列列头统一：计数同一样式（强调色 + 加粗，继承 13px 字号），
+   “最近 20” 从计数括号移出，改为独立的淡色备注 span */
+.board-column__count{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+.board-column__note{color:var(--text-3);font-weight:400;margin-left:6px}
 .board-column__empty{color:var(--text-3);font-size:13px;padding:4px 0}
 .task-card{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 10px;margin-bottom:8px;cursor:pointer;background:var(--surface-1);min-width:0}
 .task-card:hover{border-color:var(--accent)}
@@ -434,9 +444,9 @@ canvas.chart{width:100%;display:block}
                 <span class="text-dim" id="report-msg-board"></span>
               </div>
               <div class="board-grid">
-                <div class="board-column"><h3 class="board-column__title" id="h-q">排队</h3><div id="col-q">—</div></div>
-                <div class="board-column"><h3 class="board-column__title" id="h-c">进行中</h3><div id="col-c">—</div></div>
-                <div class="board-column"><h3 class="board-column__title" id="h-d">已完成（最近 20）</h3><div id="col-d">—</div></div>
+                <div class="board-column"><h3 class="board-column__title" id="h-q">排队<span class="board-column__count"></span></h3><div id="col-q">—</div></div>
+                <div class="board-column"><h3 class="board-column__title" id="h-c">进行中<span class="board-column__count"></span></h3><div id="col-c">—</div></div>
+                <div class="board-column"><h3 class="board-column__title" id="h-d">已完成<span class="board-column__count"></span><span class="board-column__note">最近 20</span></h3><div id="col-d">—</div></div>
               </div>
             </section>
             <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
@@ -763,9 +773,9 @@ function renderAgents(){
     const posTag = a.position ? `<span class="badge badge--accent">${esc(a.position)}</span>` : '';
     const pauseTag = a.dispatchPaused ? '<span class="badge badge--warn">停派中</span>' : '';
     return `<div class="member-card"><div class="member-card__head">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="member-card__name" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="badge ${a.present ? 'badge--ok' : 'badge--bad'}">${a.present ? '在岗' : '离线'}</span><span class="badge">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}</div>
-      <div class="text-dim" style="margin-top:6px">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</div>
+      <div class="member-card__seen" style="margin-top:6px">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</div>
       <div class="member-card__tasks">${tasks}</div>
-      ${usage ? `<div class="text-dim" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
+      ${usage ? `<div class="member-card__usage" style="margin-top:6px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
@@ -1106,14 +1116,20 @@ function boardMeta(t){
   if (t.status === 'claimed') return `${esc(t.assignee)} · 领取 ${t.claimedAt ? jst(t.claimedAt) : '—'}`;
   return `${esc(t.assignee)} · 完成 ${t.completedAt ? jst(t.completedAt) : '—'}`;
 }
+/* #697 看板三列列头统一：两分支（筛选/未筛选）与静态 HTML 用同一结构——
+   标签 + .board-column__count（N）+ 可选 .board-column__note；
+   “最近 20” 只作已完成列未筛选分支的备注，不进计数括号 */
+function setBoardHeader(id, label, count, note){
+  $(id).innerHTML = esc(label) + '<span class="board-column__count">（' + count + '）</span>' + (note ? '<span class="board-column__note">' + esc(note) + '</span>' : '');
+}
 function renderBoard(){
   if (boardResults !== null) {
     const q = boardResults.filter(t => t.status === 'queued');
     const c = boardResults.filter(t => t.status === 'claimed');
     const d = boardResults.filter(t => t.status === 'done');
-    $('h-q').textContent = `排队（${q.length}）`;
-    $('h-c').textContent = `进行中（${c.length}）`;
-    $('h-d').textContent = `已完成（${d.length}）`;
+    setBoardHeader('h-q', '排队', q.length);
+    setBoardHeader('h-c', '进行中', c.length);
+    setBoardHeader('h-d', '已完成', d.length);
     if (!boardResults.length) {
       $('col-q').innerHTML = '<div class="board-column__empty">没有匹配的任务</div>';
       $('col-c').innerHTML = '';
@@ -1125,9 +1141,9 @@ function renderBoard(){
     }
     $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
   } else {
-    $('h-q').textContent = `排队（${state.counts.queued}）`;
-    $('h-c').textContent = `进行中（${state.counts.claimed}）`;
-    $('h-d').textContent = `已完成（${state.counts.done}，最近 20）`;
+    setBoardHeader('h-q', '排队', state.counts.queued);
+    setBoardHeader('h-c', '进行中', state.counts.claimed);
+    setBoardHeader('h-d', '已完成', state.counts.done, '最近 20');
     $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
     $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`, undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
     $('col-d').innerHTML = state.done.length ? state.done.map(t => {

@@ -3247,3 +3247,29 @@
 - 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
 - 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 建造（2026-12-09 11:49–12:2x JST，fleet-build-watch 轮，每小时一轮）
+
+- 交付清单审计（本轮开头，按交付验收链）：deliveries/v128.md 各项均有证据，无缺口；「交付汇报」一项关闭——主人已令停掉轮次汇报。#460 仍待主人决定；用量周报邮件仍等主人确认发（主 agent 已问）。本轮新增 deliveries/v129.md 清单。
+- 本机 VM 本轮初又重启过（uptime 31 分钟），/tmp 的 tunnel.py/askpass.sh 丢失，已跑 ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。轮初 round_check2（#544 版）9/9 全过：headSeq 5026，任务 695（open 0、done 619、cancelled 76），控制台 seq 5026 与中转一致，告警 1 条 warning、0 critical，待审 pending 0。
+- 当日类别计数（轮初，按 STATUS.md 当日记录）：UI 2/6、功能 3、可靠性与缺陷 6、测试 1、文档与接入 1、性能 0、安全与权限 0；UI 未满 6，本轮优先排 UI（两项均取自均衡迭代清单总览页与任务看板）。
+- 轮次开头验收：上轮 10:49 派出的 #693/#694/#695 均已在上轮内过审并随控制台 v77 部署，本轮开头无待验收任务。频道讨论 #806：两号已发步骤 1（消息 #807/#808），步骤 2（互评）与步骤 3（结论汇总）尚未发；讨论进行中，不催，等成员自主推进。
+- 本轮新派四件（守门均通过）：
+  - #696（UI：总览页成员墙卡片信息层级，worker-01）：基线 console-v77.html.b64（解码即现网 v77，仓库 console/console.html 178691 字节 sha 3befad5b…）。首派被主题查重 exit 6 拦下（标题含 UI／成员通用词，命中 #238/#232 等旧任务），总管核对属误拦（均衡清单未划新项）后 --force 派发，forced=true，其余三道守门均通过（用量 35%、lastSeen 217 秒内、停派 false）。
+  - #697（UI：任务看板三列列头计数与颜色统一，worker-02）：基线同 #696；同款误拦情形已核实，直接 --force 派发。
+  - #698（fleet_send 主题查重通用词误拦，worker-01）：队列项；首派基线名歧义被拦（fleet_send.py.b64 对应仓库内 5 个同名文件），补 --local-path fleet_send.py 后又被主题查重拦下（标题含 fleet，命中 #413/#379/#375 等旧任务）；总管核对属误拦（改的是 fleet_send.py 本身）后 --force 派发，基线已用 --refresh-baseline 重放仓库现行版（70656 字节，sha b48b04f2…）。注：--force 派发时 fleet_send.py 输出含 --refresh-baseline 的附加行、非纯 JSON，总管改读中转任务表确认 #698 已建出（queued，02:54:51Z），未重派。
+  - #699（冒烟，worker-02）：源文件 smoke-20261209l.txt（47 字节，sha256 632dfe37…）已由总管事先放进共享工作区根并读回核对。
+- 本轮新功能推进三项：队列「fleet_send 主题查重通用词误拦」#698 已派（验收交下一轮）；两项 UI（#696/#697）已完成、过审并随控制台 v78 部署；新提队列项「fleet_ws --fallback-bus 取 .b64 文件时 --sha256 口径与 fleet_file.py 统一」（10:49 轮 #694 交付取回教训：fleet_ws 按解码后字节核对、fleet_file.py 按原文核对，同一参数两路口径不一致），已写进 PRODUCT.md 下一轮迭代队列。
+- #697 验收（worker-02，消息 #812）：交付取回核对与回报一致——console-ui-697.html.b64（解码 179637 字节，sha fbf8a550…）与 tests/test_console_board_column_headers.mjs（8645 字节，sha ed2d7b69…）；与 v77 基线 diff 仅看板列头 3 处（28 行）；新测试总管独立复跑 8/8，v77 基线对照 5 败；内联 JS 经 node --check。控制台评审 200 过审。
+- #699 验收（worker-02，消息 #813）：回写文件 smoke-20261209l-reply.txt 总管经 fleet_ws.py 独立读回 65 字节，sha256 fd685226…，内容即源 sha256 加换行；源文件未改动（47 字节，sha256 632dfe37…）。控制台评审 200 过审。
+- #696 验收（worker-01，消息 #814）：交付取回核对——console-ui-696.html.b64（解码 179213 字节，sha f08c2584…，在 fleet-ws task-696/，非中转共享区）与 tests/test_console_member_card_hierarchy.mjs（20580 字节，sha 1b496f32…），与回报一致；与 v77 基线 diff 仅成员卡 14 行。附带发现：成员回报称新测试 7 项全过，但总管独立复跑时「其他页未动」一项失败——测试的还原串按旧版 HTML 文本写（注释措辞、badge 无 line-height、seen/usage 规则含 margin-top），与交付文件实际文本不符（margin-top 留在行内 style、badge 含 line-height:22px）；总管手工逆向还原核对：按交付文件实际文本还原四处改动后与 v77 基线逐字节一致，「其他页未动」性质本身成立，只是测试串过期。总管订正测试三处还原串与双重核对的归一化串（与交付 HTML 实际文本对齐）后复跑 7/7，v77 基线对照 6 败；订正版测试已入库。控制台评审 200 过审。教训：成员测试里硬编码交付文件原文的断言，交付文件改动后须同步改测试，回报的「全过」须以总管独立复跑为准。
+- 部署控制台 v78：#696 与 #697 两份改动无重叠（成员卡 vs 看板列头），总管以 #696 版为底打 #697 的 patch（4 个 hunk 均干净应用）；合并版 180159 字节，sha f2490126…；与 v77 diff 42 行（=14+28），与 #696 版 diff 恰好 28 行、与 #697 版 diff 恰好 14 行；两套新测试对合并版复跑：功能项全过，仅「其他页未动」一项按设计失败（合并版含兄弟改动）；内联 JS 经 node --check；A7A 备份 console.html.bak-v78（v77，sha 3befad5b…），a7a-put.sh 推上后 sha 一致，fleet-console 重启后 active，三服务均 active。仓库 console/console.html 已同步为合并版，console-v78.html.b64 已放共享区并读回核对一致（解码 sha f2490126…）。
+- #696/#697 现网验证通过（探针 work-696-697/probe_ui_live.py）：首页 200（180159 字节，sha f2490126…），/api/state seq 5047 与中转 headSeq 一致；1600x900 总览 scrollHeight 900px（≤1080），成员卡四档计算样式逐档区分（名字 16px/700、状态 14px/600、最近出现 14px/600、当前任务 13px/500、用量 12px/400），三卡均显示 asof；看板页 scrollHeight 900px（≤1350），三列列头各含 1 个计数 span，计数样式统一（强调色 #3f6188、加粗 600），已完成列有独立「最近 20」备注；390x844 下总览与看板均无横向溢出（scrollWidth=390），四档样式与列头统一均成立。1600x900 与 390x844 四张截图已目视：浅色雾蓝灰、密度保持、无重叠、无大面积红色。#696/#697 控制台评审 200 过审。
+- 全套测试：run_tests.py 三行以 tests/run-summary.jsonl 为准——首跑 Python 771 项、770 过 1 失败（test_latency_baseline 的 test_run_end_to_end_stub，全套负载下时序偶发，同 08:49/09:49 轮同款；重跑 771/771 全过，86.1 秒），node-verify 408/408（27.9 秒），tests-stubs 473/473 全过（157.9 秒，含新入库的 test_console_board_column_headers.mjs 8 项）。tests/README.md chronological log 已追加本轮一行。合跑重写的 tests/probe_410_after.json 与 tests/test_406_results.json 两个快照用 git checkout 还原、不入库。注：#696 测试（node --test 7 项）不在三行套件计数内，总管已在仓库布局下裸跑 7/7；#697 测试 8 项已进 tests-stubs 计数。
+- 镜像同步：mirror_sync --repo-dir . --apply（全套跑完后，不并行写）+ --verify-fetch 复核：修改 0、缺失 0、未核实 0、相同 201（新入库两件测试已在镜像内核对 sha 一致）；新增 64 全是 .pyc，按设计跳过；3 处已知冲突不变。
+- 延迟基线新采样一笔进 latency-baseline.jsonl：02:58:29Z bus 868.9ms、mcp 434.4ms、console 1557.7ms、connect_tls 434.4ms，均无回归旗标（console 高于近期 806–1131ms 一档，未触发回归判定，继续观察）。
+- 告警邮件：本轮 alert_push --check pending 空；现网 /api/alerts 1 条 warning（用量突增），0 critical，不推邮件。
+- 待审队列：pending 0（#696/#697/#699 已过审）；#698 进行中（worker-01 于 03:00:56Z 领取），验收交下一轮。并行轮次另派 #700（返工 #696：成员卡两条规则补 margin-top 并订正回报数字，03:12:24Z 建出、worker-01 03:12:43Z 领取）——与本轮发现的测试串过期同源（交付 HTML 的 margin-top 在行内、测试按规则内写），验收交下一轮，本轮不干预、不重复派。#460 仍待主人决定，另有周报邮件待主人确认发（主 agent 已问）。任务总数 700，open 2（#698/#700 均 claimed），done 622，cancelled 76。headSeq 5065；控制台 seq 5065 与中转一致。
+- 用量：总管 32%（asof 2026-12-09 10:47 自查）、worker-01 35%（asof 2026-12-09 08:15 任务 687 回报）、worker-02 27%（asof 2026-12-09 08:18 任务 688 回报）；轮末复核三号均新鲜。仍远低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。ghostbus 为 #644 分页版（core f54cd928…）。三号心跳在走。轮末 round_check2（#544 版）9/9 全过。
+- 无需主人决定的事：除 #460 的执行放行问题与周报邮件待主人确认发（主 agent 已问），其余无；告警邮件服务端直推待主人定邮件凭证放 A7A 的方式；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
