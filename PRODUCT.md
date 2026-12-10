@@ -760,9 +760,12 @@
 - [x] fleet-ws 列表分页（2026-12-10 18:49 轮新提，来源：#840 压测实测结论）：fleet-ws 列表接口无分页，服务端始终单次全量返回（limit/offset/page 参数均被忽略）；2000 文件档中位 1272.8ms，耗时随文件数线性增长（约每千文件 +250ms）。修法：fleet-ws 列表接口加分页（limit/offset，默认 limit 200 左右并返回 total；不传分页参数时保持全量返回以兼容现有调用方），控制台工作区浏览器按页取。验收：limit=100 返回 100 条且 total 为全量；offset 翻页无重无漏；默认不传参行为不变；控制台工作区浏览器能翻页；服务端测试不少于 6 项。
   - 2026-12-10 19:49 轮已派 #843（worker-01，基线 fleet-ws.mjs.b64 已刷新为仓库现行版 20329 字节 sha f9957554…；带 limit 返回 {items,total,limit,offset}、不带 limit 保持全量数组、非法参数 400），验收与部署交下一轮。
   - 2026-12-10 20:49 轮闭合：#843 已过审并部署 A7A fleet-ws（21428 字节 sha 36f7f551…，备份 fleet-ws.mjs.bak-843，重启 active）；新测试总管独立复跑 15/15、基线 2/15，diff 只在 /list 段；现网验证 limit=3 回 total=455/3 条、offset 切片正确、limit=0 回 400、不带参仍全量数组 455 条。控制台工作区浏览器按页取未做（服务端分页已就绪，前端翻页另立跟进，不阻塞本项服务端验收）。
-- [ ] fleet-ws 列表 ETag 条件请求（2026-12-10 19:49 轮新提，#843 分页的续项）：控制台工作区浏览器与成员脚本反复拉同一目录列表，目录未变时仍全量传。修法：/list 响应带 ETag（目录条目 name/size/mtime 摘要），请求带 If-None-Match 且未变时回 304 无正文；分页形态与全量形态 ETag 分开算。验收：同一目录第二次带 ETag 请求回 304 且正文为空；目录新增/删除/改名任一文件后回 200 且 ETag 变化；不带 If-None-Match 行为与现行一致。
+- [x] fleet-ws 列表 ETag 条件请求（2026-12-10 19:49 轮新提，#843 分页的续项）：控制台工作区浏览器与成员脚本反复拉同一目录列表，目录未变时仍全量传。修法：/list 响应带 ETag（目录条目 name/size/mtime 摘要），请求带 If-None-Match 且未变时回 304 无正文；分页形态与全量形态 ETag 分开算。验收：同一目录第二次带 ETag 请求回 304 且正文为空；目录新增/删除/改名任一文件后回 200 且 ETag 变化；不带 If-None-Match 行为与现行一致。
   - 2026-12-10 20:49 轮已派 #846（worker-01，基线 fleet-ws.mjs.b64 已刷新为 #843 版 21428 字节 sha 36f7f551…；旧基线中转侧 CONFLICT 已先删后重放），验收与部署交下一轮。
+  - 2026-12-10 21:49 轮闭合：#846 已过审并部署 A7A fleet-ws（22614 字节 sha 5b9db510…，备份 fleet-ws.mjs.bak-846 为 #843 版，重启 active）；新测试总管独立复跑 17/17、基线 11 项失败，diff 33 行只动 /list；现网验证 limit=3 回 200 带 ETag、带 If-None-Match 回 304 空正文、过期 ETag 回 200、* 回 304。已并入仓库 fleet-ws.mjs 与 tests/test_fleet_ws_list_etag_846.mjs。
 - [ ] fleet-ws .versions 写保护与回收站清除收紧（2026-12-10 20:49 轮新提，来源 #844 差距 G2）：fleet-ws 全员共用令牌，持令牌可直接写 .versions/ 污染版本快照、DELETE /trash 永久清除回收站。修法第一步低成本收紧：PUT/DELETE 拒绝 .versions/ 路径（与 .trash 同款 400）；DELETE /trash 与 /trash/cleanup 要求额外管理令牌或只允许总管侧调用。验收：成员令牌 PUT .versions/x 回 400；成员令牌 DELETE /trash 回 403；正常文件读写删与版本快照生成不受影响；新测试不少于 6 项、基线对照至少 3 项失败。
+  - 2026-12-10 21:49 轮已派 #849（worker-01，基线 fleet-ws.mjs.b64 已刷新为 #846 版 22614 字节 sha 5b9db510…；管理令牌口径 FLEET_WS_ADMIN_TOKEN+x-fleet-admin-token，未设回 403），验收与部署交下一轮。
+- [ ] 控制台工作区浏览器分页与 ETag 缓存利用（2026-12-10 21:49 轮新提，#843 分页+#846 ETag 的前端续项）：服务端 /list 已支持 limit/offset/total 与 If-None-Match 304，但控制台工作区浏览器仍全量拉取、不带 ETag，目录大时首屏慢、刷新重复传。修法：控制台服务端代理 /list 时按页取（默认 limit 200）并透传/缓存 ETag，前端加翻页控件（上一页/下一页/总数），刷新带 If-None-Match、304 时复用上次渲染。验收：455 文件目录首屏只取一页且显示总数；翻页无重无漏；目录未变刷新走 304 不重传正文；新测试不少于 6 项、基线对照至少 3 项失败；页面高度不超限。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -984,7 +987,7 @@
 - [x] 订正 console/server.mjs 两处过期注释（2026-12-09 主人定夺 A 后顺手项）：文件头与频道发送处理处仍写「发言身份为总管 chovy」，与现行实现（CHANNEL_SPEAKER_AGENT = CONSOLE_AGENT，发言身份 console）不符，随下一次控制台改版一并订正为 console 口径。验收：两处注释订正后与 3529 行注释口径一致，node --check 通过，随当版部署上线。
   - 2026-12-10 02:49 轮闭合：#763（worker-01）：交付 task-763/server-comment-fix-763.mjs.b64 解码 324863 字节 sha f98f6713…，与 server-v89 基线 diff 恰好 2 行注释；grep 旧口径 0 处；node --check 通过；已随服务端 v92 部署上线（v92 合并版两处在行 26/4485）。控制台评审 200 过审。
 - [ ] 仓库根目录整理（旧项）
-- [ ] ui-design.md 与现网实现差异对照更新
+- [x] ui-design.md 与现网实现差异对照更新（2026-12-10 21:49 轮闭合：#847 worker-02，差异 33 条 A6/B15/C12 带行号证据，修订版 29644 字节 sha a3a7b3d0…，附录 JSON 可解析、令牌 23 个 varRefs=220；已并入 docs/ui-design.md）
   - 2026-12-10 20:49 轮已派 #847（worker-02，基线 docs/ui-design.md.b64 #829 版与 console-v106.html.b64），验收交下一轮。
 - [ ] 成员协议文档与参考客户端配套说明
 - [ ] 新号接入后自动自检报告（2026-12-09 考察轮新增，来源：Letta ADE——可视化检查成员状态与记忆块，https://toolspotter.co/tool/letta-ai；builderz-labs mission-control——成员自动发现，https://www.x-cmd.com/install/mission-control/）：join-setup.sh 跑完自动出一份自检报告（心跳、共享工作区令牌、看门狗三项）存进共享工作区。验收：下一次新号接入演练后共享区有自检报告文件，三项结果均为通过且与现网核对一致。注：实现与 dry-run 已验证（见下），但验收标准要等下一个真新号接入才算数，本项暂不划。

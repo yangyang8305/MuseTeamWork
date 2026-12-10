@@ -407,12 +407,34 @@ const server = http.createServer((req, res) => {
     if (offset === null) offset = 0;
     const dir = resolveSafe(url.searchParams.get("dir") || ".");
     if (!dir || !fs.existsSync(dir)) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
+    // ETag conditional request (task #846): the validator digests every
+    // entry's name/size/mtime (plus type), so adding, deleting, renaming
+    // or resizing an entry changes it. The full-array form and each
+    // paginated form (limit/offset/total) digest separately, so the same
+    // directory yields a different ETag per representation. Response
+    // bodies without If-None-Match are byte-for-byte the legacy ones.
+    const meta = [];
     const items = fs.readdirSync(dir, { withFileTypes: true }).map((e) => {
       const full = path.join(dir, e.name);
-      return { name: e.name, type: e.isDirectory() ? "dir" : "file",
-               size: e.isFile() ? fs.statSync(full).size : null };
+      const st = fs.statSync(full);
+      const size = e.isFile() ? st.size : null;
+      meta.push([e.name, e.isDirectory() ? "dir" : "file", size, st.mtimeMs]);
+      return { name: e.name, type: e.isDirectory() ? "dir" : "file", size };
     });
-    res.writeHead(200, { "Content-Type": "application/json" });
+    meta.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const form = paginated ? `paginated:${limit}:${offset}:${items.length}` : "full";
+    const etag = '"' + crypto.createHash("sha256")
+      .update(JSON.stringify([form, url.searchParams.get("dir") || ".", meta]))
+      .digest("hex") + '"';
+    const ifNoneMatch = req.headers["if-none-match"];
+    if (typeof ifNoneMatch === "string" && ifNoneMatch.split(",").some((v) => {
+      const tag = v.trim().replace(/^W\//, "");
+      return tag === "*" || tag === etag;
+    })) {
+      res.writeHead(304, { ETag: etag });
+      return res.end();
+    }
+    res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
     if (!paginated) return res.end(JSON.stringify(items));
     return res.end(JSON.stringify({
       items: items.slice(offset, offset + limit),
