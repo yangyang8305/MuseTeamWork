@@ -386,6 +386,25 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ removed, kept }));
   }
   if (url.pathname === "/list" && req.method === "GET") {
+    // Pagination (task #843): optional limit/offset. No limit and no offset
+    // keeps the legacy full-array response verbatim; offset alone implies
+    // limit=200. With pagination the response is {items,total,limit,offset}.
+    const parsePageParam = (name) => {
+      const raw = url.searchParams.get(name);
+      if (raw === null) return null;
+      if (!/^-?\d+$/.test(raw)) return NaN;
+      return Number(raw);
+    };
+    let limit = parsePageParam("limit");
+    let offset = parsePageParam("offset");
+    if ((limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 2000)) ||
+        (offset !== null && (!Number.isInteger(offset) || offset < 0))) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "bad limit/offset" }));
+    }
+    const paginated = limit !== null || offset !== null;
+    if (limit === null) limit = 200;
+    if (offset === null) offset = 0;
     const dir = resolveSafe(url.searchParams.get("dir") || ".");
     if (!dir || !fs.existsSync(dir)) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
     const items = fs.readdirSync(dir, { withFileTypes: true }).map((e) => {
@@ -394,7 +413,11 @@ const server = http.createServer((req, res) => {
                size: e.isFile() ? fs.statSync(full).size : null };
     });
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(items));
+    if (!paginated) return res.end(JSON.stringify(items));
+    return res.end(JSON.stringify({
+      items: items.slice(offset, offset + limit),
+      total: items.length, limit, offset,
+    }));
   }
   if (url.pathname.startsWith("/files/")) {
     const rel = decodeURIComponent(url.pathname.slice("/files/".length));
