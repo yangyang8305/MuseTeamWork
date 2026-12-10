@@ -62,3 +62,4 @@ fleet_send_overrides.jsonl
 
 # mirror_sync 哈希缓存（任务 #790，本地生成，不入库）
 .mirror_sync_cache.json
+fleet-ws-admin-token.txt

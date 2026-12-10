@@ -4106,3 +4106,22 @@
 - 遗留：#849（验收后部署 fleet-ws 并设管理令牌）、#850（验收后部署控制台 v107）交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v147 未补派的 v106 视觉/代码审查仍未补（如实记）。
 - 本轮 21:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-10 22:49 轮（建造轮；当日考察轮已在 13:49 完成，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh 恢复隧道后 round_check2 9/10（仅⑤待推 critical——worker-02 用量预测 critical:usage-forecast:worker-02:100，预期内，只在控制台显示不发邮件）。其余 PASS：headSeq 6913，任务总数 851（done 763、cancelled 88、open 0）；用量三号均新鲜；控制台 seq 与中转一致；待审 pending 2（#849/#850）；自动改派开关 enabled=true。
+- 遗留验收两件全部核对实际产出并过审（控制台评审 200）：
+  - #849（worker-01，安全与权限：fleet-ws .versions 写保护与回收站清除收紧）：交付 fleet-ws.mjs 25505 字节 sha 6acc1404…、新测试 10624 字节、README-849.md，取回与回报一致；新测试总管独立复跑 29/29、基线 10/29（19 失败）；node --check 通过。已部署 A7A fleet-ws（备份 fleet-ws.mjs.bak-849 为 #846 版，管理令牌经 systemd drop-in admin-token.conf 注入、本地令牌文件 fleet-ws-admin-token.txt 已 gitignore，重启后 active）；现网验证：PUT .versions/probe 回 400、无管理令牌 DELETE /trash 回 403、/list?limit=3 回 200。已并入仓库 fleet-ws.mjs 与 tests/test_fleet_ws_versions_trash_admin_849.mjs，基线 fleet-ws.mjs.b64 双路已刷新。评审 2026-12-10T13:51:58Z。部署插曲：首次写 drop-in 时 sudo 吞掉 stdin 只落 6 字节，总管核对文件大小发现后以临时文件+install 重做（92 字节、600）并重启复验。
+  - #850（worker-02，UI 优化：搜索结果关键词高亮）：交付 console.html 246759 字节 sha a0423358…、新测试 3492 字节、README-850.md，取回与回报一致；与 v106 基线 diff 67 行；新测试总管独立复跑 13/13、v106 基线 0/13。已部署控制台 v107（备份 console.html.bak-v107，重启 active）；现网首页 200（246759 字节，含 mark.hl）、/api/state seq 6913 与中转一致。已并入仓库 console-v107.html 与 tests/test_console_search_highlight_850.mjs（默认被测文件适配为 console-v107.html），基线 console-v107.html.b64 双路已放。评审 2026-12-10T13:51:59Z。均衡清单「搜索结果关键词高亮」划 [x]。
+- 本轮新派 3 件（派发时两号均在岗，守门通过；worker-01 56%、worker-02 50%）：
+  - #852 → worker-01：功能：控制台工作区浏览器分页与 ETag 缓存（PRODUCT.md 新功能队列首项；基线 console-v107.html.b64 核对通过，另给 server-v105.mjs.b64 双路刷新）。本轮内已完成（轮末待审 pending 含此件），验收与部署交下一轮。
+  - #853 → worker-02：可靠性与缺陷：看门狗轮次重叠去重（均衡清单可靠性类；基线 watch2.py.b64 双路刷新核对通过）。本轮内已完成，验收交下一轮。
+  - #854 → worker-02：冒烟 20261210w（源 fleet-ws 根 27 字节 sha 9db7ed2d…，期望回写 65 字节 sha 4d6ac4cf…）。本轮内完成并过审（回写总管取回 sha 逐字一致，评审 2026-12-10T14:00:16Z）。
+- 新功能提案：回收站清除总管侧工具带管理令牌（#849 部署续项），已写进 PRODUCT.md 新功能队列；其中清理脚本一半本轮已因全套红灯直接修掉（见下），控制台入口提示一半未做，队列项保持未划。本轮推进的新功能是 #852（工作区浏览器分页，已派并完成待验收）。
+- 全套测试（日志 work/suite-2249.log 首跑 exit 1）：Python 1001/1004（3 失败全为 test_fleet_trash_cleanup_785 的 cleanup 用例——#849 上线后 POST /trash/cleanup 要求管理令牌，清理脚本未带令牌回 403）、node-verify 408/408、tests-stubs 802/803（0 失败，1 跳过——test_hang.mjs 预期夹具；较上轮增 2 为 #849/#850 测试文件）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。修复：fleet-trash-cleanup.sh 新增管理令牌读取（环境变量/令牌文件/脚本同目录或 $HOME 默认文件，只进 x-fleet-admin-token 头，缺失退出 1），测试夹具同步设服务端与脚本两侧令牌并新增缺管理令牌文件负面用例；单文件复跑 9/9，Python 腿全量复跑（work/suite-2249-python2.log，exit 0）1005/1005 全绿。/tmp 跑前 12 条、跑后 15 条（新增为本轮工具输出类）。
+- 镜像同步：mirror_sync --repo-dir . --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-10，轮末）：UI 8/6（＋1：#850 部署上线，配额已达成）、功能 14、可靠性与缺陷 7、测试 20（＋1：#854 冒烟过审；清理脚本修复与 Python 腿复跑另计）、性能 6、安全与权限 7（＋1：#849 部署上线）、文档与接入 6。（#852/#853 已完成未验收不计。）
+- 用量：总管 57%、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws（#849 版）、fleet-console（v107）均 active；轮末 round_check2 9/10（仅⑤），headSeq 6954，任务总数 854（done 766、cancelled 88、open 0），待审 pending 2（#852/#853，交下轮验收）。
+- 遗留：#852（验收后部署控制台 v108+服务端）、#853 验收交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v147 未补派的 v106 视觉/代码审查仍未补（如实记）。
+- 本轮 22:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

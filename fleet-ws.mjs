@@ -23,6 +23,15 @@
 //          append one line per removed entry to ".trash/cleanup.log".
 // Files under ".trash/" are managed only through the /trash endpoints:
 // PUT/DELETE /files/.trash/... are rejected (400).
+// Files under ".versions/" (and ".versions" itself, at any depth) are
+// likewise write-protected (task #849): PUT/DELETE /files/.../.versions/...
+// are rejected (400), including URL-encoded and ".." spellings; reads and
+// the automatic version snapshots are unaffected. Permanently purging the
+// trash (DELETE /trash, POST /trash/cleanup) additionally requires the
+// admin token: header x-fleet-admin-token must match the
+// FLEET_WS_ADMIN_TOKEN environment variable, and when that variable is
+// unset the purge routes always answer 403. Listing/restoring trash only
+// needs the normal member token, as before.
 // Versioning: PUT over an existing file first snapshots the old content
 // into a ".versions/" subdir next to the file, named
 // "<name>.YYYYMMDD-HHMMSS" (UTC); only the newest 5 versions per file are
@@ -37,7 +46,8 @@
 // on /api/alerts plus a scan.secret-hit audit entry (see the server patch
 // delivered with this task). Scan/record failures are logged only and
 // never fail the write itself.
-// Auth: header x-fleet-token must match FLEET_WS_TOKEN.
+// Auth: header x-fleet-token must match FLEET_WS_TOKEN. Trash purge routes
+// also require x-fleet-admin-token matching FLEET_WS_ADMIN_TOKEN (#849).
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,6 +58,18 @@ const PORT = Number(process.env.FLEET_WS_PORT || 8378);
 const HOST = process.env.FLEET_WS_HOST || "100.126.115.63";
 const TOKEN = process.env.FLEET_WS_TOKEN || "";
 if (!TOKEN) { console.error("FLEET_WS_TOKEN required"); process.exit(1); }
+// Admin token for permanently purging the trash (task #849). Unset/empty
+// means purge is disabled entirely (403), never implicitly allowed.
+const ADMIN_TOKEN = process.env.FLEET_WS_ADMIN_TOKEN || "";
+
+function hasAdminToken(req) {
+  if (!ADMIN_TOKEN) return false;
+  const given = req.headers["x-fleet-admin-token"];
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(ADMIN_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 fs.mkdirSync(ROOT, { recursive: true });
 
 function resolveSafe(rel) {
@@ -188,6 +210,22 @@ function sha256File(filePath) {
 
 function isTrashPath(rel) {
   return rel.split(/[\\/]/).includes(".trash");
+}
+
+// Task #849: ".versions" itself or anything under a ".versions/" dir, at
+// any depth, is write-protected. rel has already been URL-decoded by the
+// /files/ handler, so encoded spellings (%2eversions, .versions%2f..) show
+// up as plain segments here; the resolved-path check additionally catches
+// ".." spellings whose final location lands inside a ".versions/" dir even
+// if the literal rel segments were obscured. Same conservative shape as
+// isTrashPath: a rel merely passing through ".versions/.." is rejected too.
+function isVersionsPath(rel, resolved) {
+  if (rel.split(/[\\/]/).includes(".versions")) return true;
+  if (resolved) {
+    const relResolved = path.relative(ROOT, resolved);
+    if (relResolved && relResolved.split(path.sep).includes(".versions")) return true;
+  }
+  return false;
 }
 
 function readTrashIndex() {
@@ -371,6 +409,12 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === "/trash" && req.method === "DELETE") {
     // Permanent delete: remove the trash file and its index record.
+    // Task #849: purging requires the admin token on top of the member
+    // token; without FLEET_WS_ADMIN_TOKEN configured this is always 403.
+    if (!hasAdminToken(req)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "admin token required" }));
+    }
     const rel = url.searchParams.get("path") || "";
     if (!rel || isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
     const found = newestTrashEntry(rel);
@@ -381,6 +425,12 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ purged: rel, trash: found.entry.trash }));
   }
   if (url.pathname === "/trash/cleanup" && req.method === "POST") {
+    // Task #849: cleanup permanently removes trash entries, so it needs
+    // the admin token too (403 when unset or mismatched).
+    if (!hasAdminToken(req)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "admin token required" }));
+    }
     const { removed, kept } = cleanupTrash();
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ removed, kept }));
@@ -452,6 +502,7 @@ const server = http.createServer((req, res) => {
     }
     if (req.method === "PUT") {
       if (isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"trash managed via /trash"}'); }
+      if (isVersionsPath(rel, p)) { res.writeHead(400); return res.end('{"error":"versions are write-protected"}'); }
       const chunks = [];
       let size = 0;
       req.on("data", (c) => { size += c.length; if (size > 50 * 1024 * 1024) req.destroy(); chunks.push(c); });
@@ -475,6 +526,7 @@ const server = http.createServer((req, res) => {
     if (req.method === "DELETE") {
       // Task #774: no longer unlink directly — move to .trash and index it.
       if (isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"trash managed via /trash"}'); }
+      if (isVersionsPath(rel, p)) { res.writeHead(400); return res.end('{"error":"versions are write-protected"}'); }
       if (!fs.existsSync(p) || !fs.statSync(p).isFile()) {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ deleted: rel }));

@@ -48,6 +48,7 @@ CONSOLE_SERVER = os.environ.get(
     "FLEET_CONSOLE_SERVER_SRC",
     os.path.join(TASK_DIR, "console", "server.mjs"))
 TOKEN = "test-token-785"
+ADMIN_TOKEN = "test-admin-785"
 
 
 def free_port():
@@ -69,11 +70,15 @@ class FleetWsTest(unittest.TestCase):
         cls.port = free_port()
         cls.root = tempfile.mkdtemp(prefix="fleet-ws-trash-785-")
         cls.token_file = os.path.join(cls.root, "token.txt")
+        cls.admin_token_file = os.path.join(cls.root, "admin-token.txt")
+        with open(cls.admin_token_file, "w") as f:
+            f.write(ADMIN_TOKEN + "\n")
         with open(cls.token_file, "w") as f:
             f.write(TOKEN + "\n")
         env = dict(os.environ)
         env["FLEET_WS_ROOT"] = cls.root
         env["FLEET_WS_TOKEN"] = TOKEN
+        env["FLEET_WS_ADMIN_TOKEN"] = ADMIN_TOKEN
         env["FLEET_WS_PORT"] = str(cls.port)
         # #810 起 fleet-ws.mjs 默认绑 100.126.115.63（A7A 组网 IP），本机无此地址会
         # EADDRNOTAVAIL；本地起服务须显式绑回环（同 #786 nudge 测试修法口径）
@@ -129,6 +134,8 @@ class FleetWsTest(unittest.TestCase):
         env.pop("FLEET_WS_TOKEN", None)
         env["FLEET_WS_BASE_URL"] = f"http://127.0.0.1:{self.port}"
         env["FLEET_WS_TOKEN_FILE"] = self.token_file
+        env.pop("FLEET_WS_ADMIN_TOKEN", None)
+        env["FLEET_WS_ADMIN_TOKEN_FILE"] = self.admin_token_file
         if env_extra:
             env.update(env_extra)
         args = ["sh", SCRIPT] + (extra_args or [])
@@ -224,6 +231,14 @@ class FleetWsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("removed=0", r.stdout)
         self.assertEqual(len(self.trash_entries("t6/fresh.txt")), 1)
+
+    # 7. 管理令牌文件缺失（#849）：退出 1，报错含路径、不含令牌值
+    def test_07_missing_admin_token_file(self):
+        r = self.run_script(env_extra={
+            "FLEET_WS_ADMIN_TOKEN_FILE": "/nonexistent/admin-785.txt"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("/nonexistent/admin-785.txt", r.stderr)
+        self.assertNotIn(ADMIN_TOKEN, r.stderr)
 
 
 def start_console(t, cleanup_log_text):

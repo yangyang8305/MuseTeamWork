@@ -12,6 +12,11 @@
 #      /home/radxa/fleet-ws-token.txt；文件须由总管事先放好，权限 600）。
 # 令牌值只进请求头，绝不打印、不进日志、不出现在报错里。
 #
+# 管理令牌（#849 起 POST /trash/cleanup 要求）：环境变量
+# FLEET_WS_ADMIN_TOKEN，或 FLEET_WS_ADMIN_TOKEN_FILE 指定文件，或默认
+# 脚本同目录 / $HOME 下 fleet-ws-admin-token.txt。只进 x-fleet-admin-token
+# 请求头，不打印。缺失时报错退出 1（服务端无令牌必回 403）。
+#
 # 服务地址：环境变量 FLEET_WS_BASE_URL，默认 http://100.126.115.63:8378。
 #
 # 用法：
@@ -25,6 +30,8 @@ BASE_URL="${FLEET_WS_BASE_URL:-http://100.126.115.63:8378}"
 TOKEN="${FLEET_WS_TOKEN:-}"
 TOKEN_FILE="${FLEET_WS_TOKEN_FILE:-$HOME/fleet-ws-token.txt}"
 DRY_RUN=0
+ADMIN_TOKEN="${FLEET_WS_ADMIN_TOKEN:-}"
+ADMIN_TOKEN_FILE="${FLEET_WS_ADMIN_TOKEN_FILE:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -54,6 +61,27 @@ if [ -z "$TOKEN" ]; then
   fi
 fi
 
+if [ -z "$ADMIN_TOKEN" ]; then
+  if [ -z "$ADMIN_TOKEN_FILE" ]; then
+    SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+    if [ -r "$SCRIPT_DIR/fleet-ws-admin-token.txt" ]; then
+      ADMIN_TOKEN_FILE="$SCRIPT_DIR/fleet-ws-admin-token.txt"
+    else
+      ADMIN_TOKEN_FILE="$HOME/fleet-ws-admin-token.txt"
+    fi
+  fi
+  if [ ! -r "$ADMIN_TOKEN_FILE" ]; then
+    echo "error: admin token file not found or unreadable: $ADMIN_TOKEN_FILE" >&2
+    echo "error: set FLEET_WS_ADMIN_TOKEN or FLEET_WS_ADMIN_TOKEN_FILE" >&2
+    exit 1
+  fi
+  ADMIN_TOKEN=$(tr -d '[:space:]' < "$ADMIN_TOKEN_FILE")
+  if [ -z "$ADMIN_TOKEN" ]; then
+    echo "error: admin token file is empty: $ADMIN_TOKEN_FILE" >&2
+    exit 1
+  fi
+fi
+
 URL="$BASE_URL/trash/cleanup"
 if [ "$DRY_RUN" -eq 1 ]; then
   log "dry-run: would POST $URL with x-fleet-token from ${FLEET_WS_TOKEN_FILE:-$TOKEN_FILE} (token value not shown)"
@@ -66,6 +94,7 @@ TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT INT TERM
 HTTP_CODE=$(curl -sS -o "$TMP" -w '%{http_code}' -X POST \
   -H "x-fleet-token: $TOKEN" \
+  -H "x-fleet-admin-token: $ADMIN_TOKEN" \
   --max-time 30 "$URL") || {
   echo "error: POST $URL failed (curl exit $?)" >&2
   exit 2
