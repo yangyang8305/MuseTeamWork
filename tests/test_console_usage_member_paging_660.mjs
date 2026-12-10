@@ -261,11 +261,15 @@ test("展开后内容与基线逐行一致", async () => {
   await goto("/");
   await openMember();
   const titles = ["头像", "SOUL", "浏览器试点", "已完成的任务", "最近消息", "用量历史曲线", "心跳时间线", "停滞诊断快照"];
+  // 注（2026-12-10 总管修时序偶发）：心跳时间线含“当前分钟”算出的时间（最近 24 小时窗口起止与现在时刻行），基线页与新版页两次加载若跨过分钟边界就会差一分钟而误判失败（本轮实测 19:05 vs 19:06）。只归一化这两处时间标记，其余行仍逐行严格比对。
+  const normTime = (ls) => ls.map((x) => x
+    .replace(/最近 24 小时（\d{2}:\d{2}–\d{2}:\d{2}）/, '最近 24 小时（HH:MM–HH:MM）')
+    .replace(/^\d{2}:\d{2}$/, 'HH:MM'));
   for (const t of titles) {
     await cdp.evalJs(`document.querySelector('[data-fold-toggle="${t}"]').click()`);
     await sleep(100);
     const lines = await cdp.evalJs(`(() => { const el = document.querySelector('[data-fold-body="${t}"]'); return el ? el.innerText.split('\\n').map(x => x.trim()).filter(Boolean) : []; })()`);
-    assert.deepEqual(lines, baseMap[t], `区块「${t}」展开后内容应与基线逐行一致`);
+    assert.deepEqual(normTime(lines), normTime(baseMap[t]), `区块「${t}」展开后内容应与基线逐行一致`);
   }
 });
 

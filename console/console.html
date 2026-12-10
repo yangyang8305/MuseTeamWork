@@ -345,6 +345,14 @@ canvas.chart{width:100%;display:block}
 
 /* ---------- 页面专属布局 ---------- */
 .overview-grid{display:grid;grid-template-columns:7fr 5fr;gap:16px;align-items:start;margin-bottom:16px}
+/* #838 总览异常优先区：顶部异常汇总，四类（停滞任务超 30 分钟、静默成员超 40 分钟、待审积压、失败冒烟）各一行计数＋点进列表；正常项只留计数不占位；四类全正常只显示“全部正常”一行。复用现有令牌与 .badge/.line-item 语汇，不新增配色、不另开标签页。 */
+.panel.exc-zone{padding:8px 16px;margin-bottom:16px}
+.exc-zone__ok{padding:8px 0;color:var(--ok-ink)}
+.exc-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer;overflow-wrap:anywhere}
+.exc-row:last-child{border-bottom:0}
+.exc-row:hover .exc-row__label{text-decoration:underline}
+.exc-row__count{font-weight:600;font-variant-numeric:tabular-nums}
+.exc-zone__normal{padding-top:8px;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
 .alerts-layout{display:grid;grid-template-columns:8fr 4fr;gap:16px;align-items:start}
 .board-layout{display:grid;grid-template-columns:8fr 4fr;gap:16px;align-items:start}
 .usage-layout{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;align-items:start}
@@ -456,6 +464,7 @@ canvas.chart{width:100%;display:block}
         <div id="alertbar"></div>
 
         <div class="page is-active" data-pane="overview">
+          <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -2818,7 +2827,7 @@ function renderOutputs(){
   box.innerHTML = `<div class="text-dim" style="margin-bottom:12px">共 ${outputsList.length} 个，已显示 ${shown.length} 个</div><div class="output-grid">` + shown.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
     const cap = `<div class="output-card__cap">${esc(f.path)}<br><span class="text-faint">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
-    if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${url}" alt="${esc(f.name)}" loading="lazy">${cap}</div>`;
+    if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${f.thumb || url}" alt="${esc(f.name)}" loading="lazy">${cap}</div>`;
     if (f.kind === 'video') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><video src="${url}" controls preload="metadata"></video>${cap}</div>`;
     return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><div class="output-card__placeholder">📄 ${esc(f.name)}</div>${cap}</div>`;
   }).join('') + '</div>' + (outputsList.length > outputsShown ? `<div class="show-more-row"><button class="btn" id="outputs-more">显示更多（剩 ${outputsList.length - outputsShown} 个）</button></div>` : '');
@@ -3044,6 +3053,7 @@ async function loadReview(keepPage){
     reviewData = v;
     if (!keepPage) reviewPage = 0;
     renderReview();
+    renderExceptionZone();
   } catch (e) { $('review-pending').textContent = '读取失败：' + e.message; }
 }
 $('rv-prev').onclick = () => { reviewPage--; renderReview(); };
@@ -3096,6 +3106,7 @@ async function loadAlerts(){
     if (cnt) cnt.textContent = currentAlerts.length;
     renderAlertbar();
     renderOvAlerts();
+    renderExceptionZone();
   } catch (e) { $('alertbar').innerHTML = ''; }
 }
 let ovAlertsOpen = false;
@@ -3116,6 +3127,66 @@ function renderOvAlerts(){
     shown.map(row).join('');
   const tgl = $('ov-alerts-toggle');
   if (tgl) tgl.onclick = () => { ovAlertsOpen = !ovAlertsOpen; renderOvAlerts(); };
+}
+/* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
+   口径（与服务端 v105 同源，只读现有接口，不新增接口）：
+   - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
+   - 静默成员：/api/state 的 agents 里 role 为 worker 且 lastSeenAt 距今超 40 分钟（与服务端 member-silent 的 SILENT_MS 同口径）；
+   - 待审积压：/api/review 的 counts.pending（已随主刷新加载），未到先用 /api/state 的 done 里 review 为 pending 的计数兜底；
+   - 失败冒烟：/api/alerts 里 kind 为 smoke-failed 的告警（预留口径：现网 v105 暂无此类告警来源，计数为 0 时不占位；服务端冒烟检查落地后自动出现，无需改前端）。
+   渲染：异常类各一行（计数＋首项摘要＋查看列表，整行可点进对应列表）；正常类只进一行计数小字，不占行；四类全正常只显示“全部正常”一行。 */
+const EXC_STUCK_MS = 30 * 60 * 1000;
+const EXC_SILENT_MS = 40 * 60 * 1000;
+const EXC_CATS = [
+  { key: 'stuck', label: '停滞任务', tab: 'board', badge: 'badge--warn' },
+  { key: 'silent', label: '静默成员', tab: 'alerts', badge: 'badge--bad' },
+  { key: 'review', label: '待审积压', tab: 'review', badge: 'badge--warn' },
+  { key: 'smoke', label: '失败冒烟', tab: 'alerts', badge: 'badge--bad' },
+];
+function computeExceptionZone(st, alerts, reviewPending){
+  const now = Date.now();
+  const s = st || {};
+  const claimed = Array.isArray(s.claimed) ? s.claimed : [];
+  const stuck = claimed.filter(t => {
+    const ms = Date.parse(t.claimedAt || 0);
+    return ms && now - ms > EXC_STUCK_MS;
+  }).map(t => ({ id: t.id, title: t.title || '', agent: t.claimedBy || t.assignee || '', claimedAt: t.claimedAt || null, minutes: Math.floor((now - Date.parse(t.claimedAt || 0)) / 60000) }));
+  const agents = Array.isArray(s.agents) ? s.agents : [];
+  const silent = agents.filter(a => a && a.role === 'worker' && (!a.lastSeenAt || now - Date.parse(a.lastSeenAt || 0) > EXC_SILENT_MS))
+    .map(a => ({ name: a.name, lastSeenAt: a.lastSeenAt || null, minutes: a.lastSeenAt ? Math.floor((now - Date.parse(a.lastSeenAt)) / 60000) : null }));
+  const done = Array.isArray(s.done) ? s.done : [];
+  const reviewItems = done.filter(t => t.review === 'pending').map(t => ({ id: t.id, title: t.title || '' }));
+  const reviewCount = typeof reviewPending === 'number' ? reviewPending : reviewItems.length;
+  const smoke = (Array.isArray(alerts) ? alerts : []).filter(x => x && x.kind === 'smoke-failed')
+    .map(x => ({ title: x.title || '', agent: x.agent || '', taskId: x.taskId != null ? x.taskId : null }));
+  const total = stuck.length + silent.length + reviewCount + smoke.length;
+  return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
+    review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
+    total, allOk: total === 0 };
+}
+function excDetail(key, item){
+  const n = item.count;
+  if (key === 'stuck') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}（领取 ${item.items[0].minutes} 分钟）` + (n > 1 ? ` 等 ${n} 项` : '') : `停滞 ${n} 项`;
+  if (key === 'silent') return item.items.length ? `${item.items[0].name}（${item.items[0].minutes == null ? '无最后出现记录' : '静默 ' + item.items[0].minutes + ' 分钟'}）` + (n > 1 ? ` 等 ${n} 人` : '') : `静默 ${n} 人`;
+  if (key === 'review') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}` + (n > 1 ? ` 等 ${n} 项` : '') : `待审 ${n} 项`;
+  if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
+  return '';
+}
+function renderExceptionZone(){
+  const box = $('ov-exc-zone');
+  if (!box) return;
+  if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
+  const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
+  const z = computeExceptionZone(state, currentAlerts, reviewPending);
+  if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
+  const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
+    `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0);
+  const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
+  box.innerHTML = rows + normalLine;
+  box.querySelectorAll('.exc-row').forEach(el => {
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab(el.dataset.goto); } });
+  });
 }
 function spikePoints(a){
   if (a == null) return null;
@@ -3743,6 +3814,7 @@ async function refresh(){
     $('dot').style.background = 'var(--ok)';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
+    renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
     loadAlerts(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
