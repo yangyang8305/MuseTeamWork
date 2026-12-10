@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""round_check2.py - 一键轮次自查：一次跑完九项只读核对。
+"""round_check2.py - 一键轮次自查：一次跑完十项只读核对。
 
 检查项（逐项打印 PASS/FAIL 与关键数字，任一项红则 exit 非零）：
   ① 中转 headSeq 与事件
@@ -18,6 +18,9 @@
   ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
      askpass.sh 须存在，askpass.sh 权限须为 700；缺失或权限不对判
      FAIL 并打印缺哪一项与修复提示（跑总管侧 ensure_tunnel.sh 恢复）
+  ⑩ 自动改派开关状态（任务 #795）：控制台 /api/auto-reassign 的 enabled
+     为 false 时判 FAIL 并写明 auto_reassign.json 的 mtime（服务端随
+     enabled 一并返回的 mtime 字段）；为 true 时 PASS
 
 只读不写，不派任务、不发邮件、不改任何文件。
 
@@ -28,7 +31,7 @@
                     [--console-url http://100.126.115.63:8380]
                     [--fleet-ws-url http://100.126.115.63:8378]
 
-退出码：0 = 九项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
+退出码：0 = 十项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
 凭证只在运行时从文件读（与 fleet_state.py / watch2.py 同款）：
   中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt
@@ -439,7 +442,7 @@ def pending_critical(alerts_data, silences_data, sent):
 
 
 # ---------------------------------------------------------------------------
-# 九项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
+# 十项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
 # ---------------------------------------------------------------------------
 class Checker:
     def __init__(self, transport, bus_url, console_url, fleet_ws_url,
@@ -778,6 +781,35 @@ class Checker:
             detail["alert_only_tasks"] = ", ".join(alert_only)
         return len(failed) == 0 and len(alert_only) == 0, detail
 
+    # ⑩ 自动改派开关状态（任务 #795）：控制台 /api/auto-reassign 的 enabled
+    #    为 false 时判 FAIL 并写明 auto_reassign.json 的 mtime（服务端随
+    #    enabled 一并返回的 mtime 字段；老服务端不返回时写“未知”）；为 true
+    #    时 PASS。控制台不可达或返回格式异常判 FAIL。复用 self.auto_reassign()
+    #    的缓存，与 ⑧ 共用一次 GET，不多发请求。
+    def check_auto_reassign_toggle(self):
+        try:
+            data = self.auto_reassign()
+        except CannotRun as e:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: {e}"}
+        if not isinstance(data, dict):
+            return False, {"error": "控制台 /api/auto-reassign 返回格式异常"}
+        status = data.get("_http_status")
+        if status is not None and status != 200:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: "
+                                    f"HTTP {status}"}
+        enabled = data.get("enabled")
+        mtime = data.get("mtime") or "未知"
+        if enabled is True:
+            return True, {"enabled": True,
+                          "auto_reassign.json_mtime": mtime}
+        if enabled is False:
+            return False, {"enabled": False,
+                           "auto_reassign.json_mtime": mtime,
+                           "hint": "自动改派开关已关闭：改派停用，卡住任务不会"
+                                   "自动改派；确认无误后在控制台重新打开"}
+        return False, {"error": "控制台 /api/auto-reassign 未返回 enabled",
+                       "auto_reassign.json_mtime": mtime}
+
     # ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
     #    askpass.sh 须存在，askpass.sh 权限须为 700。只查在位与权限，
     #    不读文件内容。缺失或权限不对判 FAIL，打印缺哪一项与修复提示。
@@ -849,6 +881,7 @@ CHECKS = [
     ("⑦", "待审与告警条数", "check_review"),
     ("⑧", "改派失败/alert-only丢任务", "check_auto_reassign"),
     ("⑨", "本地隧道文件在位", "check_tunnel_files"),
+    ("⑩", "自动改派开关状态", "check_auto_reassign_toggle"),
 ]
 
 
@@ -889,7 +922,7 @@ def main(argv):
             return 2
         return proxy_connect(argv[1], port)
 
-    ap = argparse.ArgumentParser(description="一键轮次自查（九项只读核对）")
+    ap = argparse.ArgumentParser(description="一键轮次自查（十项只读核对）")
     ap.add_argument("--json", action="store_true", help="只输出 JSON 报告")
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--usage-file", default=None,

@@ -418,7 +418,7 @@ class TestRunAll(unittest.TestCase):
         with tunnel_tmpdir() as td, mock.patch.dict(
                 os.environ, {"FLEET_TMPDIR": td}):
             results = rc.run_all(c)
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 10)
         self.assertTrue(all(r["ok"] for r in results))
 
     def test_one_fail_makes_exit_one(self):
@@ -430,7 +430,7 @@ class TestRunAll(unittest.TestCase):
             results = rc.run_all(c)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑥"])
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 10)
 
 
 class TestAutoReassign(unittest.TestCase):
@@ -637,7 +637,7 @@ class TestAutoReassign(unittest.TestCase):
         with tunnel_tmpdir() as td, mock.patch.dict(
                 os.environ, {"FLEET_TMPDIR": td}):
             results = rc.run_all(c)
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 10)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑧"])
 
@@ -700,7 +700,7 @@ class TestTunnelFiles(unittest.TestCase):
         with tunnel_tmpdir(tunnel=False, askpass=False) as td, \
                 mock.patch.dict(os.environ, {"FLEET_TMPDIR": td}):
             results = rc.run_all(c)
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 10)
         failed = [r for r in results if not r["ok"]]
         self.assertEqual([r["num"] for r in failed], ["⑨"])
 

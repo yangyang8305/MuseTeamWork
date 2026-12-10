@@ -1,0 +1,968 @@
+#!/usr/bin/env python3
+"""round_check2.py - 一键轮次自查：一次跑完十项只读核对。
+
+检查项（逐项打印 PASS/FAIL 与关键数字，任一项红则 exit 非零）：
+  ① 中转 headSeq 与事件
+  ② 中转任务 open/done/cancelled 计数
+  ③ A7A 三服务 ghostbus/fleet-ws/fleet-console 状态与 8377/8378/8380 监听
+  ④ 用量新鲜度（任一成员 asof 超 24 小时算 stale）
+  ⑤ alert_push.py --check 待推 critical 数
+  ⑥ 控制台 /api/state seq 与中转 headSeq 一致
+  ⑦ 控制台待审 pending 数与 /api/alerts 条数
+  ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
+     且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若有 console
+     在该失败之后建出、同标题的替代任务，即视为已有替代，不判 FAIL；
+     只有确实无替代的才判 FAIL 并打印任务号与时间。outcome=alert-only
+     的记录同样纳入：任务仍 open（queued/claimed）、或已取消且无 console
+     同标题替代任务时判 FAIL；任务已完成、或已取消且已有替代时不判 FAIL
+  ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
+     askpass.sh 须存在，askpass.sh 权限须为 700；缺失或权限不对判
+     FAIL 并打印缺哪一项与修复提示（跑总管侧 ensure_tunnel.sh 恢复）
+  ⑩ 自动改派开关状态（任务 #795）：控制台 /api/auto-reassign 的 enabled
+     为 false 时判 FAIL 并写明 auto_reassign.json 的 mtime（服务端随
+     enabled 一并返回的 mtime 字段）；为 true 时 PASS
+
+只读不写，不派任务、不发邮件、不改任何文件。
+
+用法：
+    round_check2.py [--json] [--timeout 30]
+                    [--usage-file console/usage.json]
+                    [--bus-url http://100.126.115.63:8377]
+                    [--console-url http://100.126.115.63:8380]
+                    [--fleet-ws-url http://100.126.115.63:8378]
+
+退出码：0 = 十项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
+
+凭证只在运行时从文件读（与 fleet_state.py / watch2.py 同款）：
+  中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt
+  成员 token：$BUS_TOKEN_FILE 或脚本旁 chovy-agent-token.txt
+  fleet-ws 令牌：$FLEET_WS_TOKEN_FILE 或脚本旁 fleet-ws-token.txt
+代理推导与四份参考脚本一致：从 HTTPS_PROXY 取 host、走 3130 端口。
+A7A 服务状态走 SSH（与 a7a.sh 同款，不写密码，用默认密钥）：
+  用户由 $FLEET_A7A_SSH_USER 指定；未指定时跳过 SSH，只核对端口与 HTTP，
+  并在该项明细里注明。主机 $FLEET_A7A_HOST（默认 100.126.115.63），
+  单元名 $FLEET_A7A_UNITS（默认 "ghostbus fleet-ws fleet-console"）。
+  SSH 经组网代理：ProxyCommand 用本脚本 --connect 模式做 CONNECT 透传。
+用量台账默认取控制台 /api/state 的 usage 字段；--usage-file 可指定
+一份本地 usage.json 覆盖（验收造红用：改一个假台账 asof 超 24 小时）。
+
+只用标准库。测试：python3 tests/test_round_check2.py（桩中转/桩服务离线跑）。
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TZ = ZoneInfo("Asia/Tokyo")
+STALE_HOURS = 24
+
+DEFAULT_BUS_URL = "http://100.126.115.63:8377"
+DEFAULT_CONSOLE_URL = "http://100.126.115.63:8380"
+DEFAULT_FLEET_WS_URL = "http://100.126.115.63:8378"
+A7A_HOST = os.environ.get("FLEET_A7A_HOST", "100.126.115.63")
+A7A_UNITS = os.environ.get(
+    "FLEET_A7A_UNITS", "ghostbus fleet-ws fleet-console").split()
+
+EXIT_PASS = 0
+EXIT_FAIL = 1
+EXIT_CANNOT_RUN = 2
+
+
+class CannotRun(Exception):
+    """无法执行（缺凭证 / 参数错 / 传输不可用），退出码 2。"""
+
+
+def tunnel_proxy():
+    """组网代理：从 HTTPS_PROXY 取 host、端口改 3130（与参考脚本一致）。
+    只取 host，不带 userinfo：3130 组网口不需 egress 凭证，urllib 会把
+    userinfo 转成 Proxy-Authorization 头，凭证轮换过期后请求会被拒
+    （2026-12-09 22:49 轮定位；无凭证的请求始终通过）。"""
+    hp = os.environ.get("HTTPS_PROXY", "")
+    if not hp:
+        return None
+    host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0]
+    return "http://%s:3130" % host if host else None
+
+
+def read_secret(env_name, file_env, default_file):
+    v = os.environ.get(env_name, "")
+    if v:
+        return v.strip()
+    path = os.environ.get(file_env, os.path.join(HERE, default_file))
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError as e:
+        raise CannotRun(f"读凭证失败 {path}: {e}")
+
+
+# ---------------------------------------------------------------------------
+# 传输层：真实实现用 urllib + 组网代理；测试用 FakeTransport 替换。
+# ---------------------------------------------------------------------------
+class LiveTransport:
+    def __init__(self, timeout=30):
+        self.timeout = timeout
+        proxy = tunnel_proxy()
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(
+                {"http": proxy, "https": proxy} if proxy else {}))
+
+    def get_json(self, url, headers=None):
+        req = urllib.request.Request(url, headers=headers or {})
+        try:
+            with self.opener.open(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            # 4xx 也带 JSON 体（如 fleet-ws {"error": ...}），照实返回。
+            try:
+                return {"_http_status": e.code,
+                        **json.loads(e.read().decode())}
+            except Exception:
+                return {"_http_status": e.code, "_http_error": str(e)}
+        except Exception as e:
+            raise CannotRun(f"GET {url} 失败: {e}")
+
+    def mcp(self, base_url, name, args, key, token):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": name,
+                                      "arguments": args}}).encode()
+        req = urllib.request.Request(base_url + "/mcp", data=body, headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "x-bus-key": key, "x-agent-token": token})
+        try:
+            with self.opener.open(req, timeout=self.timeout) as r:
+                d = json.loads(r.read().decode())
+        except Exception as e:
+            raise CannotRun(f"MCP {name} 失败: {e}")
+        return json.loads(d["result"]["content"][0]["text"])
+
+    def tcp_connect(self, host, port):
+        """经组网代理 CONNECT 到 host:port，只测监听。返回 (ok, ms)。"""
+        proxy = tunnel_proxy()
+        start = datetime.now(timezone.utc)
+        try:
+            if proxy:
+                pu = urllib.parse.urlparse(proxy)
+                sock = socket.create_connection(
+                    (pu.hostname, pu.port or 3130), timeout=self.timeout)
+                target = f"{host}:{port}"
+                req = (f"CONNECT {target} HTTP/1.1\r\n"
+                       f"Host: {target}\r\n")
+                if pu.username:
+                    auth = base64.b64encode(
+                        f"{urllib.parse.unquote(pu.username)}:"
+                        f"{urllib.parse.unquote(pu.password or '')}"
+                        .encode()).decode()
+                    req += f"Proxy-Authorization: Basic {auth}\r\n"
+                req += "\r\n"
+                sock.sendall(req.encode())
+                resp = b""
+                while b"\r\n\r\n" not in resp:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                sock.close()
+                ok = _connect_ok(resp)
+            else:
+                sock = socket.create_connection(
+                    (host, port), timeout=self.timeout)
+                sock.close()
+                ok = True
+        except Exception:
+            ok = False
+        ms = int((datetime.now(timezone.utc) - start).total_seconds() * 1000)
+        return ok, ms
+
+
+
+def _connect_ok(resp):
+    """CONNECT 回复首行如 'HTTP/1.1 200 Connection Established'，取状态码判 200。"""
+    try:
+        return resp.split(b"\r\n", 1)[0].split()[1] == b"200"
+    except Exception:
+        return False
+
+# ---------------------------------------------------------------------------
+# --connect 模式：给 ssh ProxyCommand 用的 CONNECT 透传（stdin/stdout 直通）。
+# ---------------------------------------------------------------------------
+def proxy_connect(host, port):
+    proxy = tunnel_proxy()
+    if not proxy:
+        print("round_check2: --connect 需要 HTTPS_PROXY", file=sys.stderr)
+        return 2
+    pu = urllib.parse.urlparse(proxy)
+    try:
+        sock = socket.create_connection((pu.hostname, pu.port or 3130),
+                                        timeout=30)
+    except Exception as e:
+        print(f"round_check2: 连组网代理失败: {e}", file=sys.stderr)
+        return 2
+    target = f"{host}:{port}"
+    req = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
+    if pu.username:
+        auth = base64.b64encode(
+            f"{urllib.parse.unquote(pu.username)}:"
+            f"{urllib.parse.unquote(pu.password or '')}".encode()).decode()
+        req += f"Proxy-Authorization: Basic {auth}\r\n"
+    req += "\r\n"
+    sock.sendall(req.encode())
+    resp = b""
+    try:
+        while b"\r\n\r\n" not in resp:
+            chunk = sock.recv(4096)
+            if not chunk:
+                print("round_check2: 代理关闭连接", file=sys.stderr)
+                return 2
+            resp += chunk
+    except Exception as e:
+        print(f"round_check2: 代理握手失败: {e}", file=sys.stderr)
+        return 2
+    if not _connect_ok(resp):
+        print("round_check2: CONNECT 被拒: "
+              + resp.split(b"\r\n", 1)[0].decode("latin1"), file=sys.stderr)
+        return 2
+
+    def pump(src, dst, stdin_pump=False):
+        clean_eof = False
+        try:
+            while True:
+                if hasattr(src, "recv"):
+                    data = src.recv(65536)
+                elif hasattr(src, "read1"):
+                    # 单次原始读：有数据立刻返回，不等凑满 65536。
+                    # 旧代码用 BufferedReader.read(65536)，会等满才返回，
+                    # ssh 的约 1KB KEXINIT 因此发不出去。
+                    data = src.read1(65536)
+                else:
+                    data = src.read(65536)
+                if not data:
+                    clean_eof = True
+                    break
+                if hasattr(dst, "sendall"):
+                    dst.sendall(data)
+                else:
+                    dst.write(data)
+                    dst.flush()
+        except Exception as e:
+            # 任一泵线程异常只记日志，不直接全断 socket。
+            print(f"round_check2: 泵异常: {e}", file=sys.stderr)
+        if stdin_pump and clean_eof:
+            # stdin EOF：只半关写方向，继续把 socket 读空再退出。
+            # 旧代码在此 shutdown(SHUT_RDWR)，响应没回来就没了。
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except Exception:
+                pass
+
+    # stdin 是 bytes 流：用 sys.stdin.buffer；stdout 同理。
+    t1 = threading.Thread(target=pump, args=(sock, sys.stdout.buffer),
+                          daemon=True)
+    t2 = threading.Thread(target=pump, args=(sys.stdin.buffer, sock),
+                          kwargs={"stdin_pump": True}, daemon=True)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 用量新鲜度：与 usage_freshness.py 同规则（24 小时、Asia/Tokyo、解析失败算 stale）。
+# ---------------------------------------------------------------------------
+_ASOF_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?")
+_ASOF_KEYS = ("asof", "as_of", "last_report", "reported_at", "updated_at")
+
+
+def parse_asof(value):
+    if not isinstance(value, str):
+        return None
+    m = _ASOF_RE.search(value)
+    if not m:
+        return None
+    year, month, day, hour, minute, second = m.groups()
+    try:
+        return datetime(int(year), int(month), int(day), int(hour),
+                        int(minute), int(second or 0), tzinfo=TZ)
+    except ValueError:
+        return None
+
+
+def _parse_history_time(value):
+    """解析 /api/auto-reassign history 的 at：ISO 8601 UTC（带 Z/毫秒）
+    优先；其它格式回落到 parse_asof。返回 UTC 感知时间，解析失败为 None。
+    注意：不能直接把带 Z 的时间按 parse_asof 当 JST 解，那会偏 9 小时，
+    24 小时窗口的边界会判错。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        pass
+    parsed = parse_asof(value)
+    if parsed is not None:
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def _asof_of(entry):
+    if isinstance(entry, dict):
+        for key in _ASOF_KEYS:
+            if key in entry:
+                return entry[key]
+        return None
+    if isinstance(entry, str):
+        return entry
+    return None
+
+
+def normalize_members(data):
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict) and "members" in data:
+        members = data["members"]
+        if isinstance(members, dict):
+            return [(name, _asof_of(entry))
+                    for name, entry in members.items()]
+        items = members if isinstance(members, list) else []
+    elif isinstance(data, dict):
+        return [(name, _asof_of(entry)) for name, entry in data.items()]
+    else:
+        return []
+    out = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        name = (entry.get("name") or entry.get("member")
+                or entry.get("agent") or entry.get("id") or "")
+        out.append((str(name), _asof_of(entry)))
+    return out
+
+
+def freshness_report(data, now=None):
+    """与 usage_freshness.check_members 同规则。"""
+    now = now or datetime.now(TZ)
+    members = []
+    stale = []
+    for name, asof in normalize_members(data):
+        parsed = parse_asof(asof)
+        if parsed is None:
+            age = None
+            is_stale = True
+        else:
+            age = round((now - parsed).total_seconds() / 3600, 2)
+            is_stale = (now - parsed).total_seconds() > STALE_HOURS * 3600
+        members.append({"name": name, "asof": asof, "age_hours": age,
+                        "stale": is_stale})
+        if is_stale:
+            stale.append(name)
+    return {"now": now.isoformat(), "members": members,
+            "stale_members": stale}
+
+
+# ---------------------------------------------------------------------------
+# 告警：与 alert_push.py 同规则（优先用控制台 fingerprint 原文，缺失或
+# 为空时回退自算 level:kind:agent[:task]；静默过滤、已推过去重只读
+# alert_push_state.json，不写）。
+# ---------------------------------------------------------------------------
+def alert_fingerprint(a):
+    fingerprint = a.get("fingerprint")
+    if fingerprint:
+        return fingerprint
+    task = ""
+    m = re.search(r"#(\d+)", a.get("title", ""))
+    if m:
+        task = ":" + m.group(1)
+    return f"{a.get('level')}:{a.get('kind')}:{a.get('agent')}{task}"
+
+
+def load_alert_state():
+    try:
+        with open(os.path.join(HERE, "alert_push_state.json")) as f:
+            return json.load(f)
+    except Exception:
+        return {"sent": {}}
+
+
+def _silences_active(data):
+    out = []
+    for s in data.get("silences", []) or []:
+        if not s.get("kind"):
+            continue
+        try:
+            until = datetime.fromisoformat(
+                (s.get("until") or "").replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if until <= datetime.now(timezone.utc):
+            continue
+        out.append({"kind": s["kind"], "agent": s.get("agent"),
+                    "until": s.get("until")})
+    return out
+
+
+def _is_silenced(a, silences):
+    for s in silences:
+        if s["kind"] == a.get("kind") and (s.get("agent") is None
+                                           or s.get("agent") == a.get("agent")):
+            return True
+    return False
+
+
+def pending_critical(alerts_data, silences_data, sent):
+    """返回 (pending, critical, silenced)：与 alert_push.py --check 一致。"""
+    alerts = alerts_data.get("alerts", [])
+    for a in alerts:
+        a["fingerprint"] = alert_fingerprint(a)
+    critical = [a for a in alerts if a.get("level") == "critical"]
+    silences = _silences_active(silences_data)
+    silenced = [a for a in critical if _is_silenced(a, silences)]
+    critical = [a for a in critical if not _is_silenced(a, silences)]
+    current = {a["fingerprint"] for a in critical}
+    sent_map = (sent or {}).get("sent", {})
+    pending = [a for a in critical if a["fingerprint"] not in sent_map]
+    return pending, critical, silenced
+
+
+# ---------------------------------------------------------------------------
+# 十项检查：每个返回 (ok, detail dict)。detail 只放可打印的数字/字符串。
+# ---------------------------------------------------------------------------
+class Checker:
+    def __init__(self, transport, bus_url, console_url, fleet_ws_url,
+                 key, token, ws_token, usage_file=None):
+        self.t = transport
+        self.bus_url = bus_url.rstrip("/")
+        self.console_url = console_url.rstrip("/")
+        self.fleet_ws_url = fleet_ws_url.rstrip("/")
+        self.key = key
+        self.token = token
+        self.ws_token = ws_token
+        self.usage_file = usage_file
+        self._bus_events = None
+        self._console_state = None
+        self._alerts = None
+        self._silences = None
+        self._review = None
+        self._auto_reassign = None
+        self._bus_tasks = None
+
+    def bus_headers(self):
+        return {"x-bus-key": self.key, "x-agent-token": self.token}
+
+    def bus_events(self):
+        if self._bus_events is None:
+            self.bus_events_fresh()
+        return self._bus_events
+
+    def bus_events_fresh(self):
+        """绕过缓存重读中转事件，并刷新缓存。"""
+        self._bus_events = self.t.get_json(
+            self.bus_url + "/api/events?limit=25",
+            headers=self.bus_headers())
+        return self._bus_events
+
+    def console_state(self):
+        if self._console_state is None:
+            self.console_state_fresh()
+        return self._console_state
+
+    def console_state_fresh(self):
+        """绕过缓存重读控制台 state，并刷新缓存。"""
+        self._console_state = self.t.get_json(
+            self.console_url + "/api/state")
+        return self._console_state
+
+    def alerts(self):
+        if self._alerts is None:
+            self._alerts = self.t.get_json(self.console_url + "/api/alerts")
+        return self._alerts
+
+    def silences(self):
+        if self._silences is None:
+            try:
+                self._silences = self.t.get_json(
+                    self.console_url + "/api/alerts/silence")
+            except CannotRun:
+                self._silences = {"silences": []}
+        return self._silences
+
+    def review(self):
+        if self._review is None:
+            self._review = self.t.get_json(self.console_url + "/api/review")
+        return self._review
+
+    def auto_reassign(self):
+        if self._auto_reassign is None:
+            self._auto_reassign = self.t.get_json(
+                self.console_url + "/api/auto-reassign")
+        return self._auto_reassign
+
+    def bus_tasks(self):
+        """中转任务表（bus_list_tasks 全量，缓存一次）。"""
+        if self._bus_tasks is None:
+            data = self.t.mcp(self.bus_url, "bus_list_tasks",
+                              {"token": self.token}, self.key, self.token)
+            self._bus_tasks = data.get("tasks", [])
+        return self._bus_tasks
+
+    # ① 中转 headSeq 与事件
+    def check_bus(self):
+        try:
+            data = self.bus_events()
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        head = data.get("headSeq")
+        events = data.get("events", [])
+        if not isinstance(head, int):
+            return False, {"error": "headSeq 缺失或非数字",
+                           "headSeq": head}
+        latest = events[-1] if events else {}
+        return True, {"headSeq": head, "events": len(events),
+                      "latest_seq": latest.get("seq"),
+                      "latest": f"{latest.get('type', '')} "
+                                f"{latest.get('actor', '')} "
+                                f"{str(latest.get('summary', ''))[:60]}"}
+
+    # ② 中转任务 open/done/cancelled 计数
+    def check_tasks(self):
+        try:
+            data = self.t.mcp(self.bus_url, "bus_list_tasks",
+                              {"token": self.token}, self.key, self.token)
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        tasks = data.get("tasks", [])
+        counts = {
+            "queued": sum(1 for t in tasks if t.get("status") == "queued"),
+            "claimed": sum(1 for t in tasks if t.get("status") == "claimed"),
+            "done": sum(1 for t in tasks if t.get("status") == "done"),
+            "cancelled": sum(1 for t in tasks
+                             if t.get("status") == "cancelled"),
+            "total": len(tasks),
+        }
+        counts["open"] = counts["queued"] + counts["claimed"]
+        return True, counts
+
+    # ③ A7A 三服务状态与监听
+    def check_services(self):
+        probes = [
+            ("ghostbus", 8377, self.bus_url + "/api/events?limit=1",
+             self.bus_headers(), 200),
+            ("fleet-ws", 8378,
+             self.fleet_ws_url + "/files/__round_check_probe__.txt",
+             {"x-fleet-token": self.ws_token}, 404),
+            ("fleet-console", 8380, self.console_url + "/api/state",
+             None, 200),
+        ]
+        detail = {}
+        ok = True
+        for name, port, url, headers, want in probes:
+            listening, ms = self.t.tcp_connect(A7A_HOST, port)
+            try:
+                resp = self.t.get_json(url, headers=headers)
+                status = resp.get("_http_status")
+                if status is None:
+                    status = 200  # 未经 HTTPError 的成功返回
+                http_ok = (status == want)
+            except CannotRun as e:
+                status, http_ok = None, False
+                detail[f"{name}_http_error"] = str(e)[:120]
+            detail[f"{name}_port"] = f"{port}:{'open' if listening else 'closed'}"
+            detail[f"{name}_http"] = status
+            detail[f"{name}_ms"] = ms
+            if not listening or not http_ok:
+                ok = False
+        detail.update(self._ssh_service_status())
+        if detail.get("ssh") == "failed":
+            ok = False
+        return ok, detail
+
+    def _ssh_service_status(self):
+        """SSH 查 systemctl；未配用户时跳过，只报明细。"""
+        user = os.environ.get("FLEET_A7A_SSH_USER", "")
+        if not user:
+            return {"ssh": "skipped",
+                    "ssh_note": "未设 FLEET_A7A_SSH_USER，服务状态以端口+HTTP 为准"}
+        # 总管侧补丁（2026-12-04 23:49 轮）：ssh 按 passwd 家目录（root 为 /root）
+        # 找默认密钥，不认 $HOME；本机密钥在 /home/hatch/.ssh 下，不显式 -i
+        # 就找不到密钥而报 Permission denied。密钥存在时显式 -i，不存在时
+        # 保持原行为。
+        key = os.path.expanduser("~/.ssh/id_ed25519")
+        extra = ["-i", key] if os.path.exists(key) else []
+        cmd = ["ssh"] + extra + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+               "-o", "StrictHostKeyChecking=accept-new",
+               "-o", f"ProxyCommand={sys.executable} {os.path.abspath(__file__)}"
+                     " --connect %h %p",
+               f"{user}@{A7A_HOST}",
+               "systemctl is-active " + " ".join(A7A_UNITS)]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=30)
+        except Exception as e:
+            return {"ssh": "failed", "ssh_error": str(e)[:160]}
+        states = r.stdout.strip().split()
+        detail = {"ssh": "ok" if r.returncode == 0 else "failed",
+                  "ssh_units": dict(zip(A7A_UNITS, states))}
+        if r.returncode != 0:
+            detail["ssh_error"] = (r.stderr.strip() or r.stdout.strip())[:160]
+        return detail
+
+    # ④ 用量新鲜度
+    def check_usage(self):
+        try:
+            if self.usage_file:
+                with open(self.usage_file, encoding="utf-8") as f:
+                    data = json.load(f)
+                source = f"file:{self.usage_file}"
+            else:
+                data = self.console_state().get("usage") or {}
+                source = "console /api/state usage"
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        except (OSError, json.JSONDecodeError) as e:
+            return False, {"error": f"用量台账读失败: {e}"}
+        rep = freshness_report(data)
+        detail = {"source": source, "members": len(rep["members"]),
+                  "stale": rep["stale_members"]}
+        for m in rep["members"]:
+            detail[f"age_{m['name']}"] = m["age_hours"]
+        return (len(rep["stale_members"]) == 0 and len(rep["members"]) > 0), detail
+
+    # ⑤ alert_push --check 待推 critical 数
+    def check_alerts(self):
+        try:
+            alerts_data = self.alerts()
+            silences_data = self.silences()
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        pending, critical, silenced = pending_critical(
+            alerts_data, silences_data, load_alert_state())
+        detail = {"alerts_total": alerts_data.get("count", len(alerts_data.get("alerts", []))),
+                  "critical": len(critical),
+                  "pending_critical": len(pending),
+                  "silenced_critical": len(silenced)}
+        if pending:
+            detail["pending"] = [a.get("fingerprint") for a in pending]
+        return len(pending) == 0, detail
+
+    # ⑥ 控制台 /api/state seq 与中转 headSeq 一致
+    def check_seq_match(self):
+        # 竞态容差：先读中转 headSeq（before），再读控制台 seq，
+        # 最后再读中转 headSeq（after）；检查中途新增事件时控制台
+        # seq 可能落在两次读数之间，落在 [before, after] 闭区间内
+        # 即 PASS，低于 before（控制台滞后）或高于 after（控制台
+        # 超前）才 FAIL。两次中转读数与控制台读数都绕过缓存现读。
+        try:
+            before = self.bus_events_fresh().get("headSeq")
+            seq = self.console_state_fresh().get("seq")
+            after = self.bus_events_fresh().get("headSeq")
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        ok = (isinstance(before, int) and isinstance(seq, int)
+              and isinstance(after, int)
+              and before <= seq <= after)
+        return ok, {"bus_headSeq": after, "console_seq": seq,
+                    "diff": (after - seq) if isinstance(after, int)
+                            and isinstance(seq, int) else None}
+
+    # ⑦ 控制台待审 pending 数与 /api/alerts 条数
+    def check_review(self):
+        try:
+            counts = self.review().get("counts", {})
+            alerts_data = self.alerts()
+        except CannotRun as e:
+            return False, {"error": str(e)}
+        return True, {
+            "review_pending": counts.get("pending"),
+            "review_approved": counts.get("approved"),
+            "review_rejected": counts.get("rejected"),
+            "alerts_total": alerts_data.get(
+                "count", len(alerts_data.get("alerts", []))),
+            "alerts_critical": alerts_data.get("critical"),
+            "alerts_warning": alerts_data.get("warning"),
+        }
+
+    # ⑧ 控制台 /api/auto-reassign history：最近 24 小时内 outcome=failed
+    #    且 newTaskId 为空的改派记录，再读中转任务表交叉核对——若存在由
+    #    console 在该失败记录之后建出、同标题的任务，即视为已有替代，不
+    #    判 FAIL；只有确实无替代的才判 FAIL 并打印任务号与时间。
+    #    outcome=alert-only（无人可接手、只告警）同样纳入候选：任务仍
+    #    open（queued/claimed）判 FAIL；已取消且无 console 同标题替代
+    #    任务判 FAIL；已完成、或已取消且已有替代判 PASS。超 24 小时的
+    #    两类记录都不判红；控制台不可达判 FAIL（见上方取数失败分支）。
+    def check_auto_reassign(self, now=None):
+        now = now or datetime.now(timezone.utc)
+        try:
+            data = self.auto_reassign()
+        except CannotRun as e:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: {e}"}
+        if isinstance(data, dict):
+            status = data.get("_http_status")
+            if status is not None and status != 200:
+                return False, {"error": f"控制台 /api/auto-reassign 不可达: "
+                                        f"HTTP {status}"}
+            history = data.get("history", [])
+        elif isinstance(data, list):
+            history = data
+        else:
+            return False, {"error": "控制台 /api/auto-reassign 返回格式异常"}
+        if not isinstance(history, list):
+            return False, {"error": "控制台 /api/auto-reassign history 非列表"}
+        candidates = []
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("outcome") not in ("failed", "alert-only"):
+                continue
+            if entry.get("newTaskId"):
+                continue  # 已有替代任务，不算丢任务
+            at = _parse_history_time(entry.get("at"))
+            if at is not None and (now - at).total_seconds() > STALE_HOURS * 3600:
+                continue  # 24 小时外的 failed/alert-only 记录不判红
+            candidates.append((entry, at))
+        if not candidates:
+            return True, {"failed_no_replacement": 0,
+                          "alert_only_no_replacement": 0,
+                          "history_total": len(history)}
+        try:
+            tasks = self.bus_tasks()
+        except CannotRun as e:
+            return False, {"error": f"中转任务表不可达: {e}"}
+        by_id = {}
+        for t in tasks:
+            if isinstance(t, dict) and t.get("id") is not None:
+                by_id[t.get("id")] = t
+        failed = []
+        alert_only = []
+        replaced = 0
+        for entry, at in candidates:
+            task_id = entry.get("taskId")
+            if entry.get("outcome") == "alert-only":
+                original = by_id.get(task_id)
+                status = (original.get("status")
+                          if isinstance(original, dict) else None)
+                if status == "done":
+                    continue  # 告警后任务已完成，不判红
+                if status == "cancelled" and _has_console_replacement(
+                        by_id, task_id, at):
+                    replaced += 1
+                    continue  # 已取消但有 console 同标题替代，不判红
+                # 仍 open（queued/claimed）、已取消无替代、或任务表里
+                # 查不到该任务（无法证明已完成/已有替代）→ 判 FAIL
+                alert_only.append(f"#{task_id}@{entry.get('at')}")
+                continue
+            if _has_console_replacement(by_id, task_id, at):
+                replaced += 1
+                continue
+            failed.append(f"#{task_id}@{entry.get('at')}")
+        detail = {"failed_no_replacement": len(failed),
+                  "alert_only_no_replacement": len(alert_only),
+                  "history_total": len(history),
+                  "replaced": replaced}
+        if failed:
+            detail["failed_tasks"] = ", ".join(failed)
+        if alert_only:
+            detail["alert_only_tasks"] = ", ".join(alert_only)
+        return len(failed) == 0 and len(alert_only) == 0, detail
+
+    # ⑩ 自动改派开关状态（任务 #795）：控制台 /api/auto-reassign 的 enabled
+    #    为 false 时判 FAIL 并写明 auto_reassign.json 的 mtime（服务端随
+    #    enabled 一并返回的 mtime 字段；老服务端不返回时写“未知”）；为 true
+    #    时 PASS。控制台不可达或返回格式异常判 FAIL。复用 self.auto_reassign()
+    #    的缓存，与 ⑧ 共用一次 GET，不多发请求。
+    def check_auto_reassign_toggle(self):
+        try:
+            data = self.auto_reassign()
+        except CannotRun as e:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: {e}"}
+        if not isinstance(data, dict):
+            return False, {"error": "控制台 /api/auto-reassign 返回格式异常"}
+        status = data.get("_http_status")
+        if status is not None and status != 200:
+            return False, {"error": f"控制台 /api/auto-reassign 不可达: "
+                                    f"HTTP {status}"}
+        enabled = data.get("enabled")
+        mtime = data.get("mtime") or "未知"
+        if enabled is True:
+            return True, {"enabled": True,
+                          "auto_reassign.json_mtime": mtime}
+        if enabled is False:
+            return False, {"enabled": False,
+                           "auto_reassign.json_mtime": mtime,
+                           "hint": "自动改派开关已关闭：改派停用，卡住任务不会"
+                                   "自动改派；确认无误后在控制台重新打开"}
+        return False, {"error": "控制台 /api/auto-reassign 未返回 enabled",
+                       "auto_reassign.json_mtime": mtime}
+
+    # ⑨ 本地隧道文件在位：$FLEET_TMPDIR（默认 /tmp）下 tunnel.py 与
+    #    askpass.sh 须存在，askpass.sh 权限须为 700。只查在位与权限，
+    #    不读文件内容。缺失或权限不对判 FAIL，打印缺哪一项与修复提示。
+    def check_tunnel_files(self):
+        tmpdir = os.environ.get("FLEET_TMPDIR") or "/tmp"
+        tunnel = os.path.join(tmpdir, "tunnel.py")
+        askpass = os.path.join(tmpdir, "askpass.sh")
+        problems = []
+        detail = {"tmpdir": tmpdir}
+        if os.path.isfile(tunnel):
+            detail["tunnel.py"] = "present"
+        else:
+            detail["tunnel.py"] = "missing"
+            problems.append(f"缺失 {tunnel}")
+        if os.path.isfile(askpass):
+            detail["askpass.sh"] = "present"
+            mode = stat.S_IMODE(os.stat(askpass).st_mode)
+            detail["askpass_mode"] = f"{mode:03o}"
+            if mode != 0o700:
+                problems.append(
+                    f"{askpass} 权限 {mode:03o} != 700")
+        else:
+            detail["askpass.sh"] = "missing"
+            problems.append(f"缺失 {askpass}")
+        if problems:
+            detail["problems"] = "; ".join(problems)
+            detail["hint"] = "跑总管侧 ensure_tunnel.sh 恢复"
+        return not problems, detail
+
+
+def _has_console_replacement(by_id, task_id, failed_at):
+    """失败任务在中转任务表里是否有 console 建出的同标题替代任务。
+
+    以失败任务本身的标题为准：替代任务须由 console 建出、标题相同、
+    建出时间晚于失败记录时间。原任务不在表里（标题未知）或时间无法
+    解析时，保守地视为无替代。
+    """
+    original = by_id.get(task_id)
+    if not isinstance(original, dict):
+        return False
+    title = original.get("title")
+    if not title:
+        return False
+    for t in by_id.values():
+        if not isinstance(t, dict):
+            continue
+        if t.get("id") == task_id:
+            continue
+        if t.get("from") != "console":
+            continue
+        if t.get("title") != title:
+            continue
+        created = _parse_history_time(t.get("createdAt"))
+        if created is None:
+            continue
+        if failed_at is not None and created <= failed_at:
+            continue
+        return True
+    return False
+
+
+CHECKS = [
+    ("①", "中转 headSeq 与事件", "check_bus"),
+    ("②", "中转任务计数", "check_tasks"),
+    ("③", "A7A 三服务与监听", "check_services"),
+    ("④", "用量新鲜度", "check_usage"),
+    ("⑤", "待推 critical", "check_alerts"),
+    ("⑥", "控制台 seq 一致", "check_seq_match"),
+    ("⑦", "待审与告警条数", "check_review"),
+    ("⑧", "改派失败/alert-only丢任务", "check_auto_reassign"),
+    ("⑨", "本地隧道文件在位", "check_tunnel_files"),
+    ("⑩", "自动改派开关状态", "check_auto_reassign_toggle"),
+]
+
+
+def run_all(checker):
+    results = []
+    for num, name, method in CHECKS:
+        try:
+            ok, detail = getattr(checker, method)()
+        except CannotRun as e:
+            ok, detail = False, {"error": str(e)}
+        except Exception as e:  # 单项异常不炸掉整轮
+            ok, detail = False, {"error": f"{type(e).__name__}: {e}"}
+        results.append({"num": num, "name": name, "ok": bool(ok),
+                        "detail": detail})
+    return results
+
+
+def fmt_detail(detail):
+    parts = []
+    for k, v in detail.items():
+        if v is None:
+            continue
+        parts.append(f"{k}={v}")
+    return " ".join(parts)
+
+
+def main(argv):
+    if argv and argv[0] == "--connect":
+        if len(argv) != 3:
+            print("usage: round_check2.py --connect HOST PORT",
+                  file=sys.stderr)
+            return 2
+        try:
+            port = int(argv[2])
+        except ValueError:
+            print("usage: round_check2.py --connect HOST PORT",
+                  file=sys.stderr)
+            return 2
+        return proxy_connect(argv[1], port)
+
+    ap = argparse.ArgumentParser(description="一键轮次自查（十项只读核对）")
+    ap.add_argument("--json", action="store_true", help="只输出 JSON 报告")
+    ap.add_argument("--timeout", type=int, default=30)
+    ap.add_argument("--usage-file", default=None,
+                    help="用量台账 JSON 路径（覆盖控制台来源，验收造红用）")
+    ap.add_argument("--bus-url", default=DEFAULT_BUS_URL)
+    ap.add_argument("--console-url", default=DEFAULT_CONSOLE_URL)
+    ap.add_argument("--fleet-ws-url", default=DEFAULT_FLEET_WS_URL)
+    args = ap.parse_args(argv)
+
+    try:
+        key = read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt")
+        token = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE",
+                            "chovy-agent-token.txt")
+        ws_token = read_secret("FLEET_WS_TOKEN", "FLEET_WS_TOKEN_FILE",
+                               "fleet-ws-token.txt")
+    except CannotRun as e:
+        print(f"round_check2: {e}", file=sys.stderr)
+        return EXIT_CANNOT_RUN
+
+    checker = Checker(LiveTransport(timeout=args.timeout),
+                      args.bus_url, args.console_url, args.fleet_ws_url,
+                      key, token, ws_token, usage_file=args.usage_file)
+    results = run_all(checker)
+    passed = sum(1 for r in results if r["ok"])
+    report = {"tool": "round_check2.py", "passed": passed,
+              "total": len(results),
+              "ok": passed == len(results), "checks": results}
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+    else:
+        for r in results:
+            mark = "PASS" if r["ok"] else "FAIL"
+            print(f"{r['num']} {r['name']}: {mark} {fmt_detail(r['detail'])}")
+        failed = [r["num"] for r in results if not r["ok"]]
+        print(f"round_check2: {'PASS' if passed == len(results) else 'FAIL'} "
+              f"{passed}/{len(results)}"
+              + (f" fail={','.join(failed)}" if failed else ""))
+    return EXIT_PASS if passed == len(results) else EXIT_FAIL
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

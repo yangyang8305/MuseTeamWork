@@ -64,6 +64,8 @@
 //   与心跳同节拍，状态存 auto_reassign.json，同一任务只自动改派一次）。
 // 任务 #271：派发前在岗预检（见 checkMemberLiveness，模板派发与手动改派
 //   建新任务前先查目标成员 lastSeen，静默超 30 分钟拒绝并只记一条拒绝审计）。
+// 任务 #794：上述全部 5 处调用点（模板派发、用量催报、审批门/SOUL 下发、
+//   用量自动催报、单任务/批量改派共用核心）改走 readDataLive；阈值与文案不变。
 // 任务 #275：自动改派修缺陷（见 onDutyWorkers 与 POST /api/tasks/:id/reassign）：
 //   console 服务号按名字排除在改派目标之外（它只发心跳、不会领任务）；手动改派
 //   以 console 为目标回 400；候选只剩服务号时视为无在岗成员，只告警不改派。
@@ -311,6 +313,16 @@
 //  4）工作区浏览器（控制台共享工作区页）走 /api/ws 磁盘列表，本就不读 relayFiles，
 //     本轮不改前端，/api/state 瘦身对其无影响（测试第 12 项断言）；
 // 其余代码与 v61 逐字节相同；不部署到 A7A。
+// 任务 #795：自动改派开关切换记审计＋轮检开关状态。
+//   1）POST /api/auto-reassign/toggle 成功后记一条审计（见 toggle 处理函数）：
+//      action auto-reassign.toggle，target auto-reassign，detail 写开关新值
+//      （enabled=true/false），actor 取 body.by（缺省“总管”，与 auditActor 同款）；
+//      只在成功切换后记，非法 JSON（400）不记。条目进 audit.json，
+//      /api/audit（listAudit）原样可见，不改审计读取口径。
+//   2）GET /api/auto-reassign 多返回一个只读字段 mtime：auto_reassign.json
+//      的最后修改时间（ISO，文件缺失时 null），供轮检开关状态项在开关关闭
+//      时写明 mtime；不改开关本身语义（enabled 翻转/指定逻辑不动）。
+// 其余代码与 v96 逐字节相同；不部署到 A7A。
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -2749,8 +2761,10 @@ function reportToCsv(report) {
 // 同数按名字排序。无在岗成员时只告警不改派（记进历史，不留言不取消不建任务）。
 // 同一任务只自动改派一次：已改派的原任务 id 与改派产生的新任务 id 都持久记在
 // 控制台目录 auto_reassign.json（重启后仍有效）；改派产物仍无人接时只告警一次，
-// 不再循环改派。开关默认开：GET /api/auto-reassign 返回 {enabled, history}，
+// 不再循环改派。开关默认开：GET /api/auto-reassign 返回 {enabled, history, mtime}
+// （mtime 为 auto_reassign.json 的最后修改时间，任务 #795，供轮检开关状态项用），
 // POST /api/auto-reassign/toggle 翻转开关（body 传 {enabled} 则按指定值设），
+// 成功切换后记一条审计 auto-reassign.toggle（任务 #795，见 toggle 处理函数）；
 // POST /api/auto-reassign/run 立刻跑一次检查（供控制台手动触发与测试）。
 // 成功改派记一条审计 task.auto-reassigned（actor“系统”）；中转任一步失败则
 // 该任务本次跳过、不记审计、不记入只改派一次的记录，下轮再试。
@@ -2826,6 +2840,12 @@ function readAutoReassign() {
 }
 function writeAutoReassign(state) {
   fs.writeFileSync(AUTO_REASSIGN_FILE, JSON.stringify(state, null, 2));
+}
+// 任务 #795：auto_reassign.json 的 mtime（ISO），供轮检开关状态项在开关关闭时
+// 写明最后一次改动时间；文件缺失时为 null。只读，不改开关语义。
+function autoReassignMtime() {
+  try { return fs.statSync(AUTO_REASSIGN_FILE).mtime.toISOString(); }
+  catch { return null; }
 }
 function autoReassignHistory(state) {
   return state.history.slice().reverse();
@@ -3648,7 +3668,8 @@ async function runUsageAutoNudge(nowMs) {
     const now = Number.isFinite(nowMs) ? nowMs : Date.now();
     const state = readUsageAutoNudge();
     const usage = readUsage();
-    const d = readData();
+    // 任务 #794：用量自动催报在岗预检改走 readDataLive（实时失败回落快照并记日志，见 readDataLive）。
+    const d = await readDataLive();
     const results = [];
     const nudgedThisRun = new Set();
     for (const m of usage.members || []) {
@@ -4608,10 +4629,13 @@ const server = http.createServer((req, res) => {
   }
   // 控制台自动改派（任务 #266）：GET 查开关与历史；POST toggle 翻转开关
   // （body 传 {enabled} 则按指定值设）；POST run 立刻跑一次检查。
+  // 任务 #795：toggle 成功后记一条审计 auto-reassign.toggle（actor 取 body.by，
+  // 缺省“总管”；detail 写开关新值）；GET 多返回只读字段 mtime
+  // （auto_reassign.json 的最后修改时间，供轮检开关状态项用）。
   if (url.pathname === "/api/auto-reassign" && req.method === "GET") {
     const s = readAutoReassign();
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ enabled: s.enabled, history: autoReassignHistory(s) }));
+    return res.end(JSON.stringify({ enabled: s.enabled, history: autoReassignHistory(s), mtime: autoReassignMtime() }));
   }
   if (url.pathname === "/api/auto-reassign/toggle" && req.method === "POST") {
     readJsonBody(req, res, 10000, (input) => {
@@ -4619,6 +4643,11 @@ const server = http.createServer((req, res) => {
       if (typeof input.enabled === "boolean") s.enabled = input.enabled;
       else s.enabled = !s.enabled;
       writeAutoReassign(s);
+      // 任务 #795：成功切换后记审计（失败操作不记：非法 JSON 时 readJsonBody
+      // 已回 400，不进此处）。appendAudit 写失败只记日志，不影响本次切换。
+      appendAudit("auto-reassign.toggle", "auto-reassign",
+        `自动改派开关设为${s.enabled ? "开启" : "关闭"}（enabled=${s.enabled}）`,
+        auditActor(input));
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, enabled: s.enabled }));
     });
@@ -4662,7 +4691,8 @@ const server = http.createServer((req, res) => {
         : (typeof input.agent === "string" ? input.agent.trim()
           : (typeof input.assignee === "string" ? input.assignee.trim() : ""));
       if (!member) { res.writeHead(400); return res.end('{"error":"need member"}'); }
-      const d = readData();
+      // 任务 #794：用量催报在岗预检改走 readDataLive（沿 #639/#647 同款口径）。
+      const d = await readDataLive();
       if (!(d.agents || []).some((a) => a.name === member)) {
         res.writeHead(400); return res.end('{"error":"no member"}');
       }
@@ -5002,7 +5032,8 @@ const server = http.createServer((req, res) => {
     readJsonBody(req, res, 10000, async (input) => {
       const name = typeof input.name === "string" ? input.name.trim() : "";
       if (!name) { res.writeHead(400); return res.end('{"error":"need name"}'); }
-      const d = readData();
+      // 任务 #794：审批门（SOUL 下发）在岗预检改走 readDataLive。
+      const d = await readDataLive();
       if (!(d.agents || []).some((a) => a.name === name)) {
         res.writeHead(400); return res.end('{"error":"no member"}');
       }
@@ -5242,7 +5273,8 @@ const server = http.createServer((req, res) => {
           ? input.agent.trim()
           : (typeof input.assignee === "string" ? input.assignee.trim() : "");
         if (!agent) { res.writeHead(400); return res.end('{"error":"need agent"}'); }
-        const d = readData();
+        // 任务 #794：模板派发在岗预检改走 readDataLive。
+        const d = await readDataLive();
         if (!(d.agents || []).some((a) => a.name === agent)) {
           res.writeHead(400); return res.end('{"error":"unknown agent"}');
         }
@@ -5345,7 +5377,9 @@ async function reassignTaskOne(id, agent, reason, by, auditAction) {
   if (!agent || !reason) {
     return fail(400, { error: "need non-empty agent and reason" });
   }
-  const d = readData();
+  // 任务 #794：单任务/批量改派共用核心在岗预检改走 readDataLive
+  // （快照滞后 33 分钟曾误判 member-silent；实时失败回落快照并记日志，见 readDataLive）。
+  const d = await readDataLive();
   const t = (d.tasks || []).find((x) => x.id === id);
   if (!t) return fail(404, { error: "no task" });
   if (t.status === "done" || t.status === "cancelled") {

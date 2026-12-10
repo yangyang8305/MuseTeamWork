@@ -1,4 +1,8 @@
 // server-usage-nudge-writeback.mjs — 用量自报完成回报自动写回台账（任务 #690）。
+// 任务 #803 解析容差：parseReset 接受“重置”前缀（“时间”可选）与月名式
+// 24 小时制；parseReportAsof 无标记时回落 completedAt；解析失败不记
+// processed，下个节拍重试。其余逻辑不动（#717 asof 校验、stale-asof
+// 跳过、history 追加）。详见 tests/test_usage_writeback_parse_tolerance.mjs。
 //
 // 背景：#687/#688 的用量自报完成回报只发了消息，总管须手工把数字写进
 // usage.json（23:15/23:19Z 完成回报，23:52Z 台账仍是旧值 15%/13%，总管
@@ -35,8 +39,10 @@
 //      的最新一条消息（bus_inbox / journal 合并后的 messages）。
 //   3. 解析三项（本周用量、额外池、重置时间）加 asof，任一项缺失即解析失败：
 //      只记一条 console.error（经 logError 注入，默认 console.error），
-//      不写台账、不建任务、并记已处理（避免每 4 分钟重复刷日志；
-//      下次催报建新任务时再处理）。
+//      不写台账、不建任务、不记已处理——解析失败的任务下个节拍重试
+//      （任务 #803：此前解析失败也记已处理，修好解析器也救不回这类任务，
+//      如 #800/#801 在 2026-12-09 23:29Z 报 cannot parse report 后被
+//      记已处理，台账一直没更新）。
 //   4. 只当解析出的 asof 新于 usage.json 现有 asof（parseUsageAsof 比较）
 //      时才更新该成员行并追加 history 点；asof 旧于台账跳过（stale-asof）。
 //   5. 幂等：已处理任务 id 持久化在 usage-nudge-writeback.json
@@ -59,11 +65,20 @@
 //     - 本周用量：27%（免费周限额），与上次记录持平，无订阅
 //     - 额外池：0% 已用，剩余 1B tokens
 //     - 重置时间：2026-12-13 15:46 UTC（2026-12-14 00:46 JST）
+// 任务 #803 新增文面（#800/#801 实文，均无回报时间标记）：
+//   worker-01 #800：本周已用 56%（免费周限额），额外池 0% 已用
+//     （剩余 1B tokens），重置 Dec 13 23:11 JST。
+//   worker-02 #801：本周 50%（免费周限额），额外池 0% 已用、
+//     剩 1B tokens，重置 2026-12-13 15:46 UTC（12-14 00:46 JST）。
+//   重置前缀可省“时间”（“重置 Dec 13 …”/“重置 2026-12-13 …”）；
+//   月名式可省 at、用 24 小时制（Dec 13 23:11 JST）。
 // asof 取回报时间：worker-01 从 "YYYY-MM-DD HH:MM JST 查" 按东京取；
 // worker-02 从 "YYYY-MM-DD HH:MM UTC 查询" 直接按 UTC 取文中日期，
 // 文中只有 "HH:MM UTC 查询"（缺日期）时才配任务完成日期。
 // asof 不认裸日期：重置时间本身就是日期，裸 "YYYY-MM-DD HH:MM" 若无
 // 查/查询标记、不带时区 ISO，一律不认，避免把重置时间误认成 asof。
+// 文中无查/查询/ISO 标记时，asof 回落到任务完成时间 completedAt
+// （任务 #803，#800/#801 实文即无标记；不用裸日期，仍不取重置时间）。
 // 台账 asof 文本统一写东京墙钟时间：
 //   "YYYY-MM-DD HH:MM 任务 <id> 回报"（与台账现有 "2026-12-01 05:52 任务 236 回报" 同形）。
 // reset 归一化进台账现有形状：月名式 "Dec 13 at 11:11 PM JST" 写成
@@ -175,15 +190,22 @@ const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
 function parseReset(text, asofMs) {
-  // 月名式：重置时间 Dec 13 at 11:11 PM JST（"重置时间" 后可带全角/半角冒号）
-  const m1 = text.match(/重置时间\s*[:：]?\s*([A-Za-z]{3,9})\s+(\d{1,2})\s+at\s+(\d{1,2}):(\d{2})\s*([AP])\.?M\.?\s*(JST|UTC)/i);
+  // 月名式：重置时间 Dec 13 at 11:11 PM JST（"重置时间" 后可带全角/半角冒号）。
+  // 任务 #803 容差：前缀可省“时间”（"重置 Dec 13 …"）；at 可省；
+  // 无 AM/PM 时按 24 小时制读（如 Dec 13 23:11 JST，#800 实文）。
+  const m1 = text.match(/重置(?:时间)?\s*[:：]?\s*([A-Za-z]{3,9})\s+(\d{1,2})\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*([AP])\.?M\.?)?\s*(JST|UTC)/i);
   if (m1) {
     const mo = MONTHS[m1[1].toLowerCase().slice(0, 3)];
     if (!mo) return null;
     const day = Number(m1[2]);
-    let h = Number(m1[3]) % 12;
-    if (/p/i.test(m1[5])) h += 12;
     const mi = Number(m1[4]);
+    let h;
+    if (m1[5]) { // 带 AM/PM：12 小时制
+      h = Number(m1[3]) % 12;
+      if (/p/i.test(m1[5])) h += 12;
+    } else { // 无 AM/PM：24 小时制（如 23:11）
+      h = Number(m1[3]);
+    }
     const asofTokyo = tokyoParts(asofMs);
     let y = asofTokyo.y;
     if (mo < asofTokyo.mo) y += 1; // 跨年进位：asof 在 12 月、重置在 1 月
@@ -193,8 +215,9 @@ function parseReset(text, asofMs) {
       || c.getUTCHours() !== h || c.getUTCMinutes() !== mi) return null;
     return `${y}-${pad2(mo)}-${pad2(day)} ${pad2(h)}:${pad2(mi)} ${m1[6].toUpperCase()}`;
   }
-  // 数字式：重置时间 2026-12-13 15:46 UTC（时区标记可缺，缺时不补）
-  const m2 = text.match(/重置时间\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(UTC|JST)?/);
+  // 数字式：重置时间 2026-12-13 15:46 UTC（时区标记可缺，缺时不补）。
+  // 任务 #803 容差：前缀可省“时间”（"重置 2026-12-13 …"，#801 实文）。
+  const m2 = text.match(/重置(?:时间)?\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(UTC|JST)?/);
   if (m2) {
     const y = Number(m2[1]), mo = Number(m2[2]), d = Number(m2[3]);
     const h = Number(m2[4]), mi = Number(m2[5]), sec = Number(m2[6] || 0);
@@ -212,7 +235,10 @@ function parseReset(text, asofMs) {
 //   (1) "YYYY-MM-DD HH:MM JST 查"（worker-01）按东京取；
 //   (1b) "YYYY-MM-DD HH:MM UTC 查询"（worker-02 实文）直接按 UTC 取文中日期；
 //   (2) "HH:MM UTC 查询"（缺日期时）配任务完成日期（updatedAt 的 UTC 日期）取；
-//   (3) 文中带时区标记的 ISO 时间。
+//   (3) 文中带时区标记的 ISO 时间；
+//   (4) 任务 #803：以上皆无时回落到任务完成时间 completedAt
+//       （#800/#801 实文均无回报时间标记；回落只取完成时间本身，
+//       不解析文中裸日期，仍不把重置时间误认成 asof）。
 // 不认裸日期，避免把重置时间误认成 asof。
 function parseReportAsof(text, completedAt) {
   let m = text.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(?:JST)?\s*查/);
@@ -236,6 +262,12 @@ function parseReportAsof(text, completedAt) {
   if (m) {
     const ms = parseUsageAsof(m[0]);
     if (Number.isFinite(ms)) return ms;
+  }
+  // (4) 无标记时回落到任务完成时间（任务 #803；completedAt 缺失或
+  // 非法时仍返回 NaN，不取文中裸日期、不取重置时间）。
+  if (completedAt) {
+    const c = new Date(completedAt);
+    if (Number.isFinite(c.getTime())) return c.getTime();
   }
   return NaN;
 }
@@ -365,7 +397,8 @@ function runUsageNudgeWriteback(deps) {
     if (!text) {
       log("usage nudge writeback: no report text for task", task.id, member);
       results.push({ ...base, status: "parse-failed", reason: "no-report-text" });
-      markProcessed();
+      // 任务 #803：解析失败不记已处理，下个节拍重试（此前记已处理，
+      // 修好解析器也救不回这类任务）。
       continue;
     }
     const parsed = parseUsageReport(text,
@@ -373,7 +406,7 @@ function runUsageNudgeWriteback(deps) {
     if (!parsed) {
       log("usage nudge writeback: cannot parse report for task", task.id, member);
       results.push({ ...base, status: "parse-failed" });
-      markProcessed();
+      // 任务 #803：解析失败不记已处理，下个节拍重试。
       continue;
     }
     // 任务 #717：写回前校验 asof（格式 / 未来 1 小时 / 7 天前），不合规
