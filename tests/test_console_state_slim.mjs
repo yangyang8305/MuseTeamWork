@@ -7,7 +7,7 @@
 // 测试把被测模块复制进临时目录再导入：DIR 指向临时目录，reviews.json /
 // usage.json / wsRoot 全部用桩，与运行位置无关；数据文件用 GHOSTBUS_DATA
 // 环境变量指向桩文件（v59 与瘦身版都支持该变量）。
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +18,9 @@ const MODULE_URL = new URL(process.env.STATE_MODULE || "../server-state-slim.mjs
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "state-slim-"));
 const DATA_FILE = path.join(TMP, "ghostbus-data.json");
 const REVIEWS_FILE = path.join(TMP, "reviews.json");
+// 测试跑完清临时目录：本文件每次在 /tmp 留一个 15MB 桩文件目录不删，
+// 全套反复跑会把 512M tmpfs 占满（2026-12-10 12:49 轮实测 100%）。
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const nowISO = (agoMs = 0) => new Date(Date.now() - agoMs).toISOString();
 const atMin = (id) => new Date(Date.UTC(2026, 11, 6, 0, 0, 0) + id * 60000).toISOString();
@@ -181,10 +184,28 @@ test("9 大文件计时：缓存命中远快于首次解析", () => {
   assert.ok(fs.statSync(DATA_FILE).size > 10 * 1024 * 1024, "桩数据应大于 10MB");
   assert.equal(typeof mod.clearStateSlimCache, "function",
     "被测模块未导出 clearStateSlimCache：没有解析缓存（v59 基线缺陷）");
-  mod.clearStateSlimCache();
-  const t0 = Date.now(); buildState(null); const first = Date.now() - t0;
-  const t1 = Date.now(); buildState(null); const second = Date.now() - t1;
-  assert.ok(second < first / 2, `缓存命中 ${second}ms 应不到首次 ${first}ms 的一半`);
+  // 2026-12-10 定位（总管）：本项在 12-08/12-09/12-10 三轮全套里偶发失败，
+  // 失败形如“缓存命中 51ms 应不到首次 53ms 的一半”。根因不是缓存失效——
+  // 隔离实测：15MB 桩文件 read+parse 约 50ms，缓存命中 buildState 约 3ms，
+  // 单文件连跑 10 次、加负载并行跑 6 次全部通过；失败只在全套并行跑时出现，
+  // 是单次 Date.now() 计时被一次调度/GC 停顿（约 50ms）冲掉：缓存命中本身
+  // 只有约 3ms，一次停顿就让 second 追上 first。修法（只改本测试的量法，
+  // 不动被测模块）：每轮清缓存后各测一次、共 5 轮取最小值，停顿只抬高个别
+  // 样本、最小值过滤掉；另加确定性断言（末轮 dataReads=1、dataCacheHits=1）
+  // 证明第二次调用确实命中缓存——若是真的缓存失效，该断言确定性失败。
+  const firsts = [];
+  const seconds = [];
+  for (let r = 0; r < 5; r++) {
+    mod.clearStateSlimCache();
+    const t0 = Date.now(); buildState(null); firsts.push(Date.now() - t0);
+    const t1 = Date.now(); buildState(null); seconds.push(Date.now() - t1);
+  }
+  const first = Math.min(...firsts);
+  const second = Math.min(...seconds);
+  const stats = slimStats();
+  assert.equal(stats.dataReads, 1, "末轮首次解析应只读一次文件");
+  assert.equal(stats.dataCacheHits, 1, "末轮第二次调用应命中一次缓存");
+  assert.ok(second < first / 2, `缓存命中 ${second}ms 应不到首次 ${first}ms 的一半（5 轮最小值）`);
   assert.ok(second < 500, `缓存命中 ${second}ms 应小于 500ms`);
 });
 

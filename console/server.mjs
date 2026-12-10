@@ -237,7 +237,11 @@
 //   任务不在此核查内：持有人尚未领取，单条 file.put 不能证明是在做这件任务。
 //   事件源：readDataLive 本就调 bus_sync 取 headSeq，返回的 events 是快照 seq 之后的
 //   缺口事件，此前被丢弃（#656 很可能因此漏看刚发生的 file.put）；#661 把这批事件
-//   按 seq 去重合并进 live.events，供 #599 关卡与本次核查共用同一份 d。问询发送失败
+//   按 seq 去重合并进 live.events，供 #599 关卡与本次核查共用同一份 d。
+//   任务 #819：25 条窗口仍不够——快照滞后超 25 条时问询后 10 分钟内的成员回复仍进
+//   不了 live.events（#808 实测误改派）；事件窗口现改以 headSeq 锚定、向前分页取满。
+//   另：问询判定改为单次原子判定——关卡判 "proceed" 后预取消核查同 tick 不再重复裁决，
+//   同 tick 只记一条结论（#810 同 tick 80ms 内两条相反审计）。问询发送失败
 //   时仍暂缓（不因通知失败就取消一个刚有进度的任务），审计里写明发送失败；进度事件
 //   老出 10 分钟窗口后照常改派，暂缓不会无限续。
 // 只读 GhostBus 数据文件和共享工作区目录，不持有任何密钥；
@@ -1644,7 +1648,8 @@ async function readDataLive() {
     const [agentsR, tasksR, syncR] = await Promise.allSettled([
       busCall("bus_agents", { agent: CONSOLE_AGENT }),
       busCall("bus_list_tasks", { agent: CONSOLE_AGENT }),
-      // 只取 headSeq（seq 字段）；最近事件不覆盖 events 列表，见下。
+      // 首页只取 headSeq（seq 字段）与自 base.seq 起的 25 条缺口事件；
+      // 任务 #819：随后按 headSeq 锚定向前分页取满问询窗口（见下）。
       busCall("bus_sync", { agent: CONSOLE_AGENT,
         sinceSeq: typeof base.seq === "number" ? base.seq : 0, limit: 25 }),
     ]);
@@ -1679,11 +1684,48 @@ async function readDataLive() {
     }
     // 任务 #661：bus_sync 返回的 events 是快照 seq 之后的缺口事件（自 base.seq 起，
     // 限 25 条），此前被丢弃，只取 headSeq。快照事件滞后时，#599 问询关卡与本次预取消
-    // 核查都会漏看刚发生的 file.put/message.send——#656 很可能就是这么漏的。现把
-    // 缺口事件按 seq 去重合并进 live.events（快照事件在前、按 seq 排序；sync 截断
-    // 时合并只是尽力而为，仍比只用快照新）。relayFiles（files / workspace）仍用快照。
-    const syncEvents = (syncR.value && Array.isArray(syncR.value.events))
+    // 核查都会漏看刚发生的 file.put/message.send——#656 很可能就是这么漏的。#661 把
+    // 缺口事件按 seq 去重合并进 live.events（快照事件在前、按 seq 排序）。
+    // 任务 #819：25 条窗口不够——快照滞后超 25 条时问询后 10 分钟内的成员回复仍进
+    // 不了 live.events（#808 实测）。现把事件窗口改以 headSeq 锚定：缺口在上限内时
+    // 自 base.seq 向前分页取满到 headSeq；缺口超上限时直接取 headSeq 前最近
+    // INQUIRY_EVENT_MAX 条。分页失败只记日志、用已取到的事件继续（仍比旧 25 条
+    // 窗口新），不整体回落快照。relayFiles（files / workspace）仍用快照。
+    let syncEvents = (syncR.value && Array.isArray(syncR.value.events))
       ? syncR.value.events : [];
+    const headSeq = syncR.value.headSeq;
+    const snapSeq = typeof base.seq === "number" ? base.seq : 0;
+    if (headSeq - snapSeq > INQUIRY_EVENT_MAX) {
+      // 缺口超上限：直接锚定 headSeq 取最近 N 条（旧行为只取头 25 条，会丢尾部）。
+      try {
+        const tail = await busCall("bus_sync", { agent: CONSOLE_AGENT,
+          sinceSeq: headSeq - INQUIRY_EVENT_MAX, limit: INQUIRY_EVENT_MAX });
+        if (tail && Array.isArray(tail.events)) syncEvents = tail.events;
+      } catch (e) {
+        console.error("console live read event window tail fetch failed, keeping first page:", e.message);
+      }
+    } else {
+      // 缺口在上限内：向前分页取满到 headSeq。
+      let lastSeq = syncEvents.length ? syncEvents[syncEvents.length - 1].seq : snapSeq;
+      let truncated = syncR.value.truncated === true;
+      let pages = 0;
+      while (truncated && lastSeq < headSeq && syncEvents.length < INQUIRY_EVENT_MAX
+          && pages < INQUIRY_EVENT_PAGES) {
+        pages += 1;
+        try {
+          const page = await busCall("bus_sync", { agent: CONSOLE_AGENT,
+            sinceSeq: lastSeq, limit: INQUIRY_EVENT_PAGE });
+          const evs = (page && Array.isArray(page.events)) ? page.events : [];
+          if (evs.length === 0) break;
+          syncEvents = syncEvents.concat(evs);
+          lastSeq = evs[evs.length - 1].seq;
+          truncated = page.truncated === true;
+        } catch (e) {
+          console.error("console live read event window page fetch failed, keeping fetched events:", e.message);
+          break;
+        }
+      }
+    }
     const seenSeq = new Set();
     const mergedEvents = [];
     for (const e of [...(base.events || []), ...syncEvents]) {
@@ -2831,6 +2873,17 @@ const AUTO_REASSIGN_PROGRESS_EVENT_TYPES = new Set(["message.send", "file.put"])
 // 与 task.complete（领取/完成本身也是进度，问询关卡只认 message.send/file.put）。
 const AUTO_REASSIGN_RECENT_PROGRESS_MS = 10 * 60 * 1000;
 const AUTO_REASSIGN_RECENT_PROGRESS_EVENT_TYPES = new Set(["file.put", "message.send", "task.claim", "task.complete"]);
+// 任务 #819：问询关卡事件窗口锚定 headSeq 的取数上限。bus_sync 自快照 seq 起
+// 只取 25 条、超出即截断（truncated）；快照滞后超 25 条时，问询发出后 10 分钟
+// 内的成员回复进不了 live.events，#599 关卡与 #661 预取消核查都会漏看而误改派
+// （#808 实测：问询 #994 发于 01:40:08Z、回复 #995 发于 01:43:46Z，关卡
+// 01:52:07Z 判改派时快照只到 seq 6384、缺 #995 的 seq 6406）。修法：readDataLive
+// 向前分页取满到 headSeq；缺口超上限时直接锚定 headSeq 取最近 N 条。
+// INQUIRY_EVENT_PAGE：分页每页取数；INQUIRY_EVENT_MAX：窗口总共最多取最近
+// N 条事件；INQUIRY_EVENT_PAGES：分页次数上限（防中转一直回 truncated 空转）。
+const INQUIRY_EVENT_PAGE = 100;
+const INQUIRY_EVENT_MAX = 200;
+const INQUIRY_EVENT_PAGES = 8;
 // 任务 #449：租约到期自动改派常量与 lineage 计数。
 // LEASE_EXPIRY_WINDOW_MS：租约到期前 15 分钟进入改派窗口（到期后仍在
 // 窗口内：now >= expiry - window 含已过期情形）；窗口外的卡住改派产物
@@ -3162,6 +3215,8 @@ function findAutoReassignProgress(d, holder, sinceMs) {
   return latest ? { type: latest.type, at: latest.at } : null;
 }
 // autoReassignInquiryGate：task-stuck 候选进改派流程前的问询关卡。
+// 任务 #819：一次调用即一次原子判定——同 tick 内同一任务只调一次；判 "proceed"
+// 后预取消核查不再重复裁决，同 tick 只记一条结论（#810 双结论事故）。
 // 返回 { decision: "wait" | "proceed", changed, result }：
 // - 未问询：发问询（bus_send），记 inquiries 与审计，decision "wait"；
 // - 问询发送失败：记审计，不记 inquiries，decision "proceed"（不阻塞改派）；
@@ -3313,6 +3368,12 @@ async function runAutoReassign() {
     const results = [];
     let changed = false;
     const candidates = [];
+    // 任务 #819：本 tick 内问询关卡已裁决的任务号（decision "proceed"）。
+    // 问询判定单次原子判定：关卡已判“继续改派”的任务，预取消核查不再用另一套
+    // 进度口径（多认 task.claim/task.complete）重复裁决、同 tick 记第二条相反
+    // 结论（#810：同 tick 内 80ms 先后出现“继续改派”与“暂缓”两条相反审计）。
+    // 关卡判 "wait" 的任务已 continue、进不了候选循环，故只需记 proceed。
+    const gateDecided = new Set();
     for (const t of d.tasks || []) {
       if (t.status !== "queued" && t.status !== "claimed") continue;
       const key = String(t.id);
@@ -3416,11 +3477,14 @@ async function runAutoReassign() {
         continue;
       }
       // 任务 #599：task-stuck 候选先过问询关卡（问询中/已回进度时本轮不改派）。
+      // 任务 #819：关卡判 "proceed" 即为本 tick 的单次原子判定，记入 gateDecided，
+      // 预取消核查不再重复裁决（见下）。
       if (condition === "task-stuck") {
         const gate = await autoReassignInquiryGate(state, d, t, condition, reason, now);
         if (gate.changed) changed = true;
         if (gate.result) results.push(gate.result);
         if (gate.decision === "wait") continue;
+        gateDecided.add(key);
       }
       candidates.push({ t, condition, reason });
     }
@@ -3431,7 +3495,11 @@ async function runAutoReassign() {
       // 事件；有近期进度时本轮不取消、不建新任务，只发问询、记暂缓审计，
       // 下一次定时器再判。放在选目标之前：暂缓时不需要挑目标，也不做任何
       // 改派写操作。member-silent 排队任务不在此核查内（见文件头 #661）。
-      if (condition === "task-stuck" || condition === "lease-expiry") {
+      // 任务 #819：问询关卡本 tick 已判 "proceed" 的任务不再核查——关卡判定是
+      // 单次原子判定，同 tick 只记一条结论；不跳过会在同一 tick 内再记一条
+      // 相反的“暂缓”结论（#810）。lease-expiry 候选不走问询关卡，仍照常核查。
+      if ((condition === "task-stuck" || condition === "lease-expiry")
+          && !(condition === "task-stuck" && gateDecided.has(String(t.id)))) {
         const deferral = await autoReassignProgressDeferral(state, d, t, condition, reason, now);
         if (deferral.changed) changed = true;
         if (deferral.result) results.push(deferral.result);
@@ -5927,6 +5995,11 @@ export { runClaimSilenceNudge, buildClaimSilenceNudgeMessage,
   findClaimSilenceActivity, CLAIM_SILENCE_MS };
 // 任务 #647：导出 runAutoReassign 供 tests/test_console_auto_reassign_live.mjs 导入断言。
 export { runAutoReassign };
+// 任务 #819：导出问询关卡与预取消核查供 tests/test_console_inquiry_headseq_819.mjs 断言。
+export { autoReassignInquiryGate, autoReassignProgressDeferral,
+  findAutoReassignProgress, findRecentProgress,
+  AUTO_REASSIGN_INQUIRY_WAIT_MS, AUTO_REASSIGN_RECENT_PROGRESS_MS,
+  INQUIRY_EVENT_PAGE, INQUIRY_EVENT_MAX };
 // 任务 #664：导出评审列表实时分支供 tests/test_console_review_live.mjs 断言。
 export { buildReview, buildReviewFromData, buildReviewLive };
 // 任务 #706：导出审批门标记判定、列表与放行留言判定供

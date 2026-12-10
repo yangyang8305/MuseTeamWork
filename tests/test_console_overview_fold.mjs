@@ -85,7 +85,26 @@ function startStub() {
 
 // ---------- 最小 CDP 驱动（Node 内置 WebSocket，无外部依赖） ----------
 async function openPage(url, w, h) {
-  const port = 9400 + Math.floor(Math.random() * 200);
+  // CDP 端口防碰撞（2026-12-10 定位，沿 #740 pickFreePort 口径）：旧口径
+  // 9400+随机 200 只在 200 个端口里抽，全套 4 并发时两文件可能抽中同一端口，
+  // 后起的 Chrome 读到别人的 target，测到一半报 Inspected target navigated
+  // or closed（#775 重跑实测）或挂到 180 秒超时（#784 重跑实测）。现以 pid
+  // 为基底取端口，占用时顺延重试。
+  let port = 20000 + (process.pid % 20000);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let occupied = true;
+    try {
+      await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
+      occupied = true; // 有响应即有人在监听（无论状态码）
+    } catch (e) {
+      // 仅连接被拒（TypeError，ECONNREFUSED）算空闲；超时等未知情况一律
+      // 按占用换端口——换端口无害，误判空闲才会撞车（第一版把超时当空闲，
+      // 并行跑时第二/三页仍可能连到上一页的 Chrome，见 #784/#772 复现）。
+      occupied = !(e instanceof TypeError);
+    }
+    if (!occupied) break;
+    port += 1;
+  }
   if (!CHROME_BIN) throw new Error('未找到可用的 Chromium：已查 CHROME_PATH、Playwright chromium-1255、/opt/meta-chromium/chrome、headless-shell 缓存');
   const chrome = spawn(CHROME_BIN, ['--headless=new', `--remote-debugging-port=${port}`, '--no-sandbox',
     '--disable-gpu', '--hide-scrollbars', `--window-size=${w},${h}`, 'about:blank'], { stdio: 'ignore' });
