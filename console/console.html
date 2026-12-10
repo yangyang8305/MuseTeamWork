@@ -412,6 +412,18 @@ canvas.chart{width:100%;display:block}
 .auth-modal__box input{width:100%;box-sizing:border-box;padding:8px;margin-bottom:12px}
 .auth-modal__actions{display:flex;gap:8px;justify-content:flex-end}
 .auth-modal__hint{margin-top:10px;font-size:12px;opacity:.7}
+
+/* #825 命令面板 Cmd+K：固定浮层，不占文档流，不改各页高度；只用现有浅色令牌，不新增配色 */
+.cmdk-overlay{position:fixed;inset:0;background:rgba(63,97,136,.18);display:flex;align-items:flex-start;justify-content:center;z-index:300;padding:12vh 16px 16px}
+.cmdk-overlay[hidden]{display:none}
+.cmdk-panel{width:min(560px,92vw);background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-card);overflow:hidden}
+.cmdk-input{width:100%;border:0;border-bottom:1px solid var(--border);background:var(--surface-1);padding:12px 16px;font-size:15px;outline:none}
+.cmdk-list{max-height:320px;overflow-y:auto;padding:6px}
+.cmdk-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;border-radius:var(--radius-ctl);padding:8px 12px;cursor:pointer;color:var(--text-1);font-size:14px}
+.cmdk-item.is-selected{background:var(--surface-2)}
+.cmdk-item__hint{margin-left:auto;color:var(--text-3);font-size:12px;white-space:nowrap}
+.cmdk-foot{padding:8px 16px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}
+.cmdk-empty{padding:16px;color:var(--text-2);font-size:14px}
 </style>
 </head>
 <body>
@@ -716,6 +728,14 @@ canvas.chart{width:100%;display:block}
     <div class="auth-modal__hint">令牌只保存在当前页面内存中，关闭标签页即清除；不会写入文件或网址。</div>
   </div>
 </div>
+<!-- #825 命令面板 Cmd+K -->
+<div class="cmdk-overlay" id="cmdk-overlay" hidden>
+  <div class="cmdk-panel" role="dialog" aria-label="命令面板">
+    <input class="cmdk-input" id="cmdk-input" type="text" placeholder="输入命令或页面名…" autocomplete="off">
+    <div class="cmdk-list" id="cmdk-list"></div>
+    <div class="cmdk-foot">↑↓ 选择 · 回车执行 · Esc 关闭 · Cmd+K / Ctrl+K 打开</div>
+  </div>
+</div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -893,6 +913,87 @@ function updateTableScrollHints(){
   updateTableScrollHints();
 })();
 $('alert-goto').onclick = () => switchTab('alerts');
+
+/* ---------- 命令面板 Cmd+K (#825) ---------- */
+/* 全部标签页 + 常用动作；过滤、键盘导航与执行逻辑集中在本块，便于单测抽取。 */
+function cmdkTabItems(){
+  return Object.keys(PAGE_TITLES).filter(t => t !== 'member').map(t => ({
+    kind: 'tab', tab: t, label: PAGE_TITLES[t], hint: '标签页',
+    keywords: t + ' ' + PAGE_TITLES[t],
+    run: () => switchTab(t),
+  }));
+}
+function cmdkActionItems(){
+  return [
+    { kind: 'action', label: '派发模板任务', hint: '动作', keywords: '派发 模板 任务 dispatch',
+      run: () => { switchTab('board');
+        const btn = document.querySelector('[data-tpl-dispatch]');
+        if (btn) { btn.scrollIntoView({ block: 'nearest' }); btn.focus(); }
+        else { const n = $('tpl-name'); if (n) n.focus(); } } },
+    { kind: 'action', label: '刷新数据', hint: '动作', keywords: '刷新 数据 refresh',
+      run: () => { const b = $('refresh-btn'); if (b) b.click(); } },
+    { kind: 'action', label: '跳到待审区', hint: '动作', keywords: '待审 评审 review',
+      run: () => switchTab('review') },
+  ];
+}
+function cmdkAllItems(){ return cmdkTabItems().concat(cmdkActionItems()); }
+function cmdkFilter(q){
+  const needle = String(q || '').trim().toLowerCase();
+  if (!needle) return cmdkAllItems();
+  return cmdkAllItems().filter(it => (it.label + ' ' + it.keywords).toLowerCase().includes(needle));
+}
+let cmdkOpen = false;
+let cmdkSelected = 0;
+let cmdkCurrent = [];
+function cmdkRender(){
+  const list = $('cmdk-list'); if (!list) return;
+  cmdkCurrent = cmdkFilter($('cmdk-input') ? $('cmdk-input').value : '');
+  if (cmdkSelected >= cmdkCurrent.length) cmdkSelected = Math.max(0, cmdkCurrent.length - 1);
+  list.innerHTML = cmdkCurrent.length ? cmdkCurrent.map((it, i) =>
+    `<button class="cmdk-item${i === cmdkSelected ? ' is-selected' : ''}" data-cmdk-idx="${i}"><span>${esc(it.label)}</span><span class="cmdk-item__hint">${esc(it.hint)}</span></button>`).join('')
+    : '<div class="cmdk-empty">没有匹配的命令</div>';
+  list.querySelectorAll('[data-cmdk-idx]').forEach(el => { el.onclick = () => cmdkRun(Number(el.dataset.cmdkIdx)); });
+}
+function cmdkShow(){
+  const ov = $('cmdk-overlay'); if (!ov) return;
+  cmdkOpen = true; cmdkSelected = 0;
+  ov.hidden = false;
+  const input = $('cmdk-input');
+  if (input) { input.value = ''; input.focus(); }
+  cmdkRender();
+}
+function cmdkHide(){
+  const ov = $('cmdk-overlay'); if (!ov) return;
+  cmdkOpen = false;
+  ov.hidden = true;
+}
+function cmdkMove(d){
+  if (!cmdkCurrent.length) return;
+  cmdkSelected = (cmdkSelected + d + cmdkCurrent.length) % cmdkCurrent.length;
+  cmdkRender();
+}
+function cmdkRun(idx){
+  const it = cmdkCurrent[idx];
+  if (!it) return;
+  cmdkHide();
+  it.run();
+}
+document.addEventListener('keydown', e => {
+  const modK = (e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K');
+  if (modK) { e.preventDefault(); if (cmdkOpen) cmdkHide(); else cmdkShow(); return; }
+  if (!cmdkOpen) return;
+  if (e.key === 'Escape') { e.preventDefault(); cmdkHide(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); cmdkMove(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); cmdkMove(-1); }
+  else if (e.key === 'Enter') { e.preventDefault(); cmdkRun(cmdkSelected); }
+});
+(function(){
+  const input = $('cmdk-input'); if (!input) return;
+  input.addEventListener('input', () => { cmdkSelected = 0; cmdkRender(); });
+  const ov = $('cmdk-overlay');
+  if (ov) ov.addEventListener('click', e => { if (e.target === ov) cmdkHide(); });
+})();
+/* ---------- /命令面板 (#825) ---------- */
 
 /* ---------- 抽屉 ---------- */
 function openDrawer(title, html){

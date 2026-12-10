@@ -3954,3 +3954,28 @@
 - 遗留：#825/#826/#829 的验收交下一轮开头；#827 进行中；队列新项「fleet_send 取回口径默认回落本仓库密钥」未派；缺陷清单新增「fleet_send.py mcp() 对非 JSON 结果文本抛原始 JSONDecodeError」一条，未修；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式。
 - 本轮 14:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
 - 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-10 15:49 轮（建造轮）
+- 轮初 round_check2 首跑即 10/10 全过：headSeq 6606，任务总数 829（done 740、cancelled 88、open 1——#827 进行中）；用量三号均新鲜（总管 57% age 4.9h、worker-01 56% age 7.4h、worker-02 50% age 7.4h）；告警 9 warning、0 critical；控制台 seq 与中转 headSeq 一致（6606）；待审 pending 3（#825/#826/#829）；自动改派开关 enabled=true。本轮 VM 重启过（轮初 uptime 6 分钟），/tmp 隧道文件丢失，ensure_tunnel.sh 已恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS）。
+- 交付清单审计（本轮开头，查 v141/v142）：v142 各项均有证据；其末尾「STATUS.md 本轮条目＋PRODUCT.md 更新＋git 提交推送」复选框未勾，但提交 febdc21 已在 origin/main 上，属漏勾不是漏做。本轮新增 deliveries/v143.md 清单。
+- 轮初验收（#825/#826/#829 均已完成并过审，控制台评审 200）：
+  - #825（worker-01，功能：命令面板 Cmd+K）：交付 console.html（239061 字节 sha 278a0e35…）与新测试 test_console_cmdk_825.mjs（9079 字节 sha 7a9e1de7…），取回核对与消息 #1025 一致；与 v102 基线 diff 3 处全为命令面板相关；新测试总管独立复跑 10/10、v102 基线对照 9 项失败；内联 JS node --check 通过。
+  - #826（worker-02，性能：产出库缩略图服务端生成并缓存）：交付 server.mjs（370738 字节 sha 4d62b240…）与新测试 test_console_outputs_thumb_826.mjs（63710 字节 sha 62ee6d77…），取回核对与消息 #1024 一致；与 v102 基线 diff 全为缩略图相关；新测试总管独立复跑 13/13、v102 基线对照 0/13；node --check 通过。局限：列表页改用 thumb 的前端一行未含在本次交付，另派 #831 跟进。
+  - #829（worker-02，文档与接入：ui-design.md 机器可读令牌附录）：交付 ui-design.md（23235 字节 sha e9281359…），取回核对与消息 #1026 一致；与 #816 版 diff 纯追加附录（0 处删除）；check829.mjs 示例断言总管实测通过（20 个颜色令牌、var() 引用 204 次、3 档字号、17 个组件）；附录 JSON 可解析。
+  - #827（worker-01，测试临时目录清理扫尾）仍 claimed 进行中：06:02:59Z 领取后超 30 分钟无完成，控制台已发进度问询 #1027（06:37:34Z），worker-01 72 秒后回复 #1028：共享区镜像 1493/1494 文件已拉取、67 个临时目录已清点、改动进行中、暂无阻塞。控制台问询关卡按设计暂缓改派。验收交下一轮。
+- 部署控制台 v103（#825＋#826）：console.html 直接用 #825 交付版、服务端直接用 #826 交付版；内联 JS 与服务端 node --check 均通过；新测试入库 tests/（按 #808/#794 口径适配版本化默认被测文件：825 版默认 console-v103.html、826 版默认 server-v103.mjs；仓库根 console.html/server.mjs 旧夹具不动——本轮曾误把根两文件换成 v103，致全套两腿红，见下）。A7A 备份 console.html.bak-v103（v102 sha 2a381945…）与 server.mjs.bak-v103（v102 sha 0aab2ad1…），推上后 live sha 一致，fleet-console 重启后 active；ss 现网 8377/8378/8380 均只剩 100.126.115.63 行。现网验证：首页 200（239061 字节同 sha，含 cmdk 标记）、/api/state seq 与中转一致、/api/usage/forecast 200 返回三成员预测；缩略图端到端：/api/outputs 图片项含 thumb 且无原图链接，GET /api/ws/thumb 首取 MISS（61487 字节，原图 424996）、二次 HIT，点开放大仍走 /api/ws/file。基线双路已放：console-v103.html.b64、server-v103.mjs.b64、docs/ui-design.md.b64（docs 旧版须先 workspace_delete_file 删旧再放，fleet_send --refresh-baseline 在此场景下会因 CONFLICT 拒绝建任务）。
+- 新功能提案：用量预测触线告警（已写进 PRODUCT.md 新功能队列，功能说明＋验收标准）：forecast 预测触 80%/95% 线时只在用量页一行显示、不进告警；computeAlerts 加预测触线分支（80% warning、95% critical，指纹带成员与预测值）。
+- 本轮新派 4 件（均已建出，派发时两号均在岗：worker-01 静默 69 秒、worker-02 静默 29 秒；两号各持 ≤3）：
+  - #830 → worker-02：可靠性与缺陷：fleet_send 取回口径默认回落本仓库密钥（队列项，基线 fleet_send.py.b64 / fleet_file.py.b64 / fleet_ws.py.b64，中转与 fleet-ws 双路已放；--check-topic 被拦后 --force 越过，命中全是通用词与 #708，理由已记进 fleet_send_overrides.jsonl）。
+  - #831 → worker-01：功能：产出库缩略图前端接线（列表改用 thumb）（基线 console-v103.html.b64；--check-topic 被拦后 --force 越过）。本轮内已完成（消息 #1029）：仅改 renderOutputs 第 2821 行，改后 239072 字节 sha 83223673…，新测试 6 项全过、基线 3 项失败；验收交下一轮开头。
+  - #832 → worker-02：冒烟 20261210p（源文件 fleet-ws 根 smoke-20261210p.txt，56 字节 sha 924595d9…；期望回写 sha 607cf0b0…）。例行冒烟 --force。
+  - #833 → worker-02：安全与权限：密钥文件 600 权限清单核查（核查脚本 key_perms_check.py＋仓库内凭证逐项报告＋新测试不少于 6 项；A7A 侧由总管跑）。--check-topic 被拦后 --force 越过。
+- 全套测试：首跑四腿未全绿（日志 /tmp/suite-1549.log）：Python 967/967、node-verify 398/408（10 项失败，全是 verify/test_console_usage_spike_refix.mjs——起临时服务端时找不到 server-usage-nudge-writeback.mjs）、tests-stubs 772/774（tests/test_410.mjs 失败）、probe-console-live 10/10 PASS。根因（总管定位）：本轮部署时把仓库根 console.html/server.mjs 换成了 v103 版，但仓库根这两文件是旧夹具（console.html 146367 字节 sha 43212d54…、server.mjs v45 版 sha 003d1157…，HEAD 亦然），test_410.mjs 以根 console.html 为基线、spike_refix 测试起临时服务端时只拷 server.mjs——v102 起 server.mjs 即 import ./server-usage-nudge-writeback.mjs，临时目录缺该文件即起不来。修法（总管直接修）：git checkout 恢复根两文件为提交版（v103 只留版本化文件 console-v103.html/server-v103.mjs）；825/826 两测试默认测版本化文件，不受影响。复核：spike_refix 单跑 10/10、test_410 单跑 1/1。重跑全套（日志 /tmp/suite-1549b.log，RUN_TESTS_EXIT=0，四腿全绿）：Python 967/967、node-verify 408/408、tests-stubs 773/774（0 失败，1 跳过——test_hang.mjs 超时夹具，属预期；总数较 14:49 轮 751 增 23：825 测试 10 项＋826 测试 13 项均在套件内跑过）、probe-console-live 10/10 PASS（首页 200，1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。/tmp 34%，无新增测试临时目录。
+- 镜像同步：mirror_sync --apply 新增 89、修改 1、缺失 0、未核实 24（.pyc 跳过属预期）；--verify-fetch 复核：修改 0、缺失 0、未核实 0、相同 274；3 处已知冲突不变。
+- 缺陷清单新增注记：fleet_send.py mcp() 对非 JSON 结果文本抛原始 JSONDecodeError 一条，本轮总管在 fleet_state.py 复现同款（调不存在的工具名 bus_get_task 时结果文本非 JSON、同样抛原始 JSONDecodeError）；修法时 fleet_state.py 的 mcp() 一并同款处理。与 #830 同改 fleet_send.py，待 #830 落地后下轮再派。
+- 当日类别计数（2026-12-10，轮末）：UI 7/6（配额已达成）、功能 11（＋1：#825 部署上线）、可靠性与缺陷 5、测试 10、性能 3（＋1：#826 服务端部署上线）、安全与权限 4、文档与接入 5（＋1：#829 过审）。（#831 已完成未验收不计；#827 进行中不计。）
+- 用量：总管 chovy 57%（asof 2026-12-10 10:57 自查）、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（v103）均为 active；ss 现网：8377/8378/8380 均只剩 100.126.115.63 行。轮末任务总数 833（done 741、cancelled 88、open 4——#827/#830 进行中、#832/#833 排队）；待审 pending 0。
+- 遗留：#827/#830/#831/#832/#833 的验收交下一轮开头（#831 已完成待验收；其余进行中或排队）；队列新项「用量预测触线告警」未派；缺陷「fleet_send.py mcp() JSONDecodeError」待 #830 落地后下轮派修；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式。
+- 本轮 15:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
+- 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

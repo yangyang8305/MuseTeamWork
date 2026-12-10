@@ -86,3 +86,354 @@ v99 实测：下表 12 个令牌与 `console-v99.html:10-24` 的 `:root` 逐项�
 
 ---
 *附：对照方法与出处见任务 #816 交付物 `README-816.md`（差异对照表 D1–D21）。只改文档，不改代码、不部署。*
+
+---
+
+## 附录 A：机器可读令牌与组件清单（v102，任务 #829）
+
+本附录只加内容，不改正文。令牌取值与引用数以现网 `console-v102.html` 为准，计数方法见 `README-829.md`；供成员与测试直接读 JSON 做一致性校验。
+
+```json
+{
+  "version": "v102",
+  "source": "console-v102.html（233847 字节，共享区 console-v102.html.b64）",
+  "generated": "2026-12-10",
+  "note": "本附录以现网 v102 为准；正文主体仍为 v99 核对版（任务 #816），两者令牌数不同：v102 的 :root 有 23 个令牌，比正文表中的 12 个多 8 个（--shell、--accent-ink、--ok-bg、--ok-ink、--warn-bg、--warn-ink、--bad-bg、--bad-ink）。",
+  "tokens": {
+    "colors": [
+      {
+        "name": "--accent",
+        "value": "#3f6188",
+        "use": "唯一强调：主按钮、当前导航、链接、聚焦描边",
+        "refs": 23
+      },
+      {
+        "name": "--accent-ink",
+        "value": "#ffffff",
+        "use": "强调色底上的文字（主按钮白字）",
+        "refs": 3
+      },
+      {
+        "name": "--bad",
+        "value": "#ac4b3e",
+        "use": "异常、离线、失败（主色）",
+        "refs": 6
+      },
+      {
+        "name": "--bad-bg",
+        "value": "rgba(172,75,62,.11)",
+        "use": "异常状态浅底",
+        "refs": 2
+      },
+      {
+        "name": "--bad-ink",
+        "value": "#9c4234",
+        "use": "异常状态深色文字",
+        "refs": 5
+      },
+      {
+        "name": "--bg",
+        "value": "#f3f5f7",
+        "use": "页面底色",
+        "refs": 1
+      },
+      {
+        "name": "--border",
+        "value": "#dbe1e9",
+        "use": "全站 1px 边框",
+        "refs": 42
+      },
+      {
+        "name": "--ok",
+        "value": "#3e7a5f",
+        "use": "正常、在岗、成功（主色）",
+        "refs": 2
+      },
+      {
+        "name": "--ok-bg",
+        "value": "rgba(62,122,95,.12)",
+        "use": "正常状态浅底",
+        "refs": 3
+      },
+      {
+        "name": "--ok-ink",
+        "value": "#2f6b4f",
+        "use": "正常状态深色文字",
+        "refs": 4
+      },
+      {
+        "name": "--shell",
+        "value": "#fcfdfe",
+        "use": "外壳（顶栏、左侧导航）底色",
+        "refs": 2
+      },
+      {
+        "name": "--surface-1",
+        "value": "#ffffff",
+        "use": "卡片、面板",
+        "refs": 6
+      },
+      {
+        "name": "--surface-2",
+        "value": "#eef1f5",
+        "use": "悬浮、次级面板、输入框底",
+        "refs": 24
+      },
+      {
+        "name": "--surface-3",
+        "value": "#ffffff",
+        "use": "最高一级（弹层、下拉）",
+        "refs": 1
+      },
+      {
+        "name": "--text-1",
+        "value": "#242b34",
+        "use": "正文与标题",
+        "refs": 4
+      },
+      {
+        "name": "--text-2",
+        "value": "#5f6d7e",
+        "use": "次要文字",
+        "refs": 29
+      },
+      {
+        "name": "--text-3",
+        "value": "#8b96a5",
+        "use": "元信息、占位符",
+        "refs": 13
+      },
+      {
+        "name": "--warn",
+        "value": "#a87f35",
+        "use": "注意、突增、待审（主色）",
+        "refs": 5
+      },
+      {
+        "name": "--warn-bg",
+        "value": "rgba(168,127,53,.13)",
+        "use": "注意状态浅底",
+        "refs": 2
+      },
+      {
+        "name": "--warn-ink",
+        "value": "#8a6420",
+        "use": "注意状态深色文字",
+        "refs": 4
+      }
+    ],
+    "radius": [
+      {
+        "name": "--radius-card",
+        "value": "12px",
+        "use": "卡片圆角",
+        "refs": 4
+      },
+      {
+        "name": "--radius-ctl",
+        "value": "8px",
+        "use": "控件圆角",
+        "refs": 18
+      },
+      {
+        "name": "(literal)",
+        "value": "999px",
+        "use": "徽标全圆",
+        "refs": 5
+      },
+      {
+        "name": "(literal)",
+        "value": "50%",
+        "use": "圆形（连接点等）",
+        "refs": 4
+      }
+    ],
+    "font": {
+      "stack": "-apple-system,\"Segoe UI\",\"Microsoft YaHei\",sans-serif",
+      "refs": 1,
+      "sizes": [
+        {
+          "size": "12px",
+          "refs": 24
+        },
+        {
+          "size": "14px",
+          "refs": 23
+        },
+        {
+          "size": "16px",
+          "refs": 11
+        }
+      ]
+    },
+    "spacing": {
+      "scale": [
+        "4px",
+        "8px",
+        "12px",
+        "16px",
+        "24px",
+        "32px"
+      ],
+      "refs": {
+        "4px": 8,
+        "8px": 97,
+        "12px": 67,
+        "16px": 50,
+        "24px": 15,
+        "32px": 0
+      },
+      "note": "间距 refs 为该数值在 <style> 内出现的次数（全部属性）；32px 未在样式中出现，属规范档位、实现未用。"
+    }
+  },
+  "totals": {
+    "definedTokens": 23,
+    "colorTokens": 20,
+    "varRefs": 204
+  },
+  "components": [
+    {
+      "name": "顶栏",
+      "class": ".top-bar",
+      "purpose": "当前页标题、中转序号与更新时间、刷新",
+      "pages": [
+        "全站外壳"
+      ]
+    },
+    {
+      "name": "侧导航",
+      "class": ".side-nav",
+      "purpose": "产品名、页面导航、舰队状态摘要",
+      "pages": [
+        "全站外壳"
+      ]
+    },
+    {
+      "name": "按钮",
+      "class": ".btn",
+      "purpose": "主/次/危险操作按钮",
+      "pages": [
+        "全站"
+      ]
+    },
+    {
+      "name": "输入框/下拉/文本域",
+      "class": "input, select, textarea",
+      "purpose": "表单输入，surface-2 底、强调色聚焦描边",
+      "pages": [
+        "全站"
+      ]
+    },
+    {
+      "name": "表格",
+      "class": "table",
+      "purpose": "行间 1px 分隔，数字列 tabular-nums",
+      "pages": [
+        "usage",
+        "audit",
+        "alerts"
+      ]
+    },
+    {
+      "name": "徽标",
+      "class": ".badge",
+      "purpose": "状态标签，浅底加深同色文字，带文字",
+      "pages": [
+        "全站"
+      ]
+    },
+    {
+      "name": "告警条",
+      "class": ".notice",
+      "purpose": "状态提示，左侧 3px 同色竖线，全文显示",
+      "pages": [
+        "overview",
+        "alerts"
+      ]
+    },
+    {
+      "name": "卡片/面板",
+      "class": ".panel",
+      "purpose": "内容分组容器，surface-1 底、圆角 12",
+      "pages": [
+        "全站"
+      ]
+    },
+    {
+      "name": "KPI 卡",
+      "class": ".kpi-card",
+      "purpose": "总览关键数字，16/600 英雄数字",
+      "pages": [
+        "overview"
+      ]
+    },
+    {
+      "name": "任务卡",
+      "class": ".task-card",
+      "purpose": "任务标题、状态、结果摘要（截断 3 行，给展开入口）",
+      "pages": [
+        "board",
+        "project"
+      ]
+    },
+    {
+      "name": "成员卡",
+      "class": ".member-card",
+      "purpose": "成员名、当前任务、用量（16/700→14/600→12/400）",
+      "pages": [
+        "member"
+      ]
+    },
+    {
+      "name": "待审卡",
+      "class": ".review-card",
+      "purpose": "待审任务、关联产出、过审/驳回操作",
+      "pages": [
+        "review"
+      ]
+    },
+    {
+      "name": "产出卡",
+      "class": ".output-card",
+      "purpose": "产出库图片/视频/文档缩略图加说明",
+      "pages": [
+        "outputs"
+      ]
+    },
+    {
+      "name": "缩略图行",
+      "class": ".thumb-row",
+      "purpose": "待审卡内关联产出图片小图",
+      "pages": [
+        "review"
+      ]
+    },
+    {
+      "name": "空状态",
+      "class": ".empty-state",
+      "purpose": "无内容时一句话说明加下一步操作入口",
+      "pages": [
+        "全站"
+      ]
+    },
+    {
+      "name": "抽屉",
+      "class": ".drawer",
+      "purpose": "文件预览抽屉（图片/视频/文本）",
+      "pages": [
+        "workspace",
+        "project",
+        "outputs"
+      ]
+    },
+    {
+      "name": "令牌弹层",
+      "class": ".auth-modal",
+      "purpose": "写接口令牌输入弹层",
+      "pages": [
+        "全站"
+      ]
+    }
+  ]
+}
+```

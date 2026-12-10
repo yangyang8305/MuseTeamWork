@@ -329,8 +329,11 @@
 // 其余代码与 v96 逐字节相同；不部署到 A7A。
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // 任务 #690：用量自报完成回报自动写回台账（独立模块，部署在控制台目录）。
 import { runUsageNudgeWriteback, writeUsageFile } from "./server-usage-nudge-writeback.mjs";
@@ -2027,11 +2030,279 @@ function projectDetail(name) {
   return { name, files, tasks, messages };
 }
 // 产出库：全工作区按类型汇总（默认图片+视频+文档）
+// 任务 #826：图片项多返回 thumb（/api/ws/thumb?path=…），列表页用它
+// 取图，原图只在点开放大（/api/ws/file）时取；视频/文档项形状不变。
 function listOutputs(kind) {
   const files = wsWalk("") || [];
+  const withThumb = (f) => (f.kind === "image"
+    ? { ...f, thumb: "/api/ws/thumb?path=" + encodeURIComponent(f.path) } : f);
   if (kind === "image" || kind === "video" || kind === "doc")
-    return files.filter((f) => f.kind === kind);
-  return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc");
+    return files.filter((f) => f.kind === kind).map(withThumb);
+  return files.filter((f) => f.kind === "image" || f.kind === "video" || f.kind === "doc").map(withThumb);
+}
+
+
+// 任务 #826：产出库缩略图服务端生成并缓存。
+//   /api/outputs 图片项返回 thumb（GET /api/ws/thumb?path=…）；该接口按需
+//   生成宽≤320 的缩略图并缓存（内存＋磁盘，键 = 原图相对路径＋mtimeMs＋
+//   大小 的 sha256，见 thumbKeyFor）；同一图片二次打开命中缓存（响应头
+//   X-Thumb-Cache: HIT）；小图（宽≤320）与解不出的图不重复生成，直接回
+//   原图（X-Thumb-Resized: false）；点开放大仍走 /api/ws/file 取原图。
+//   PNG 用纯 Node 编解码（zlib，无外部依赖）；JPEG/GIF/WebP 先试 ffmpeg
+//   再试 Python PIL，都没有时回原图（不断列表）；磁盘缓存落在控制台目录
+//   .thumb-cache（不在 WS_ROOT 内，不会混进产出库/工作区列表），整目录删
+//   了即回滚；内存缓存上限 200 条 FIFO。失败只回原图/404，不影响列表。
+const THUMB_MAX_WIDTH = 320;
+const THUMB_CACHE_DIR = process.env.FLEET_THUMB_CACHE_DIR || path.join(DIR, ".thumb-cache");
+const THUMB_MEM_MAX = 200;
+const THUMB_FORMATS = { ".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".gif": "GIF", ".webp": "WEBP" };
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c;
+  }
+  return t;
+})();
+function pngCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = PNG_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(pngCrc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+// 解 PNG 为 RGBA8：只支持非隔行（interlace=0），位深 1/2/4/8/16，色型
+// 0（灰）/2（RGB）/3（调色板）/4（灰+透明）/6（RGBA）；解不出返回 null。
+function decodePng(buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) return null;
+    let off = 8, width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+    let palette = null, trns = null;
+    const idat = [];
+    while (off + 8 <= buf.length) {
+      const len = buf.readUInt32BE(off);
+      const type = buf.toString("ascii", off + 4, off + 8);
+      const data = buf.subarray(off + 8, off + 8 + len);
+      if (type === "IHDR") {
+        width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+        bitDepth = data[8]; colorType = data[9];
+        if (data[10] !== 0 || data[11] !== 0) return null; // 压缩/滤波方式非 0 不支持
+        interlace = data[12];
+      } else if (type === "PLTE") palette = data;
+      else if (type === "tRNS") trns = data;
+      else if (type === "IDAT") idat.push(data);
+      else if (type === "IEND") break;
+      off += 12 + len;
+    }
+    if (!width || !height || interlace !== 0 || !idat.length) return null;
+    if (![1, 2, 4, 8, 16].includes(bitDepth)) return null;
+    if (![0, 2, 3, 4, 6].includes(colorType)) return null;
+    if (colorType === 3 && !palette) return null;
+    const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
+    const raw = zlib.inflateSync(Buffer.concat(idat));
+    const bpp = Math.max(1, Math.ceil((channels * bitDepth) / 8)); // 滤波字节数
+    const rowBits = width * channels * bitDepth;
+    const rowBytes = Math.ceil(rowBits / 8);
+    if (raw.length < (rowBytes + 1) * height) return null;
+    const rgba = Buffer.alloc(width * height * 4);
+    let prev = Buffer.alloc(rowBytes);
+    const sampleAt = (row, x, c) => {
+      const bitPos = (x * channels + c) * bitDepth;
+      if (bitDepth === 8) return row[bitPos >> 3];
+      if (bitDepth === 16) return row[(bitPos >> 3) * 2]; // 取高字节
+      const byte = row[bitPos >> 3];
+      const shift = 8 - bitDepth - (bitPos & 7);
+      return (byte >> shift) & ((1 << bitDepth) - 1);
+    };
+    const scale = bitDepth === 16 ? 1 : bitDepth === 8 ? 1 : 255 / ((1 << bitDepth) - 1);
+    for (let y = 0; y < height; y++) {
+      const f = raw[y * (rowBytes + 1)];
+      const row = Buffer.from(raw.subarray(y * (rowBytes + 1) + 1, (y + 1) * (rowBytes + 1)));
+      if (f === 1) { for (let i = 0; i < rowBytes; i++) row[i] = (row[i] + (i >= bpp ? row[i - bpp] : 0)) & 0xff; }
+      else if (f === 2) { for (let i = 0; i < rowBytes; i++) row[i] = (row[i] + prev[i]) & 0xff; }
+      else if (f === 3) { for (let i = 0; i < rowBytes; i++) row[i] = (row[i] + (((i >= bpp ? row[i - bpp] : 0) + prev[i]) >> 1)) & 0xff; }
+      else if (f === 4) {
+        for (let i = 0; i < rowBytes; i++) {
+          const a = i >= bpp ? row[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+          const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+          const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+          row[i] = (row[i] + pr) & 0xff;
+        }
+      } else if (f !== 0) return null;
+      prev = row;
+      for (let x = 0; x < width; x++) {
+        const o = (y * width + x) * 4;
+        if (colorType === 0) {
+          const g = Math.round(sampleAt(row, x, 0) * scale);
+          rgba[o] = g; rgba[o + 1] = g; rgba[o + 2] = g; rgba[o + 3] = 255;
+        } else if (colorType === 2) {
+          rgba[o] = sampleAt(row, x, 0); rgba[o + 1] = sampleAt(row, x, 1);
+          rgba[o + 2] = sampleAt(row, x, 2); rgba[o + 3] = 255;
+        } else if (colorType === 3) {
+          const idx = sampleAt(row, x, 0) * 3;
+          rgba[o] = palette[idx] || 0; rgba[o + 1] = palette[idx + 1] || 0;
+          rgba[o + 2] = palette[idx + 2] || 0;
+          rgba[o + 3] = trns && sampleAt(row, x, 0) < trns.length ? trns[sampleAt(row, x, 0)] : 255;
+        } else if (colorType === 4) {
+          const g = sampleAt(row, x, 0);
+          rgba[o] = g; rgba[o + 1] = g; rgba[o + 2] = g; rgba[o + 3] = sampleAt(row, x, 1);
+        } else {
+          rgba[o] = sampleAt(row, x, 0); rgba[o + 1] = sampleAt(row, x, 1);
+          rgba[o + 2] = sampleAt(row, x, 2); rgba[o + 3] = sampleAt(row, x, 3);
+        }
+      }
+    }
+    return { width, height, data: rgba };
+  } catch { return null; }
+}
+// RGBA8 编 PNG（色型 6、位深 8、每行滤波 0）。
+function encodePng(width, height, rgba) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 4 + 1)] = 0;
+    rgba.copy(raw, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4);
+  }
+  return Buffer.concat([PNG_SIG, pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw, { level: 6 })), pngChunk("IEND", Buffer.alloc(0))]);
+}
+// PNG 缩略图：宽≤320 直接回原图（resized=false，不重复生成）；
+// 更宽则箱式平均缩到宽 320。解不出返回 null（调用方回原图）。
+function pngThumbnail(buf) {
+  const img = decodePng(buf);
+  if (!img) return null;
+  if (img.width <= THUMB_MAX_WIDTH) return { buf, resized: false };
+  const tw = THUMB_MAX_WIDTH;
+  const th = Math.max(1, Math.round((img.height * tw) / img.width));
+  const out = Buffer.alloc(tw * th * 4);
+  for (let y = 0; y < th; y++) {
+    const y0 = Math.floor((y * img.height) / th);
+    const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * img.height) / th));
+    for (let x = 0; x < tw; x++) {
+      const x0 = Math.floor((x * img.width) / tw);
+      const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * img.width) / tw));
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let sy = y0; sy < y1; sy++) for (let sx = x0; sx < x1; sx++) {
+        const o = (sy * img.width + sx) * 4;
+        r += img.data[o]; g += img.data[o + 1]; b += img.data[o + 2]; a += img.data[o + 3]; n++;
+      }
+      const o = (y * tw + x) * 4;
+      out[o] = Math.round(r / n); out[o + 1] = Math.round(g / n);
+      out[o + 2] = Math.round(b / n); out[o + 3] = Math.round(a / n);
+    }
+  }
+  return { buf: encodePng(tw, th, out), resized: true };
+}
+// 非 PNG（JPEG/GIF/WebP）缩略图：先探宽度（ffprobe，失败再试 PIL），
+// 宽≤320 不生成；否则 ffmpeg 缩放，失败再试 PIL；都不可用返回 null。
+function externalThumbnail(buf, ext) {
+  const fmt = THUMB_FORMATS[ext];
+  if (!fmt) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "thumb-826-"));
+  const src = path.join(dir, "src" + ext);
+  const dst = path.join(dir, "dst" + ext);
+  try {
+    fs.writeFileSync(src, buf);
+    let width = null;
+    try {
+      const w = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width", "-of", "csv=p=0", src],
+        { timeout: 15000, encoding: "utf8" }).trim();
+      width = Number(w);
+      if (!Number.isFinite(width)) width = null;
+    } catch { /* 无 ffprobe：继续用 PIL 探 */ }
+    if (width === null) {
+      try {
+        const w = execFileSync("python3", ["-c",
+          "from PIL import Image; print(Image.open(r'" + src.replace(/'/g, "\\'") + "').size[0])"],
+          { timeout: 15000, encoding: "utf8" }).trim();
+        width = Number(w);
+        if (!Number.isFinite(width)) width = null;
+      } catch { /* 无 PIL：继续尝试直接缩放 */ }
+    }
+    if (width !== null && width <= THUMB_MAX_WIDTH) return { buf, resized: false };
+    let ok = false;
+    try {
+      execFileSync("ffmpeg", ["-v", "error", "-y", "-i", src, "-vf",
+        "scale=" + THUMB_MAX_WIDTH + ":-2", dst], { timeout: 15000, stdio: "ignore" });
+      ok = fs.existsSync(dst);
+    } catch { ok = false; }
+    if (!ok) {
+      try {
+        execFileSync("python3", ["-c",
+          "from PIL import Image; im=Image.open(r'" + src.replace(/'/g, "\\'") + "');"
+          + "im.thumbnail((" + THUMB_MAX_WIDTH + ",100000));"
+          + "im.save(r'" + dst.replace(/'/g, "\\'") + "', '" + fmt + "', quality=82)"],
+          { timeout: 15000, stdio: "ignore" });
+        ok = fs.existsSync(dst);
+      } catch { ok = false; }
+    }
+    if (!ok) return null;
+    return { buf: fs.readFileSync(dst), resized: true };
+  } catch { return null; }
+  finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+}
+// 缩略图缓存键：原图相对路径＋mtimeMs＋大小 的 sha256；原图一改键就变，
+// 旧缓存自然失效（旧文件留在磁盘缓存目录，可随目录整体清理）。
+function thumbKeyFor(relPath, mtimeMs, size) {
+  return crypto.createHash("sha256").update(relPath + "\0" + mtimeMs + "\0" + size, "utf8").digest("hex");
+}
+function thumbDiskPath(key, ext) { return path.join(THUMB_CACHE_DIR, key + ext.toLowerCase()); }
+const thumbMem = new Map(); // key -> {buf, contentType, resized}，FIFO 上限
+function thumbCacheStore(key, ext, entry) {
+  try { fs.mkdirSync(THUMB_CACHE_DIR, { recursive: true }); } catch {}
+  try { fs.writeFileSync(thumbDiskPath(key, ext), entry.buf); } catch {}
+  try {
+    fs.writeFileSync(thumbDiskPath(key, ext) + ".json",
+      JSON.stringify({ resized: entry.resized, contentType: entry.contentType }));
+  } catch {}
+  thumbMem.set(key, entry);
+  while (thumbMem.size > THUMB_MEM_MAX) thumbMem.delete(thumbMem.keys().next().value);
+}
+// 取缩略图：内存命中 → 磁盘命中 → 按需生成并双写缓存；
+// 找不到文件、越权路径、非图片返回 null（路由回 404）。
+function getThumbnail(relPath) {
+  const full = resolveSafe(relPath);
+  if (!full) return null;
+  let st;
+  try { st = fs.statSync(full); } catch { return null; }
+  if (!st.isFile()) return null;
+  const ext = path.extname(relPath).toLowerCase();
+  if (!IMG_EXT.has(ext)) return null;
+  const key = thumbKeyFor(relPath, st.mtimeMs, st.size);
+  const mem = thumbMem.get(key);
+  if (mem) return { buf: mem.buf, contentType: mem.contentType, resized: mem.resized, cache: "hit-mem" };
+  const diskFile = thumbDiskPath(key, ext);
+  try {
+    const raw = fs.readFileSync(diskFile);
+    const meta = JSON.parse(fs.readFileSync(diskFile + ".json", "utf8"));
+    const entry = { buf: raw, contentType: meta.contentType || MIME[ext] || "application/octet-stream",
+      resized: !!meta.resized };
+    thumbMem.set(key, entry);
+    while (thumbMem.size > THUMB_MEM_MAX) thumbMem.delete(thumbMem.keys().next().value);
+    return { buf: entry.buf, contentType: entry.contentType, resized: entry.resized, cache: "hit-disk" };
+  } catch { /* 磁盘未命中：继续生成 */ }
+  let raw;
+  try { raw = fs.readFileSync(full); } catch { return null; }
+  const made = ext === ".png" ? pngThumbnail(raw) : externalThumbnail(raw, ext);
+  const entry = made
+    ? { buf: made.buf, contentType: MIME[ext] || "application/octet-stream", resized: made.resized }
+    : { buf: raw, contentType: MIME[ext] || "application/octet-stream", resized: false };
+  thumbCacheStore(key, ext, entry);
+  return { buf: entry.buf, contentType: entry.contentType, resized: entry.resized, cache: "miss" };
+}
+function clearThumbCache() { thumbMem.clear(); return { ok: true, memEntries: 0 }; }
+function thumbCacheStats() {
+  return { memEntries: thumbMem.size, memMax: THUMB_MEM_MAX,
+    dir: THUMB_CACHE_DIR, maxWidth: THUMB_MAX_WIDTH };
 }
 
 // 成员在岗统计（任务 #284，定时采样见任务 #318）：
@@ -6034,6 +6305,15 @@ async function cancelTaskOne(id, by) {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(listOutputs(url.searchParams.get("kind") || "")));
   }
+  if (url.pathname === "/api/ws/thumb") {
+    const t = getThumbnail(url.searchParams.get("path") || "");
+    if (!t) { res.writeHead(404); return res.end('{"error":"not found"}'); }
+    res.writeHead(200, { "Content-Type": t.contentType,
+      "Cache-Control": "public, max-age=3600",
+      "X-Thumb-Cache": t.cache === "hit-mem" || t.cache === "hit-disk" ? "HIT" : "MISS",
+      "X-Thumb-Resized": t.resized ? "true" : "false" });
+    return res.end(t.buf);
+  }
   if (url.pathname === "/api/ws/file") {
     const p = resolveSafe(url.searchParams.get("path") || "");
     if (!p || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
@@ -6104,6 +6384,9 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
 export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES };
 // 任务 #824：导出用量预测纯函数与阈值供 tests/test_console_usage_forecast_824.mjs 断言。
 export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT };
+// 任务 #826：导出缩略图纯函数与缓存入口供 tests/test_console_outputs_thumb_826.mjs 断言。
+export { THUMB_MAX_WIDTH, THUMB_CACHE_DIR, thumbKeyFor, decodePng, encodePng,
+  pngThumbnail, getThumbnail, clearThumbCache, thumbCacheStats };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
