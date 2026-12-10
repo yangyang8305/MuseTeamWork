@@ -432,6 +432,8 @@ canvas.chart{width:100%;display:block}
 .cmdk-item__hint{margin-left:auto;color:var(--text-3);font-size:12px;white-space:nowrap}
 .cmdk-foot{padding:8px 16px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}
 .cmdk-empty{padding:16px;color:var(--text-2);font-size:14px}
+/* #850 搜索关键词高亮：只用现有令牌（--border 底 + --accent 字），不新增配色/令牌；行内元素不增高 */
+mark.hl{background:var(--border);color:var(--accent);border-radius:2px;padding:0 1px}
 </style>
 </head>
 <body>
@@ -667,7 +669,7 @@ canvas.chart{width:100%;display:block}
             </div>
             <section class="ws-trash" id="ws-trash">
               <h3 class="sub-title">回收站 <span class="text-dim" id="ws-trash-count"></span></h3>
-              <p class="text-dim" style="margin:0 0 8px">删除的文件先进入回收站，保留 7 天；超 7 天的条目会由清理任务清除。</p>
+              <p class="text-dim" style="margin:0 0 8px">回收站保留 7 天；彻底清除需总管侧工具带管理令牌执行，浏览器不保存管理令牌。</p>
               <div class="toolbar">
                 <button class="btn btn--small" id="ws-trash-refresh">刷新回收站</button>
                 <span class="text-dim" id="ws-trash-msg"></span>
@@ -749,6 +751,23 @@ canvas.chart{width:100%;display:block}
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* #850 搜索关键词高亮：大小写不敏感、多处命中全标、空关键词不高亮（与 esc 逐字一致）；
+   用 indexOf 字面匹配不用正则，关键词含正则特殊字符不报错；每段先 esc 再拼 <mark>，转义不被破坏、防注入。 */
+function hl(text, q){
+  const s = String(text ?? '');
+  const needle = String(q ?? '').trim();
+  if (!needle) return esc(s);
+  const lower = s.toLowerCase(), n = needle.toLowerCase();
+  if (lower.length !== s.length || n.length !== needle.length) return esc(s);
+  let out = '', i = 0;
+  for (;;) {
+    const j = lower.indexOf(n, i);
+    if (j < 0) { out += esc(s.slice(i)); break; }
+    out += esc(s.slice(i, j)) + '<mark class="hl">' + esc(s.slice(j, j + needle.length)) + '</mark>';
+    i = j + needle.length;
+  }
+  return out;
+}
 /* __AUTH809_BEGIN__ */
 /* ---------- 写接口令牌鉴权（任务 #809，设计 design-804.md §2）----------
    - 令牌只存内存变量 __consoleToken；不使用任何 Web Storage，不进 URL，不进静态文件。
@@ -857,6 +876,14 @@ const ago = iso => { if (!iso) return '—'; const s = Math.max(0, Math.round((D
 const secs = n => n == null ? '—' : (n < 60 ? n + ' 秒' : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒');
 const fmtTs = t => { if (!t) return ''; try { return new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); } catch (e) { return String(t); } };
 let curDir = '';
+/* #852 工作区浏览器分页与 ETag：每页 200 条（与服务端 limit 缺省一致），
+   wsEtag 只对同一目录同一页有效（wsEtagKey），换目录/翻页不带旧 ETag。 */
+const WS_PAGE_SIZE = 200;
+let wsOffset = 0;
+let wsTotal = null;
+let wsEtag = null;
+let wsEtagKey = null;
+let wsLoadedDir = null;
 let wsNewFile = null;
 let wsUploading = false;
 let state = null;
@@ -959,7 +986,7 @@ function cmdkRender(){
   cmdkCurrent = cmdkFilter($('cmdk-input') ? $('cmdk-input').value : '');
   if (cmdkSelected >= cmdkCurrent.length) cmdkSelected = Math.max(0, cmdkCurrent.length - 1);
   list.innerHTML = cmdkCurrent.length ? cmdkCurrent.map((it, i) =>
-    `<button class="cmdk-item${i === cmdkSelected ? ' is-selected' : ''}" data-cmdk-idx="${i}"><span>${esc(it.label)}</span><span class="cmdk-item__hint">${esc(it.hint)}</span></button>`).join('')
+    `<button class="cmdk-item${i === cmdkSelected ? ' is-selected' : ''}" data-cmdk-idx="${i}"><span>${hl(it.label, $('cmdk-input') ? $('cmdk-input').value : '')}</span><span class="cmdk-item__hint">${esc(it.hint)}</span></button>`).join('')
     : '<div class="cmdk-empty">没有匹配的命令</div>';
   list.querySelectorAll('[data-cmdk-idx]').forEach(el => { el.onclick = () => cmdkRun(Number(el.dataset.cmdkIdx)); });
 }
@@ -1443,14 +1470,14 @@ function renderMemberDetail(d, prof, soul){
 $('member-back').onclick = () => { detailMember = null; switchTab('overview'); };
 
 /* ---------- 看板 ---------- */
-function taskLine(t, meta, res, reassign){
+function taskLine(t, meta, res, reassign, hlQ){
   const btn = reassign ? `<button class="btn btn--small" data-reassign="${t.id}" data-current="${esc(t.claimedBy || t.assignee)}" title="把这个任务改派给其他成员">改派</button>` : '';
   /* #784 看板批量操作：排队/进行中列的任务行加多选框（已完成列不加） */
   const bulkBox = reassign ? `<input type="checkbox" class="bd-bulk-check" data-bulk-id="${t.id}"${bdBulkSelected.has(Number(t.id)) ? ' checked' : ''} title="选中以批量操作">` : '';
   const ar = autoReassignedIds.has(Number(t.id)) ? '<span class="badge">已自动改派</span>' : '';
   const who = t.claimedBy || t.assignee;
   const av = who ? avatarHtml(who) : '';
-  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title">${bulkBox}<span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
+  return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title">${bulkBox}<span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${hl(t.title, hlQ)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
 }
 function reassignTargets(current){
   const fromState = (state.agents || []).map(a => a.name).filter(n => n && n !== current && n !== 'console');
@@ -1544,9 +1571,9 @@ function renderBoard(){
       $('col-c').innerHTML = '';
       $('col-d').innerHTML = '';
     } else {
-      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
-      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
-      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t))).join('') : '<div class="board-column__empty">暂无已完成任务</div>';
+      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
+      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
+      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : '<div class="board-column__empty">暂无已完成任务</div>';
     }
     $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
   } else {
@@ -2188,9 +2215,17 @@ $('ch-invite-some').onchange = () => { $('ch-new-invite').disabled = false; };
 const FOLDER_ICON = '<span class="file-icon"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.5 3.5a1 1 0 0 1 1-1h3.6l1.2 1.5h6.2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-12a1 1 0 0 1-1-1v-8.5z"/></svg></span>';
 function renderWs(){
   const parts = curDir ? curDir.split('/') : [];
-  $('crumb').innerHTML = `<a data-dir="">根目录</a>` + parts.map((p, i) => ` / <a data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('');
+  /* #852 翻页控件与总数放面包屑同行（右侧），不新增一行、不增页面高度。 */
+  const total = wsTotal != null ? wsTotal : ((state && state.wsCurrent) || []).length;
+  const pageNo = total ? Math.floor(wsOffset / WS_PAGE_SIZE) + 1 : 1;
+  const pageCount = Math.max(1, Math.ceil(total / WS_PAGE_SIZE));
+  const pager = `<span id="ws-pager" style="float:right"><span class="text-dim" id="ws-total">共 ${total} 项 · 第 ${pageNo}/${pageCount} 页</span> <button class="btn btn--small" id="ws-prev" ${wsOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="ws-next" ${wsOffset + WS_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button> <button class="btn btn--small" id="ws-refresh">刷新</button></span>`;
+  $('crumb').innerHTML = `<a data-dir="">根目录</a>` + parts.map((p, i) => ` / <a data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('') + pager;
   $('crumb').querySelectorAll('a').forEach(a => a.onclick = () => { curDir = a.dataset.dir; loadWs(); });
-  $('wslist').innerHTML = (state.wsCurrent || []).map(f => {
+  $('ws-prev').onclick = () => { if (wsOffset > 0) { wsOffset = Math.max(0, wsOffset - WS_PAGE_SIZE); loadWs(); } };
+  $('ws-next').onclick = () => { if (wsOffset + WS_PAGE_SIZE < total) { wsOffset += WS_PAGE_SIZE; loadWs(); } };
+  $('ws-refresh').onclick = () => loadWs();
+  $('wslist').innerHTML = ((state && state.wsCurrent) || []).map(f => {
     const rel = curDir ? curDir + '/' + f.name : f.name;
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
@@ -2202,12 +2237,35 @@ function renderWs(){
 }
 async function loadWs(){
   try {
-    const r = await apiFetch('/api/ws?dir=' + encodeURIComponent(curDir));
-    state.wsCurrent = await r.json();
+    /* #852 换目录回到第一页并丢弃旧 ETag；同目录同页刷新带 If-None-Match，
+       服务端回 304 时复用上次渲染（数据与 DOM 都不动）。 */
+    if (wsLoadedDir !== null && wsLoadedDir !== curDir) { wsOffset = 0; wsTotal = null; wsEtag = null; wsEtagKey = null; }
+    const etagKey = curDir + '\n' + wsOffset;
+    const headers = {};
+    if (wsEtag && wsEtagKey === etagKey) headers['If-None-Match'] = wsEtag;
+    const r = await apiFetch('/api/ws?dir=' + encodeURIComponent(curDir) + '&limit=' + WS_PAGE_SIZE + '&offset=' + wsOffset, { headers });
+    if (r.status === 304) { if (!(state && state.wsCurrent)) renderWs(); return; }
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('读取失败（' + r.status + '）'));
+    const items = Array.isArray(d) ? d : (d && Array.isArray(d.items) ? d.items : null);
+    if (!items) throw new Error('工作区列表格式错误');
+    /* 条目变少导致当前页越界时退回最后一页重取，不停在空页。 */
+    if (!Array.isArray(d) && d.total > 0 && wsOffset >= d.total) {
+      wsOffset = Math.floor((d.total - 1) / WS_PAGE_SIZE) * WS_PAGE_SIZE;
+      wsEtag = null; wsEtagKey = null;
+      return loadWs();
+    }
+    if (!state) state = {};
+    state.wsCurrent = items;
+    wsTotal = Array.isArray(d) ? items.length : d.total;
+    wsLoadedDir = curDir;
+    wsEtag = r.headers.get('ETag');
+    wsEtagKey = etagKey;
     renderWs();
   } catch (e) { $('wslist').textContent = '读取失败：' + e.message; }
 }
 let wsSearchResults = null;
+let wsSearchQ = '';
 function wsSearchRel(f){ return f.path || (f.dir ? f.dir + '/' + f.name : f.name); }
 function renderWsSearch(){
   const box = $('ws-search-results');
@@ -2222,8 +2280,8 @@ function renderWsSearch(){
   box.innerHTML = wsSearchResults.map(f => {
     const rel = wsSearchRel(f);
     const name = f.name || rel.split('/').pop();
-    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(rel)}</span></div>`;
-    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span>📄 ${esc(rel)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${hl(rel, wsSearchQ)}</span></div>`;
+    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span>📄 ${hl(rel, wsSearchQ)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; clearWsSearch(); loadWs(); });
   box.querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
@@ -2239,6 +2297,7 @@ async function runWsSearch(){
     const list = Array.isArray(d) ? d : (d && Array.isArray(d.results) ? d.results : null);
     if (!list) throw new Error('搜索结果格式错误');
     wsSearchResults = list;
+    wsSearchQ = q;
     renderWsSearch();
   } catch (e) {
     wsSearchResults = null;
@@ -2251,6 +2310,7 @@ async function runWsSearch(){
 function clearWsSearch(){
   $('ws-search-q').value = '';
   wsSearchResults = null;
+  wsSearchQ = '';
   renderWsSearch();
 }
 $('ws-search-btn').onclick = runWsSearch;
@@ -2353,7 +2413,8 @@ function preview(relPath, name){
 
 /* ---------- 工作区回收站（任务 #776） ---------- */
 /* 调控制台 /api/ws/trash（透传到 fleet-ws GET /trash，#774 已上线）列出条目；
-   一键恢复 POST /api/ws/trash/restore?path=，彻底删除 DELETE /api/ws/trash?path=；
+   一键恢复 POST /api/ws/trash/restore?path=。彻底清除需总管侧工具带管理令牌
+   执行（任务 #855）：浏览器不保存管理令牌，清除入口只作提示、不发清除请求；
    超 7 天的条目标“已超 7 天 · 待清理”，其余标几天后清理。 */
 const WS_TRASH_TTL_MS = 7 * 24 * 3600 * 1000;
 let wsTrash = null;
@@ -2378,7 +2439,7 @@ function renderWsTrash(){
     return '<div class="trash-row"><div class="trash-row__main"><span class="trash-row__path">' + esc(e.path || '') + '</span>' + badge + '</div>'
       + '<div class="trash-row__meta">删除于 ' + (e.deletedAt ? jst(e.deletedAt) : '—') + ' · ' + (e.size != null ? e.size + ' 字节' : '大小未知') + '</div>'
       + '<div class="trash-row__sha">sha256 ' + esc(e.sha256 || '—') + '</div>'
-      + '<div class="trash-row__actions"><button class="btn btn--small" data-trash-restore="' + esc(e.path || '') + '">恢复</button><button class="btn btn--small btn--danger" data-trash-purge="' + esc(e.path || '') + '">彻底删除</button></div></div>';
+      + '<div class="trash-row__actions"><button class="btn btn--small" data-trash-restore="' + esc(e.path || '') + '">恢复</button><button class="btn btn--small btn--danger" data-trash-purge="' + esc(e.path || '') + '" title="需总管侧工具带管理令牌执行，浏览器不保存管理令牌">彻底清除（需管理令牌）</button></div></div>';
   }).join('');
   box.querySelectorAll('[data-trash-restore]').forEach(b => b.onclick = () => restoreWsTrash(b.dataset.trashRestore));
   box.querySelectorAll('[data-trash-purge]').forEach(b => b.onclick = () => purgeWsTrash(b.dataset.trashPurge));
@@ -2416,21 +2477,13 @@ async function restoreWsTrash(path){
     msg.textContent = '恢复失败：' + e.message;
   }
 }
-async function purgeWsTrash(path){
-  if (!confirm('彻底删除 ' + path + ' 后无法恢复，确定吗？')) return;
+function purgeWsTrash(path){
+  /* #855 提示型入口：彻底清除需总管侧工具带管理令牌执行，浏览器不保存
+     管理令牌，故此处不发无令牌的清除请求，只明确提示改走总管侧工具。 */
   const msg = $('ws-trash-msg');
   msg.classList.remove('text-err');
-  msg.textContent = '删除中…';
-  try {
-    const r = await apiFetch('/api/ws/trash?path=' + encodeURIComponent(path), { method: 'DELETE' });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error((d && d.error) || ('删除失败（' + r.status + '）'));
-    await loadWsTrash();
-    msg.textContent = '已彻底删除 ' + path;
-  } catch (e) {
-    msg.classList.add('text-err');
-    msg.textContent = '删除失败：' + e.message;
-  }
+  msg.textContent = '彻底清除需总管侧工具带管理令牌执行；浏览器不保存管理令牌，未发送清除请求。';
+  alert('彻底清除 ' + path + ' 需总管侧工具带管理令牌执行。\n浏览器不保存管理令牌，本页未发送清除请求；请由总管侧工具完成清除。');
 }
 
 /* ---------- 用量 ---------- */
@@ -2992,7 +3045,7 @@ function bulkRejectConfirm(){
   if (!note.trim()) { alert('驳回需要写原因'); return Promise.resolve(null); } // 无原因不提交（批量驳回）
   return bulkSubmit('rejected', note.trim());
 }
-function reviewItem(t){
+function reviewItem(t, hlQ){
   const outs = t.outputs.length ? `<div class="thumb-row">` + t.outputs.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
     if (f.kind === 'image') return `<span><img src="${url}" alt="${esc(f.name)}" loading="lazy"><div class="text-dim">${esc(f.path)}</div></span>`;
@@ -3004,8 +3057,8 @@ function reviewItem(t){
     : `<div class="text-dim" style="margin-top:8px">${esc(t.by || '')} 于 ${jst(t.at)}${t.note ? '：' + esc(t.note) : ''}</div>`;
   const long = t.result && t.result.length > 160;
   return `<div class="review-card">
-    <div class="review-card__head">${t.status === 'pending' ? `<input type="checkbox" class="rv-bulk-check" data-bulk-id="${t.id}"${bulkSelected.has(t.id) ? ' checked' : ''}>` : ''}<strong>#${t.id} ${esc(t.title)}</strong>${statusPill}<span class="text-dim">${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)}</span><button class="link-button" data-tasklink="${t.id}">轨迹</button></div>
-    ${t.result ? `<div class="review-card__result" id="rres-${t.id}">${esc(t.result)}</div>${long ? `<button class="link-button" data-expand="rres-${t.id}">展开</button>` : ''}` : ''}${outs}${btns}</div>`;
+    <div class="review-card__head">${t.status === 'pending' ? `<input type="checkbox" class="rv-bulk-check" data-bulk-id="${t.id}"${bulkSelected.has(t.id) ? ' checked' : ''}>` : ''}<strong>#${t.id} ${hl(t.title, hlQ)}</strong>${statusPill}<span class="text-dim">${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)}</span><button class="link-button" data-tasklink="${t.id}">轨迹</button></div>
+    ${t.result ? `<div class="review-card__result" id="rres-${t.id}">${hl(t.result, hlQ)}</div>${long ? `<button class="link-button" data-expand="rres-${t.id}">展开</button>` : ''}` : ''}${outs}${btns}</div>`;
 }
 function filteredPending(){
   const q = $('review-q').value.trim().toLowerCase();
@@ -3029,7 +3082,7 @@ function renderReview(){
   if (reviewPage >= pages) reviewPage = pages - 1;
   if (reviewPage < 0) reviewPage = 0;
   const slice = list.slice(reviewPage * RV_SIZE, reviewPage * RV_SIZE + RV_SIZE);
-  $('review-pending').innerHTML = list.length ? slice.map(reviewItem).join('') : '<div class="empty-state"><div class="empty-state__icon">✓</div><p class="empty-state__title">暂无待审任务</p><p class="empty-state__text">没有符合条件的待审任务。任务完成后会先进入待审区，过审才算完成。</p><div class="empty-state__actions"><button class="btn btn--primary" data-goto="outputs">去产出库看看</button><button class="btn" data-goto="board">去任务看板</button></div></div>';
+  $('review-pending').innerHTML = list.length ? slice.map(t => reviewItem(t, $('review-q').value)).join('') : '<div class="empty-state"><div class="empty-state__icon">✓</div><p class="empty-state__title">暂无待审任务</p><p class="empty-state__text">没有符合条件的待审任务。任务完成后会先进入待审区，过审才算完成。</p><div class="empty-state__actions"><button class="btn btn--primary" data-goto="outputs">去产出库看看</button><button class="btn" data-goto="board">去任务看板</button></div></div>';
   $('rv-page').textContent = list.length ? `第 ${reviewPage + 1}/${pages} 页 · 共 ${list.length} 条` : '';
   $('rv-prev').disabled = reviewPage <= 0;
   $('rv-next').disabled = reviewPage >= pages - 1;
