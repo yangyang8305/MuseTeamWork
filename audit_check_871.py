@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 from collections import Counter
 
@@ -30,7 +31,8 @@ REQUIRED_FIELDS = ("at", "actor", "action", "target")
 
 def _proxy_opener():
     hp = os.environ.get("HTTPS_PROXY", "")
-    proxy = (hp.rsplit(":", 1)[0] + ":3130") if hp else None
+    host = urllib.parse.urlparse(hp).hostname if hp else None
+    proxy = ("http://%s:3130" % host) if host else None
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
 

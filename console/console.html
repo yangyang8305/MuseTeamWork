@@ -699,6 +699,11 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
               </div>
               <div class="ws-trash-list" id="ws-trash-list"><span class="text-dim">读取中…</span></div>
             </section>
+            <section style="margin-top:16px" id="ws-cleanup-preview">
+              <h3 class="sub-title">清理计划（只读预览）</h3>
+              <p class="text-dim" style="margin:0 0 8px">最新 root-cleanup-plan-live.json 的候选汇总，只读展示，不提供删除或执行入口。</p>
+              <div id="ws-cleanup-plan"><span class="text-dim">读取中…</span></div>
+            </section>
           </section>
         </div>
 
@@ -931,7 +936,7 @@ function switchTab(name){
   $('page-title').textContent = PAGE_TITLES[name] || name;
   if (name !== 'member') detailMember = null;
   if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); loadUsageForecast(); }
-  if (name === 'workspace') loadWsTrash();
+  if (name === 'workspace') { loadWsTrash(); loadWsCleanupPlan(); }
   if (name === 'audit') loadAuditLog();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
@@ -2340,6 +2345,63 @@ $('ws-search-btn').onclick = runWsSearch;
 $('ws-search-q').addEventListener('keydown', e => { if (e.key === 'Enter') runWsSearch(); });
 $('ws-search-clear').onclick = clearWsSearch;
 $('ws-trash-refresh').onclick = loadWsTrash;
+
+/* #873 清理计划只读预览：经现有 /api/ws/file 读计划 JSON（根目录优先，
+   其次 #859 交付目录 task-859/），只汇总展示，无删除/执行入口。
+   字段以 #859 root_cleanup_plan.py 输出为准：generated_at /
+   candidate_count / candidate_bytes / by_category{count,bytes} /
+   candidates[{path,category,bytes,basis}]。 */
+/* cleanup-plan-873:start */
+const CLEANUP_PLAN_CATS = [
+  ['expired-baseline', '过期基线'],
+  ['smoke-old', '旧冒烟件'],
+  ['old-task-dir', '旧任务目录'],
+];
+const CLEANUP_PLAN_PATHS = ['root-cleanup-plan-live.json', 'task-859/root-cleanup-plan-live.json'];
+function cleanupPlanSummary(plan){
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return null;
+  const cands = Array.isArray(plan.candidates) ? plan.candidates : null;
+  const num = v => (typeof v === 'number' && isFinite(v) && v >= 0) ? v : null;
+  let count = num(plan.candidate_count);
+  if (count == null && cands) count = cands.length;
+  let bytes = num(plan.candidate_bytes);
+  if (bytes == null && cands) bytes = cands.reduce((a, c) => a + (num(c && c.bytes) || 0), 0);
+  if (count == null || bytes == null) return null;
+  const byCat = (plan.by_category && typeof plan.by_category === 'object') ? plan.by_category : null;
+  const cats = CLEANUP_PLAN_CATS.map(([key, label]) => {
+    const agg = byCat && byCat[key];
+    if (agg && num(agg.count) != null) return { key, label, count: agg.count, bytes: num(agg.bytes) || 0 };
+    const mine = cands ? cands.filter(c => c && c.category === key) : [];
+    return { key, label, count: mine.length, bytes: mine.reduce((a, c) => a + (num(c.bytes) || 0), 0) };
+  });
+  return { count, bytes, generatedAt: plan.generated_at || null, cats };
+}
+function cleanupPlanHtml(plan){
+  const sum = cleanupPlanSummary(plan);
+  if (!sum) return '<span class="text-dim">无计划</span>';
+  const rows = sum.cats.map(c =>
+    `<tr><td>${esc(c.label)} <span class="text-dim">${esc(c.key)}</span></td><td class="num">${c.count}</td><td>${fmtBytes(c.bytes)} <span class="text-dim">(${c.bytes} 字节)</span></td></tr>`).join('');
+  return `<div class="text-dim" style="margin-bottom:8px">候选总数 ${sum.count} · 总字节 ${fmtBytes(sum.bytes)} (${sum.bytes} 字节) · 生成时间 ${sum.generatedAt ? esc(jst(sum.generatedAt)) : '—'}</div>` +
+    `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th class="num">候选数</th><th>字节</th></tr>${rows}</table></div>`;
+}
+/* cleanup-plan-873:end */
+let wsCleanupPlanReq = 0;
+async function loadWsCleanupPlan(){
+  const box = $('ws-cleanup-plan');
+  if (!box) return;
+  const req = ++wsCleanupPlanReq;
+  for (const p of CLEANUP_PLAN_PATHS) {
+    try {
+      const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(p));
+      if (!r.ok) continue;
+      const plan = JSON.parse(await r.text());
+      if (req !== wsCleanupPlanReq) return;
+      box.innerHTML = cleanupPlanHtml(plan);
+      return;
+    } catch (e) { /* 缺失/解析失败继续试下一路径，最终显示无计划 */ }
+  }
+  if (req === wsCleanupPlanReq) box.innerHTML = '<span class="text-dim">无计划</span>';
+}
 // 任务 #398：上传客户端大小上限 10MB（与服务端 WS_UPLOAD_MAX_BYTES 一致），
  // 超限直接提示、不发请求；头像另限图片类型。
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;

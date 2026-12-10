@@ -1,3 +1,9 @@
+// 任务 #874：控制台首页 HTML gzip 传输与 ETag 缓存（见 serveHomeHtml、
+//   acceptsGzip、homeHtmlEtag、getHomeHtml）。仅 GET / 与 /console.html：
+//   Accept-Encoding 含 gzip（q>0）回 gzip + Vary，强 ETag 为原文 sha256，
+//   If-None-Match 命中回 304 空体，Cache-Control: no-cache 必须再验证；
+//   原文/gzip/ETag 按文件 mtime+大小缓存复用，文件变化即失效重算。
+//   只改首页响应相关处，不动 console.html 与其他接口；不部署。
 // 任务 #852：控制台工作区浏览器分页与 ETag 缓存（见 GET /api/ws 与
 //   parseWsPageParams、wsListEtag、ifNoneMatchMatches）。带 limit/offset
 //   时返回 {items,total,limit,offset}（limit 缺省 200、offset 缺省 0，
@@ -1921,6 +1927,66 @@ function ifNoneMatchMatches(header, etag) {
     const v = part.trim().replace(/^W\//, "");
     return v === "*" || v === etag;
   });
+}
+// 任务 #874：Accept-Encoding 是否接受 gzip。逐 token 解析 q 值：
+// gzip;q=0 明确拒绝（哪怕同时有 *），只有 deflate 不算，* 且 q>0 算接受。
+function acceptsGzip(header) {
+  if (!header) return false;
+  let star = false;
+  for (const part of String(header).split(",")) {
+    const [nameRaw, ...params] = part.trim().split(";");
+    const name = nameRaw.trim().toLowerCase();
+    let q = 1;
+    for (const param of params) {
+      const m = param.trim().match(/^q\s*=\s*([0-9]*\.?[0-9]+)$/i);
+      if (m) q = Number(m[1]);
+    }
+    if (name === "gzip") return q > 0;
+    if (name === "*") star = q > 0;
+  }
+  return star;
+}
+// 任务 #874：首页强 ETag——原文 sha256，内容不变 ETag 不变、内容变即变。
+function homeHtmlEtag(buf) {
+  return '"' + crypto.createHash("sha256").update(buf).digest("hex") + '"';
+}
+// 任务 #874：首页原文/gzip/ETag 缓存。失效口径：每次请求先 stat，
+// 路径、mtimeMs、size 任一与缓存不一致就重读文件并重算 ETag 与 gzip；
+// 三者都一致直接复用，避免每请求重压大文件。
+let homeHtmlCache = null;
+function clearHomeHtmlCache() { homeHtmlCache = null; }
+function getHomeHtml(file = HTML_FILE) {
+  const st = fs.statSync(file);
+  if (homeHtmlCache && homeHtmlCache.file === file &&
+      homeHtmlCache.mtimeMs === st.mtimeMs && homeHtmlCache.size === st.size) {
+    return homeHtmlCache;
+  }
+  const body = fs.readFileSync(file);
+  homeHtmlCache = { file, mtimeMs: st.mtimeMs, size: st.size, body,
+    etag: homeHtmlEtag(body), gzip: zlib.gzipSync(body, { level: 6 }) };
+  return homeHtmlCache;
+}
+// 任务 #874：首页 HTML 响应（GET / 与 /console.html 共用）。
+// Cache-Control: no-cache——可缓存但每次必须再验证（带 If-None-Match
+// 命中回 304 空体），不用长 max-age，控制台始终看得到最新版页面。
+function serveHomeHtml(req, res, file = HTML_FILE) {
+  let home;
+  try { home = getHomeHtml(file); }
+  catch { res.writeHead(404, { "Content-Type": "application/json" });
+    return res.end('{"error":"no console.html"}'); }
+  const headers = { "Content-Type": "text/html; charset=utf-8",
+    ETag: home.etag, "Cache-Control": "no-cache", Vary: "Accept-Encoding" };
+  if ((req.method === "GET" || req.method === "HEAD") &&
+      ifNoneMatchMatches(req.headers["if-none-match"], home.etag)) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  const gz = acceptsGzip(req.headers["accept-encoding"]);
+  const body = gz ? home.gzip : home.body;
+  if (gz) headers["Content-Encoding"] = "gzip";
+  headers["Content-Length"] = body.length;
+  res.writeHead(200, headers);
+  return res.end(req.method === "HEAD" ? undefined : body);
 }
 const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
   ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -6407,8 +6473,8 @@ async function cancelTaskOne(id, by) {
     return fs.createReadStream(p).pipe(res);
   }
   if (url.pathname === "/" || url.pathname === "/console.html") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    return fs.createReadStream(HTML_FILE).pipe(res);
+    // 任务 #874：首页 gzip + ETag + no-cache，见 serveHomeHtml。
+    return serveHomeHtml(req, res);
   }
   res.writeHead(404);
   res.end('{"error":"no route"}');
@@ -6474,6 +6540,9 @@ export { THUMB_MAX_WIDTH, THUMB_CACHE_DIR, thumbKeyFor, decodePng, encodePng,
 // 任务 #852：导出工作区列表分页/ETag 纯函数供
 // tests/test_console_ws_pagination_etag_852.mjs 断言。
 export { parseWsPageParams, wsListEtag, ifNoneMatchMatches };
+// 任务 #874：导出首页 gzip/ETag 纯函数与响应入口供
+// tests/test_console_gzip_etag_874.mjs 断言。
+export { acceptsGzip, homeHtmlEtag, getHomeHtml, clearHomeHtmlCache, serveHomeHtml };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
