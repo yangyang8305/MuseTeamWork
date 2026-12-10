@@ -107,8 +107,50 @@ import urllib.request
 
 BASE = "http://100.126.115.63:8377"
 HERE = os.path.dirname(os.path.abspath(__file__))
-KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
-TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
+
+
+class BusCredentialError(RuntimeError):
+    """中转凭证读不到：消息里只有路径与补救办法，不含凭证值。"""
+
+
+def _bus_credential_files():
+    """取回口径的默认凭证回落（任务 #830）：显式环境变量优先，否则用
+    脚本旁本仓库的 relay-key.txt 与 chovy-agent-token.txt。"""
+    key_file = (os.environ.get("FLEET_BUS_KEY_FILE")
+                or os.path.join(HERE, "relay-key.txt"))
+    token_file = (os.environ.get("FLEET_BUS_TOKEN_FILE")
+                  or os.path.join(HERE, "chovy-agent-token.txt"))
+    return key_file, token_file
+
+
+def _read_bus_credentials():
+    """读中转凭证 (key, token)。文件缺失/为空时报明确错误，不静默用错、
+    不抛裸 FileNotFoundError。"""
+    key_file, token_file = _bus_credential_files()
+    try:
+        with open(key_file, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+    except OSError as ex:
+        raise BusCredentialError(
+            "bus key file not found or unreadable: %s (%s); set "
+            "FLEET_BUS_KEY_FILE or place relay-key.txt next to the script"
+            % (key_file, ex.strerror or ex))
+    try:
+        with open(token_file, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError as ex:
+        raise BusCredentialError(
+            "bus token file not found or unreadable: %s (%s); set "
+            "FLEET_BUS_TOKEN_FILE or place chovy-agent-token.txt next to "
+            "the script" % (token_file, ex.strerror or ex))
+    if not key:
+        raise BusCredentialError("bus key file is empty: %s" % key_file)
+    if not token:
+        raise BusCredentialError("bus token file is empty: %s" % token_file)
+    return key, token
+
+
+KEY, TOK = _read_bus_credentials()
 hp = os.environ.get("HTTPS_PROXY", "")
 # 3130 组网口不需 egress 凭证：只取 host（2026-12-09 22:49 轮定位：凭证轮换后
 # 过期凭证会被拒；urllib 会把代理 URL 里的 userinfo 转成 Proxy-Authorization 头）。

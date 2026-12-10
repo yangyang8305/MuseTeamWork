@@ -24,10 +24,11 @@ FLEET_WS_TOKEN_FILE 指定），只读不回传：令牌值不打印、不写入
 
   --fallback-bus（只对 get / list 有效）：fleet-ws 拿不到时走第二路——
   GhostBus 中转 MCP workspace_get_file / workspace_list_files 读同一路径
-  （POST /mcp，经 3130 代理，x-bus-key + x-agent-token；凭证从本机接入时
-  存下的 ~/workspace/muse-fleet/relay-key.txt 与 worker-token.txt 读，
+  （POST /mcp，经 3130 代理，x-bus-key + x-agent-token；凭证默认回落
+  本仓库脚本旁的 relay-key.txt 与 chovy-agent-token.txt，任务 #830；
   可用环境变量 FLEET_BUS_KEY_FILE / FLEET_BUS_TOKEN_FILE、
-  FLEET_BUS_BASE_URL 覆盖）。get 只在 fleet-ws 返回 404 时才走中转，
+  FLEET_BUS_BASE_URL 覆盖，显式变量优先；凭证文件缺失时明确报错）。
+  get 只在 fleet-ws 返回 404 时才走中转，
   list 在 fleet-ws 失败时走中转；默认不走中转，--fallback-bus 下
   fleet-ws 成功时不调中转。取回成功后在 stderr 注明 "source: bus"，
   bytes/sha256 行照常打印；--sha256 核对在 fallback 路径同样生效。
@@ -73,10 +74,13 @@ DEFAULT_BASE_URL = "http://100.126.115.63:8378"
 DEFAULT_TOKEN_FILE = os.path.expanduser(
     "~/workspace/muse-fleet/fleet-ws-token.txt")
 DEFAULT_BUS_BASE_URL = "http://100.126.115.63:8377"
-DEFAULT_BUS_KEY_FILE = os.path.expanduser(
-    "~/workspace/muse-fleet/relay-key.txt")
-DEFAULT_BUS_TOKEN_FILE = os.path.expanduser(
-    "~/workspace/muse-fleet/worker-token.txt")
+# 任务 #830：--fallback-bus 默认凭证回落本仓库脚本旁的 relay-key.txt 与
+# chovy-agent-token.txt（本仓库无 worker-token.txt 此名）；显式环境变量
+# FLEET_BUS_KEY_FILE / FLEET_BUS_TOKEN_FILE 仍优先；文件缺失时
+# read_bus_credentials 明确报错，不静默用错。
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_BUS_KEY_FILE = os.path.join(HERE, "relay-key.txt")
+DEFAULT_BUS_TOKEN_FILE = os.path.join(HERE, "chovy-agent-token.txt")
 
 # put 读回核对延迟重试（任务 #738）：fleet-ws 写落地有延迟，put 覆盖
 # 同名文件后立即 GET 可能仍读到旧版（如 19:49 轮复放 run_tests-v733.py.b64

@@ -184,18 +184,63 @@
   发、不改退出码），且经 sanitize_for_transcript 清洗、不含令牌。"""
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
+import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 BASE = "http://100.126.115.63:8377"
 HERE = os.path.dirname(os.path.abspath(__file__))
-KEY = open(os.path.join(HERE, "relay-key.txt")).read().strip()
-TOK = open(os.path.join(HERE, "chovy-agent-token.txt")).read().strip()
+
+
+class BusCredentialError(RuntimeError):
+    """中转凭证读不到：消息里只有路径与补救办法，不含凭证值。"""
+
+
+def _bus_credential_files():
+    """取回口径的默认凭证回落（任务 #830）：显式环境变量优先，否则用
+    脚本旁本仓库的 relay-key.txt 与 chovy-agent-token.txt。"""
+    key_file = (os.environ.get("FLEET_BUS_KEY_FILE")
+                or os.path.join(HERE, "relay-key.txt"))
+    token_file = (os.environ.get("FLEET_BUS_TOKEN_FILE")
+                  or os.path.join(HERE, "chovy-agent-token.txt"))
+    return key_file, token_file
+
+
+def _read_bus_credentials():
+    """读中转凭证 (key, token)。文件缺失/为空时报明确错误，不静默用错、
+    不抛裸 FileNotFoundError。"""
+    key_file, token_file = _bus_credential_files()
+    try:
+        with open(key_file, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+    except OSError as ex:
+        raise BusCredentialError(
+            "bus key file not found or unreadable: %s (%s); set "
+            "FLEET_BUS_KEY_FILE or place relay-key.txt next to the script"
+            % (key_file, ex.strerror or ex))
+    try:
+        with open(token_file, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError as ex:
+        raise BusCredentialError(
+            "bus token file not found or unreadable: %s (%s); set "
+            "FLEET_BUS_TOKEN_FILE or place chovy-agent-token.txt next to "
+            "the script" % (token_file, ex.strerror or ex))
+    if not key:
+        raise BusCredentialError("bus key file is empty: %s" % key_file)
+    if not token:
+        raise BusCredentialError("bus token file is empty: %s" % token_file)
+    return key, token
+
+
+KEY, TOK = _read_bus_credentials()
 USAGE_FILE = os.environ.get("FLEET_USAGE_FILE",
                             os.path.join(HERE, "console", "usage.json"))
 CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
@@ -1148,6 +1193,22 @@ OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
 
 
+class RelayResponseError(Exception):
+    """中转返回空响应/非 JSON/结构异常（任务 #835；fleet_file.py #525 同款）。
+
+    结构化错误：.tool 为调用名；.kind 为情形（empty_response /
+    malformed_response / non_json_result / relay_error /
+    transport_error）；.raw 为原始响应前 200 字。调用方据此区分
+    “未执行”与“已执行但响应丢了”，不再收到裸 JSONDecodeError。
+    """
+
+    def __init__(self, tool, kind, message, raw=""):
+        super().__init__(message)
+        self.tool = tool
+        self.kind = kind
+        self.raw = (raw or "")[:200]
+
+
 def mcp(name, args, timeout=30):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": args}}).encode()
@@ -1155,9 +1216,41 @@ def mcp(name, args, timeout=30):
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
         "x-bus-key": KEY, "x-agent-token": TOK})
-    with OPENER.open(req, timeout=30) as r:
-        d = json.loads(r.read().decode())
-    return json.loads(d["result"]["content"][0]["text"])
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            raw = r.read().decode(errors="replace")
+    except (urllib.error.URLError, TimeoutError, socket.timeout,
+            http.client.HTTPException) as ex:
+        # 超时/断连：写操作可能已在中转落地，调用方无法从响应判断，
+        # 统一报结构化错误（不抛裸 URLError/超时异常）。
+        raise RelayResponseError(
+            name, "transport_error",
+            "transport error calling %s: %s (the call may already have "
+            "executed on the relay; outcome unknown)" % (name, ex),
+            "") from None
+    if not raw.strip():
+        raise RelayResponseError(
+            name, "empty_response",
+            "empty response from relay for %s" % name, raw)
+    try:
+        d = json.loads(raw)
+        text = d["result"]["content"][0]["text"]
+    except (ValueError, KeyError, IndexError, TypeError) as ex:
+        raise RelayResponseError(
+            name, "malformed_response",
+            "malformed response from relay for %s: %s; response starts "
+            "with %r" % (name, ex, raw[:200]), raw) from None
+    if d["result"].get("isError"):
+        raise RelayResponseError(
+            name, "relay_error",
+            "relay error for %s: %s" % (name, text[:500]), text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise RelayResponseError(
+            name, "non_json_result",
+            "non-JSON result from relay for %s: %r" % (name, text[:200]),
+            text) from None
 
 
 # ---- 派发调用全量日志留存（任务 #590）----

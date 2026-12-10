@@ -3,9 +3,12 @@
 
 --full: print inbox messages in full instead of the default 120-char preview.
 Without --full the inbox output format is unchanged (still truncated)."""
+import http.client
 import json
 import os
+import socket
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -23,6 +26,22 @@ OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
 
 
+class RelayResponseError(Exception):
+    """中转返回空响应/非 JSON/结构异常（任务 #835；fleet_file.py #525 同款）。
+
+    结构化错误：.tool 为调用名；.kind 为情形（empty_response /
+    malformed_response / non_json_result / relay_error /
+    transport_error）；.raw 为原始响应前 200 字。调用方据此区分
+    “未执行”与“已执行但响应丢了”，不再收到裸 JSONDecodeError。
+    """
+
+    def __init__(self, tool, kind, message, raw=""):
+        super().__init__(message)
+        self.tool = tool
+        self.kind = kind
+        self.raw = (raw or "")[:200]
+
+
 def mcp(name, args, timeout=30):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": args}}).encode()
@@ -30,9 +49,41 @@ def mcp(name, args, timeout=30):
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
         "x-bus-key": KEY, "x-agent-token": TOK})
-    with OPENER.open(req, timeout=timeout) as r:
-        d = json.loads(r.read().decode())
-    return json.loads(d["result"]["content"][0]["text"])
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            raw = r.read().decode(errors="replace")
+    except (urllib.error.URLError, TimeoutError, socket.timeout,
+            http.client.HTTPException) as ex:
+        # 超时/断连：写操作可能已在中转落地，调用方无法从响应判断，
+        # 统一报结构化错误（不抛裸 URLError/超时异常）。
+        raise RelayResponseError(
+            name, "transport_error",
+            "transport error calling %s: %s (the call may already have "
+            "executed on the relay; outcome unknown)" % (name, ex),
+            "") from None
+    if not raw.strip():
+        raise RelayResponseError(
+            name, "empty_response",
+            "empty response from relay for %s" % name, raw)
+    try:
+        d = json.loads(raw)
+        text = d["result"]["content"][0]["text"]
+    except (ValueError, KeyError, IndexError, TypeError) as ex:
+        raise RelayResponseError(
+            name, "malformed_response",
+            "malformed response from relay for %s: %s; response starts "
+            "with %r" % (name, ex, raw[:200]), raw) from None
+    if d["result"].get("isError"):
+        raise RelayResponseError(
+            name, "relay_error",
+            "relay error for %s: %s" % (name, text[:500]), text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise RelayResponseError(
+            name, "non_json_result",
+            "non-JSON result from relay for %s: %r" % (name, text[:200]),
+            text) from None
 
 
 def get(path, timeout=30):

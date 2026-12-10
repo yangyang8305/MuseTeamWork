@@ -214,8 +214,12 @@
 - [x] state-slim 测试 9 计时偶发失败（2026-12-10 12:49 轮全套首跑，总管定位并修掉）：tests/test_console_state_slim.mjs 第 9 项「缓存命中远快于首次解析」在 12-08/12-09/12-10 三轮全套里偶发失败，失败形如“缓存命中 51ms 应不到首次 53ms 的一半”。根因不是缓存失效——隔离实测：15MB 桩文件 read+parse 约 50ms，缓存命中 buildState 约 3ms，单文件连跑 10 次全过；失败只在全套并行跑时出现，是单次 Date.now() 计时被一次调度/GC 停顿（约 50ms）冲掉：缓存命中本身只有约 3ms，一次停顿就让 second 追上 first。修法（只改本测试的量法，不动被测模块）：每轮清缓存后各测一次、共 5 轮取最小值，停顿只抬高个别样本、最小值过滤掉；另加确定性断言（末轮 dataReads=1、dataCacheHits=1）证明第二次调用确实命中缓存——若是真的缓存失效，该断言确定性失败。验证：修后单文件 10/10、加负载并行 3/3 全过；v59 基线对照仍失败（无 clearStateSlimCache 导出，杀伤力保留）。均衡迭代清单「测试时序偶发失败逐个定位或隔离」关联此修复。
 - [x] CDP 测试随机端口碰撞（2026-12-10 12:49 轮全套重跑，总管定位并修掉）：重跑 tests-stubs 腿 738/741：test_console_banner_775.mjs 报 CDP -32000 Inspected target navigated or closed，test_console_bulk_ui_784.mjs 挂到 180 秒超时；两件单独跑均全过（10/10、8/8）。根因：5 个 CDP 测试文件（overview_fold、font_scale_760、nav_active_772、banner_775、bulk_ui_784）的 openPage 都用 `9400 + Math.floor(Math.random() * 200)` 选 remote-debugging 端口，只在 200 个端口里抽；全套 4 并发时两文件可能抽中同一端口，后起的 Chrome 读到别人的 target（#775）；同进程内第二次 openPage（#784 的 page390、#772 的 basePage）撞上本进程第一个 Chrome 的端口时，连到旧页、量到错误尺寸/内容（#784 第 7 项 sw=1600 应为 390；#772 第 8/9 项基线对照量错）。#740 已在 test_385 里用 pickFreePort（先探查、撞车重选）修过同款，本次 5 文件未覆盖。修法（总管直接修，5 文件同款）：端口改 pid 基底 `20000 + (process.pid % 20000)`，起 Chrome 前探查占用、占用顺延重试；探查只认“连接被拒”（TypeError，ECONNREFUSED，实测确认）为空闲，超时（TimeoutError，实测确认）或其它错误一律按占用换端口——第一版把超时当空闲，并行跑仍复现两例（#784 第 7 项、#772 第 8/9 项），改判口径后才消除。验证：5 文件并行 4 轮 20/20 全过（修前 5 轮里 2 轮各坏 1 件）；node --check 5 文件全过。
 - 测试临时目录不清理，/tmp 512M 会被占满（2026-12-10 12:49 轮总管现网发现，部分修）：tests/ 里 67 个文件用 mkdtempSync 建临时目录，跑完不删；test_console_state_slim.mjs 每跑一次留一个 15MB 桩文件目录。本轮总管反复验证时 /tmp 一度 100% 占满（512M tmpfs），后续测试报 ENOSPC 失败（与被测功能无关）；已手工清掉 state-slim-* 恢复到 15%。修法：state-slim 文件已在本轮修掉（加 after() 钩子 rmSync 递归删 TMP，node --check 通过，单跑 10/10、跑后 /tmp 无残留）；其余 66 文件的通用清理（套件级 tmp 回收或逐文件补 after）见均衡清单测试类项「测试临时目录清理扫尾」，下轮派活做。
-- fleet_send.py mcp() 对非 JSON 工具结果文本抛原始 JSONDecodeError（2026-12-10 14:49 轮总管现网发现，未修）：#829 派发时 --refresh-baseline 刷新 docs/ui-design.md.b64，中转 workspace_put_file 因同名异内容报 CONFLICT（结果文本为纯文本 "Error: CONFLICT: docs/ui-design.md.b64 already exists with different content; existing sha256 063dd54d…"，非 JSON），fleet_send.py 的 mcp() 在 json.loads(d["result"]["content"][0]["text"]) 处抛 JSONDecodeError（Expecting value: line 1 column 1），调用方只报“基线核对失败”而不说明是覆盖冲突；总管手工删旧版再重放后才派发成功。fleet_file.py 的同款问题已在 #525 修掉（mcp() 空/非 JSON 改抛 RelayResponseError）；fleet_send.py 未同步修。修法二选一：mcp() 对非 JSON 结果文本抛可读错误（含工具名与原文前 200 字）；或 --refresh-baseline 遇 CONFLICT 时先删旧再传（同 #525 方案 a）。验收：桩中转下 CONFLICT 场景报可读错误或先删后传成功；既有派发路径测试全过。
+- fleet_send.py mcp() 对非 JSON 工具结果文本抛原始 JSONDecodeError（2026-12-10 14:49 轮总管现网发现，已修 #835）：#829 派发时 --refresh-baseline 刷新 docs/ui-design.md.b64，中转 workspace_put_file 因同名异内容报 CONFLICT（结果文本为纯文本 "Error: CONFLICT: docs/ui-design.md.b64 already exists with different content; existing sha256 063dd54d…"，非 JSON），fleet_send.py 的 mcp() 在 json.loads(d["result"]["content"][0]["text"]) 处抛 JSONDecodeError（Expecting value: line 1 column 1），调用方只报“基线核对失败”而不说明是覆盖冲突；总管手工删旧版再重放后才派发成功。fleet_file.py 的同款问题已在 #525 修掉（mcp() 空/非 JSON 改抛 RelayResponseError）；fleet_send.py 未同步修。修法二选一：mcp() 对非 JSON 结果文本抛可读错误（含工具名与原文前 200 字）；或 --refresh-baseline 遇 CONFLICT 时先删旧再传（同 #525 方案 a）。验收：桩中转下 CONFLICT 场景报可读错误或先删后传成功；既有派发路径测试全过。
   - 2026-12-10 15:49 轮总管复现同款：fleet_state.py 的 mcp() 亦为同一行写法，本轮调不存在的工具名 bus_get_task 时结果文本非 JSON、同样抛原始 JSONDecodeError。修法时 fleet_state.py 的 mcp() 一并同款处理。与 #830 同改 fleet_send.py，待 #830 落地后下轮再派。
+  - 2026-12-10 16:49 轮闭合：#835（worker-02）已过审并并入仓库现行版——fleet_send.py（106181 字节 sha 9a3eae0f…）、fleet_state.py（6362 字节 sha dd9b3295…），diff 各 63 行只动 mcp()＋RelayResponseError（.tool/.kind/.raw 前 200 字）；新测试 9 项总管独立复跑通过、基线 1 败 7 错；既有 fleet_send 子集 213 项全过；双路基线已重放并核对一致。另：成员回报称 2 项（#628 用法文字断言）失败且基线同样失败，总管在新旧两版上独立复跑该两项均通过（全套 Python 腿 995/995 亦含该两项），成员侧结果未复现，疑为成员侧环境差异，记一笔待下次复现再定位。
+- fleet_ws.py put 传原文到 .b64 远端名会存原文（2026-12-10 16:49 轮总管现网犯错，已修）：往 fleet-ws 放基线 .b64 文件时总管直接传了原文（fleet_ws.py put 存原文不编码），取回报 invalid base64；正确做法是本地先 base64 编码再 put（fleet_file.py put 传原文、让工具自己编码并以 .b64 落名）。教训：.b64 远端名 ≠ 自动编码，fleet_ws 侧须先本地编码；另 fleet_send --baseline 只读中转侧，fleet-ws 侧 .b64 只影响成员取回。
+- 成员在旧副本树上跑全树核查、报告数字与当前树不符（2026-12-10 16:49 轮 #833 验收发现，已订正）：成员报告 37 项（通过 5、不通过 32），总管在当前树实跑只有 10 项（通过 5、不通过 5），报告所列 task-654/repo 等 6 处路径在当前树不存在、bus-key.txt 与 worker-token.txt 也不存在，系成员侧旧副本树的结果。总管已按实跑写订正报告 task-833/key-perms-report-833-correction.md 并把 5 项 660 副本 chmod 600，修复后重跑 10/10 通过。教训：全树类核查须先对当前树取数（或由总管在当前树上复核），报告须附取数时的树版本/快照时间。
+- 全套测试 probe 腿在 VM 重启后首次跑 0/0（2026-12-10 16:49 轮现网发现，瞬时）：run_tests.py 重跑时 probe-console-live 0/0、exit 2（headless Chrome 15 秒内未加载完成、playwright 导航被 Local Network Access 检查拦掉）；控制台本身 curl 200、2.1 秒、seq 实时。独立重跑 probe 腿 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出）。结论：VM 重启后冷启动的浏览器探针偶发失败，非产品问题；重跑可过。教训：probe 腿 0/0 时先看控制台 curl 与 seq、独立重跑一次再判。
 
 ## 已知边界（写进说明，不藏着）
 - 成员本地进程全停时远程拉不起来，系统靠改派保任务
@@ -739,9 +743,12 @@
 - [x] 命令面板 Cmd+K（2026-12-10 14:49 轮新提，均衡清单功能类同名项移入队列，2026-12-10 15:49 轮闭合）：控制台页多，找功能靠点导航；按 Ctrl+K（或 Cmd+K）弹出命令面板，模糊搜任务／成员／页面并可直接执行跳转与常用操作（派活、刷新、切页），方向键导航、回车执行；面板样式走现有浅色令牌，不新增配色；不另开标签页、不改服务端。验收：面板内输「用量」能搜到用量页并回车跳转；输任务号能定位到该任务；Esc 关闭；390 下可用；1600×900 下各页高度不超限；新测试不少于 6 项且同套跑 v102 基线至少 3 项失败。
   - 2026-12-10 14:49 轮已派 #825（worker-01，基线 console-v102.html.b64），验收交下一轮。
   - 2026-12-10 15:49 轮闭合：#825 已过审并随控制台 v103 部署上线——交付 console.html（239061 字节 sha 278a0e35…），与 v102 基线 diff 3 处全为命令面板相关；新测试总管独立复跑 10/10、v102 基线对照 9 项失败；内联 JS node --check 通过；A7A 备份 console.html.bak-v103（v102 sha 2a381945…），推上后 live sha 一致，重启后 active；现网首页 200（239061 字节同 sha，含 cmdk 标记）、/api/state seq 与中转一致；页面高度待全套探针腿复核。控制台评审 200 过审。
-- [ ] fleet_send 取回口径默认回落本仓库密钥（2026-12-10 14:49 轮新提，源自 13:49 轮取回 #822/#824 时的摩擦）：fleet_send.py / fleet_file.py / fleet_ws.py 的 --fallback-bus 默认找 worker-token.txt（本仓库无此名），取回中转自有存储的交付件时须显式设 FLEET_BUS_KEY_FILE=relay-key.txt、FLEET_BUS_TOKEN_FILE=chovy-agent-token.txt，否则取回失败。修法：回落默认改为本仓库的 relay-key.txt 与 chovy-agent-token.txt（文件在位时用，显式环境变量仍优先；文件缺失时明确报错，不静默用错）。验收：不设环境变量时取回 #822/#824 同款中转存储交付件成功；显式变量仍优先；输出里不出现令牌明文；既有取回路径测试全过。
+- [x] fleet_send 取回口径默认回落本仓库密钥（2026-12-10 14:49 轮新提，源自 13:49 轮取回 #822/#824 时的摩擦）：fleet_send.py / fleet_file.py / fleet_ws.py 的 --fallback-bus 默认找 worker-token.txt（本仓库无此名），取回中转自有存储的交付件时须显式设 FLEET_BUS_KEY_FILE=relay-key.txt、FLEET_BUS_TOKEN_FILE=chovy-agent-token.txt，否则取回失败。修法：回落默认改为本仓库的 relay-key.txt 与 chovy-agent-token.txt（文件在位时用，显式环境变量仍优先；文件缺失时明确报错，不静默用错）。验收：不设环境变量时取回 #822/#824 同款中转存储交付件成功；显式变量仍优先；输出里不出现令牌明文；既有取回路径测试全过。
   - 2026-12-10 15:49 轮已派 #830（worker-02，基线 fleet_send.py.b64 / fleet_file.py.b64 / fleet_ws.py.b64，中转与 fleet-ws 双路已放），验收交下一轮。
+  - 2026-12-10 16:49 轮闭合：#830 已过审并并入仓库现行版——交付 fleet_send.py（104092 字节 sha 79c9fd5b…）、fleet_file.py（32797 字节 sha 412e4bc2…）、fleet_ws.py（23385 字节 sha d851eb36…）、新测试 14 项、更新的 test_fleet_ws_fallback_b64.py、README-830.md，取回 sha 与回报逐字一致；基线 sha 与仓库现行版逐字一致；diff 只动凭证回落（48/48/24 行）；新测试总管独立复跑 14 项全过（连同更新的 fallback_b64 测试共 22 项全过）、基线 9 项不通过（2 失败＋7 错误，与回报一致）；不设环境变量取回成功。另：成员回报称“仓库 relay-key.txt 旧副本（2026-12-08）已过期”未复现——仓库根 relay-key.txt mtime 是 2026-11-29，本轮全部中转调用用它成功，该结论应是成员自己那份 12-08 取回的副本失效。
 - [ ] 用量预测触线告警（2026-12-10 15:49 轮新提）：/api/usage/forecast 已能算出重置前会到多少，但预测触 80%/95% 线时只在用量页一行显示，不进告警——总管不翻用量页就看不到。修法：computeAlerts 增加预测触线分支：forecast 有值且预测值在重置前触 80% 线出 warning、触 95% 线出 critical（指纹带成员与预测值，复用用量突增的指纹带值口径，避免清掉后不复现）；预测为 null 或增速为零/负不告警。验收：桩 usage 历史（增速为正、预测触 80%）出 warning、预测触 95% 出 critical、增速为零不告警；服务端测试不少于 6 项且同套跑 v103 基线至少 3 项失败；node --check 通过。
+  - 2026-12-10 16:49 轮已派 #834（worker-01，基线 server-v103.mjs.b64，中转与 fleet-ws 双路已放），验收交下一轮。
+- [ ] 总览页异常优先区（2026-12-10 16:49 轮新提，均衡迭代清单功能类移入队列，来源：2026-12-10 考察轮新增条目，uxmagic《Dashboard UI Design Trends 2026》——异常主导的监控（exception-led monitoring）与决策中心布局，https://uxmagic.ai/blog/dashboard-ui-trends-2026）：总览页顶部加一处异常汇总：停滞超 30 分钟任务、静默超 40 分钟成员、待审积压、失败冒烟四类各一行计数＋点进列表，正常项只留计数不占位；区别于已完成的 #701「告警摘要区只留最高等级＋计数」——那项只汇总告警等级，本项汇总四类业务异常。验收：现网有一件停滞任务时异常区出现对应行且计数正确；四类全正常时异常区只显示“全部正常”一行。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -859,9 +866,10 @@
   - 进行中（2026-12-10 01:49 轮）：#762 已派 worker-02（服务端一半，基线 server-v89.mjs.b64；--check-topic 被拦后 --force 越过，命中为批量评审 #436/#484 与服务端通用词，无批量取消／改派任务）。验收交下一轮。
 - [ ] 控制台全局搜索（任务／消息／文件一处搜）
 - [ ] 任务详情时间线导出
-- [ ] 用量预测（按当前增速推算到重置日）
+- [x] 用量预测（按当前增速推算到重置日）
   - 2026-12-10 12:49 轮移入新功能队列并已派 #824（worker-02），验收交下一轮。
   - 2026-12-10 13:49 轮（考察轮）：#824 已过审（见新功能队列同名项），部署（控制台 v102）交下一建造轮，本项暂不划。
+  - 2026-12-10 16:49 轮闭合：#824 已随控制台 v102 上线（14:49 轮已部署验证），本项划 [x]，功能类计数＋1。
 - [ ] 成员周报自动汇总页（控制台内，不发邮件）
 - [ ] 共享工作区大文件分片上传
 - [ ] 控制台快捷键（切页／搜索／刷新）
@@ -903,15 +911,17 @@
   - 进行中（2026-12-09 19:49 轮）：#734 已派 worker-02，基线 latency-baseline-v734.jsonl.b64（仓库 latency-baseline.jsonl 当前内容，sha 83b2ba25…）。--check-topic 被拦（命中 #705/#554/#564/#551/#552 等 /api/state 旧项与 state 通用词，无一是测量基线本身），核对后 --force 越过。验收交下一轮。
 - [x] bus／mcp 延迟基线回归自动判定
   - 2026-12-09 23:49 轮闭合：#750（worker-02）已过审——交付 latency_regression_check.py（11872 字节，sha 44daba1d…）、新测试 12712 字节（sha 8725074a…）、README-750.md（7789 字节，sha 36be6e1a…），双路取回与回报逐字一致；阈值口径 max(2×均值，1.5×p95)，#734 字节阈值 110166 精确复现；新测试总管独立复跑 14/14；总管对仓库真实 latency-baseline.jsonl（79 笔）实跑 verdict PASS（8 组已判、2 组单样本 SKIP），bus.bus_ms 阈值 5275.8 等逐项与手工复算一致。脚本与测试已入库仓库根与 tests/。性能类计数＋1。
-- [ ] 控制台首屏资源体积评估（单文件 html 瘦身）
+- [x] 控制台首屏资源体积评估（单文件 html 瘦身）
+  - 2026-12-10 16:49 轮订正：该项已于 03:49 轮闭合——#780（worker-02）已过审，报告 performance-console-size-780.md（9604 字节）＋测量脚本，v92 209054 字节，JS 77.0%/CSS 13.3%/HTML 9.7%，gzip -9 实测 56371 字节；清单漏改复选框，本轮订正为 [x]，性能类计数＋1。
 - [ ] fleet-ws 在 2000 文件上限下的列表分页耗时
 - [x] mirror_sync 全量校验耗时优化（2026-12-10 06:49 轮闭合，#790 worker-02，已过审：scan_repo_dir 加哈希缓存（路径、字节数、mtime_ns 为键），254 文件扫描 12.4ms→3.5ms、2540 文件 123.1ms→37.5ms；新测试 11 项＋既有 50 项合计 61 项全过；总管三向合并（#668 基线＋#684 现行版＋#790，0 冲突）后 61/61 全过，真实仓库 342 文件冷扫 869.9ms→热缓存 4.8ms、结果一致；.mirror_sync_cache.json 已进 .gitignore；性能类计数＋1）
 - [x] 控制台增量刷新（2026-12-09 考察轮新增，来源：LangSmith 2026-11-30 更新日志——含上千运行的轨迹树默认分页加载，https://releases.sh/langchain/langsmith）：/api/state 在无新事件时只返回变化部分（或走 SSE 推送），不再每次全量。验收：连续两次无事件刷新，第二次响应字节显著小于第一次全量；有新事件时一次刷新即见新任务。
   - 进行中（2026-12-09 14:49 轮）：#705 已派 worker-01，基线 server-v80.mjs.b64，验收交下一轮。
   - 2026-12-09 15:49 轮闭合：#705 已过审并随控制台 v81 上线（总管三向合并，diff 229 行 = 53+176）；测试 11/11（v80 基线 0/11）；现网 /api/state?sinceSeq=5160 只回 {"seq":5160,"changed":false} 28 字节，全量 60853 字节。
-- [ ] 产出库缩略图服务端生成并缓存（2026-12-10 考察轮新增，来源：artofstyleframe《Modern Dashboard Design》——Grafana 等以面板大小匹配重要性、可读密度来自克制，https://artofstyleframe.com/blog/modern-dashboard-design-examples/；uxmagic《Dashboard UI Design Trends 2026》——有目的的密度（purposeful density），https://uxmagic.ai/blog/dashboard-ui-trends-2026）：产出库图片列表不再直出原图，服务端按需生成缩略图并缓存（原图 200KB+ 时列表只出缩略图）；区别于 UI 类已有的「图片网格缩略图比例统一与懒加载占位」——那项是前端呈现，本项是服务端生成与缓存。验收：列表页加载时图片请求均为缩略图（原图不出现在列表请求里）；同一图片二次打开命中缓存；点开放大仍看原图。
+- [x] 产出库缩略图服务端生成并缓存（2026-12-10 考察轮新增，来源：artofstyleframe《Modern Dashboard Design》——Grafana 等以面板大小匹配重要性、可读密度来自克制，https://artofstyleframe.com/blog/modern-dashboard-design-examples/；uxmagic《Dashboard UI Design Trends 2026》——有目的的密度（purposeful density），https://uxmagic.ai/blog/dashboard-ui-trends-2026）：产出库图片列表不再直出原图，服务端按需生成缩略图并缓存（原图 200KB+ 时列表只出缩略图）；区别于 UI 类已有的「图片网格缩略图比例统一与懒加载占位」——那项是前端呈现，本项是服务端生成与缓存。验收：列表页加载时图片请求均为缩略图（原图不出现在列表请求里）；同一图片二次打开命中缓存；点开放大仍看原图。
   - 2026-12-10 14:49 轮：#826 已派 worker-02（基线 server-v102.mjs.b64），验收交下一轮。
   - 2026-12-10 15:49 轮进展：#826 服务端一半已过审并随控制台 v103 部署上线——交付 server.mjs（370738 字节 sha 4d62b240…），与 v102 基线 diff 全为缩略图相关；新测试总管独立复跑 13/13、v102 基线对照 0/13；现网 /api/outputs 图片项含 thumb 且无原图链接，/api/ws/thumb 首取 MISS（61487 字节，原图 424996）、二次 HIT，点开放大仍走 /api/ws/file。前端接线一行（renderOutputs 用 f.thumb）未含在 #826 内，本轮已派 #831（worker-01，基线 console-v103.html.b64）；验收标准里的“列表页请求均为缩略图”待 #831 落地后核对，本项暂不划。
+  - 2026-12-10 16:49 轮闭合：#831 前端接线已过审并随控制台 v104 部署上线（console.html 239072 字节 sha 83223673…，与 v103 基线 diff 恰好 1 行）；现网验证 /api/outputs 图片项 16 个全部含 thumb、GET /api/ws/thumb 返回真 PNG 缩略图（320×320，61487 字节）；验收标准“列表页请求均为缩略图”已达成，本项划 [x]，性能类计数＋1。
 
 ### 五、测试
 
@@ -933,7 +943,8 @@
 ### 六、安全与权限
 
 - [x] 控制台无登录只靠组网的访问面复查（2026-12-10 04:49 轮闭合，#781 worker-01，已过审：报告 security-console-access-781.md 19749 字节；61 个路由清单（读 33/写 28）逐项核对，总管独立复核源码断言全部属实——server.listen 0.0.0.0（v92 5699 行、现网 v93 5754 行）、全文 0 处 req.headers、0 处 401/403 返回、CORS *（4228 行）、GET /api/alerts/silence 读接口写状态；现网无令牌探测 POST /api/review 回 400、GET /api/state 回 200；A7A 上三份控制台令牌文件实测均为 600（报告未核查项之一由总管补核）；另总管补查：A7A 有局域网接口 192.168.151.218/23 与全局 IPv6，8380 局域网可达，严重-2 比报告写的更实。两项严重问题已立后续队列项「控制台监听只绑组网 IP」（#786 进行中）与「控制台写接口令牌鉴权」（待定方案）；报告基线为 v92，v93 新增的 3 条回收站透传路由不在其清单内，属基线时效差、非报告错误）
-- [ ] 密钥文件 600 权限清单核查
+- [x] 密钥文件 600 权限清单核查
+  - 2026-12-10 16:49 轮闭合：#833（worker-02）已过审——脚本 key_perms_check.py 可用、新测试总管独立复跑 13/13；但报告数字在当前树上无法复现（报告称 37 项、总管实跑 10 项，所列 6 处路径在当前树不存在，系成员侧旧副本树的结果），总管已写订正报告 task-833/key-perms-report-833-correction.md 并把 5 项 660 快照副本 chmod 600，修复后重跑 10/10 通过；安全与权限类计数＋1。
 - [ ] 成员令牌最小权限复查
 - [ ] 审计日志完整性抽查（控制台操作全覆盖）
 - [x] 高风险任务执行前审批门（2026-12-09 考察轮新增，来源：LangSmith 2026-11-09 更新日志——工具策略可按工作区或成员范围拦截或要求审批工具调用，https://releases.sh/langchain/langsmith；CrewAI 控制台——执行中人工审批门，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：派活时可给任务打「高风险需放行」标记，成员领取后先在待审区等总管放行才执行（未放行不执行、不计超时）。验收：打标任务派给 worker-01 后其领取但不执行，总管在控制台点放行后它才开始执行；放行与执行时间在任务轨迹里可查。
