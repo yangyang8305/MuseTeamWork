@@ -29,7 +29,17 @@
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--text-1);font:14px/1.55 var(--font)}
 button,input,select,textarea{font:inherit;color:var(--text-1)}
-a{color:var(--accent)}
+/* #870 滚动条统一：全站细滚动条，滑块用已有雾蓝灰令牌 --text-3、悬停加深一档 --text-2，轨道透明；WebKit 伪元素与 Firefox scrollbar-width/scrollbar-color 同口径，不引入新色值。不加 scrollbar-gutter:stable——那会给每个容器常驻预留槽宽、永久收窄内容区；细滚动条 8px 且各容器本就 overflow:auto，槽位出现/消失的位移小于默认粗滚动条，取舍为不预留、保布局尺寸不变。 */
+*{scrollbar-width:thin;scrollbar-color:var(--text-3) transparent}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--text-3);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+*::-webkit-scrollbar-thumb:hover{background:var(--text-2);background-clip:padding-box}
+*::-webkit-scrollbar-corner{background:transparent}
+/* #867 可点文本悬停统一：链接/.link-button/成员名/折叠与异常行标签同套——基态无下划线，悬停 color:var(--accent)+下划线，过渡 color .15s ease（同 .btn）；禁用/aria-disabled 不触发。 */
+a{color:var(--accent);text-decoration:none;transition:color .15s ease}
+a:not([aria-disabled="true"]):hover{color:var(--accent);text-decoration:underline}
+a[aria-disabled="true"]{cursor:not-allowed}
 .num,td.num,th.num{font-variant-numeric:tabular-nums}
 
 /* ---------- 外壳 ---------- */
@@ -67,8 +77,9 @@ a{color:var(--accent)}
 #events .line-item{padding:4px 0}
 /* #755 总览「最近动态」默认折叠：标题本身就是开关，复用现有卡片字号/配色（--text-2 辅助色、--accent 焦点色），不引入新配色 */
 .fold-toggle{background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:8px}
-.fold-toggle:hover .fold-toggle__label{text-decoration:underline}
-.fold-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+.fold-toggle__label{text-decoration:none;transition:color .15s ease}
+.fold-toggle:not(:disabled):not([disabled]):hover .fold-toggle__label{color:var(--accent);text-decoration:underline}
+.fold-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fold-toggle__chev{color:var(--text-2);font-size:12px;line-height:1;transition:transform .15s ease}
 .fold-toggle[aria-expanded="true"] .fold-toggle__chev{transform:rotate(90deg)}
 .fold-toggle__count{color:var(--text-2);font-weight:400}
@@ -95,11 +106,12 @@ a{color:var(--accent)}
 .btn--ok{color:var(--ok-ink)}
 .btn--ok:not(:disabled):not([disabled]):hover{background:var(--ok-bg);border-color:var(--ok);color:var(--ok-ink)}
 .btn:disabled,.btn[disabled]{opacity:.5;cursor:not-allowed}
-.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn:focus-visible,.nav-item:focus-visible,.chip:focus-visible,.link-button:focus-visible,.cmdk-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .chip{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:3px 12px;cursor:pointer;font-size:14px}
 .chip.is-on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 input[type="text"],input[type="search"],input[type="number"],select,textarea{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:5px 10px;font-size:14px}
-input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+input:not(.cmdk-input):focus,select:focus,textarea:focus{border-color:var(--accent)}
+input:not(.cmdk-input):focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input::placeholder,textarea::placeholder{color:var(--text-3)}
 input.missing{border-color:var(--bad);outline:1px solid var(--bad)}
 textarea{line-height:1.5}
@@ -109,8 +121,8 @@ textarea{line-height:1.5}
 .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .toolbar .spacer{flex:1}
 .pager{display:inline-flex;align-items:center;gap:8px}
-.link-button{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font-size:14px}
-.link-button:not(:disabled):not([disabled]):hover{text-decoration:underline}
+.link-button{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font-size:14px;text-decoration:none;transition:color .15s ease}
+.link-button:not(:disabled):not([disabled]):hover{color:var(--accent);text-decoration:underline}
 .link-button:disabled,.link-button[disabled]{opacity:.5;cursor:not-allowed}
 
 /* #861 强调色收敛：var(--accent) 只用于可点元素（链接/按钮/导航选中/chip 选中/焦点环/可点行悬停/成员名）与关键数字（看板计数、用量条）；静态标签、装饰图标、通知边线、空态图标、搜索高亮改已有中性/语义令牌。 */
@@ -153,8 +165,8 @@ textarea{line-height:1.5}
 .member-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .member-card{border:1px solid var(--border);border-radius:var(--radius-card);padding:16px 16px;background:var(--surface-1)}
 .member-card__head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.member-card__name{font-size:16px;font-weight:700;cursor:pointer;color:var(--accent)}
-.member-card__name:hover{text-decoration:underline}
+.member-card__name{font-size:16px;font-weight:700;cursor:pointer;color:var(--accent);text-decoration:none;transition:color .15s ease}
+.member-card__name:not([aria-disabled="true"]):hover{color:var(--accent);text-decoration:underline}
 .member-card__sys{font-size:12px;color:var(--text-3)}
 .member-card__tasks{margin-top:8px;font-size:14px;font-weight:500}
 /* #696 总览页成员墙卡片信息层级：名字／状态／当前任务／用量四档，
@@ -360,7 +372,8 @@ canvas.chart{width:100%;display:block}
 .exc-zone__ok{padding:8px 0;color:var(--ok-ink)}
 .exc-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer;overflow-wrap:anywhere}
 .exc-row:last-child{border-bottom:0}
-.exc-row:hover .exc-row__label{text-decoration:underline}
+.exc-row__label{text-decoration:none;transition:color .15s ease}
+.exc-row:not([aria-disabled="true"]):hover .exc-row__label{color:var(--accent);text-decoration:underline}
 .exc-row__count{font-weight:600;font-variant-numeric:tabular-nums}
 .exc-zone__normal{padding-top:8px;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
 .alerts-layout{display:grid;grid-template-columns:8fr 4fr;gap:16px;align-items:start}
