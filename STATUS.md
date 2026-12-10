@@ -4199,3 +4199,21 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（v111）均 active；轮末任务总数 866，待审 pending 2（#864/#865，交下轮验收；冒烟 #866 已过审）。
 - 遗留：#864（验收后部署控制台 v112）、#865 验收交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v147 未补派的 v106 视觉/代码审查仍未补（如实记）。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 03:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh PASS 后 round_check2 9/10（仅⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7096，任务总数 866（done 778、cancelled 88、open 0），待审 pending 2（#864/#865），控制台 seq 与中转一致，自动改派 enabled=true。交付清单审计：v154 各项有证据，v106 视觉/代码审查补派仍未补（如实记）。
+- 遗留验收两件核对实际产出并过审（控制台评审 200）：
+  - #864（worker-01，UI：表格行高与斑马纹全站统一）：交付 console.html 251666 字节 sha 131dbf67…、新测试 6426 字节，取回与回报逐字一致；与 v111 diff 31 行只动 CSS（各表 td/th 上下内边距 8px、line-height 显式 1.55、偶数行斑马纹 --surface-2、悬停 --border 优先、.is-new 不被盖）；新测试总管独立复跑 17/17、v111 基线 9 失败。已部署控制台 v112（A7A 备份 console.html.bak-v112 为 v111 sha e76f9fac…，live sha 一致，三服务 active，现网首页 251666 字节含斑马纹规则，/api/state seq 7115）。仓库 console-v112.html、console/console.html、tests/test_console_table_rows_864.mjs 入库，基线 console-v112.html.b64 双路已放。均衡清单「表格行高与斑马纹」划 [x]。评审 2026-12-10T18:51:24Z。
+  - #865（worker-02，可靠性：开机自检核查与补齐）：交付 boot-tunnel-check.sh 3079 字节 sha 4c367404…、新测试 6348 字节，取回与回报一致；日志轮转默认 500 行、摘要脱敏、结果行同时打 stdout，未真挂 cron/systemd（本机无 crontab 阻塞仍在，均衡清单该项不划）；新测试独立复跑 13 项全过、基线 4 项失败。已并入仓库 boot-tunnel-check.sh 与 tests/test_boot_tunnel_check_865.py，基线 boot-tunnel-check.sh.b64 双路已刷新。评审 2026-12-10T18:51:26Z。
+- 本轮新派 3 件（两号均在岗，守门通过；worker-01 56%、worker-02 50%）：
+  - #867 → worker-01：UI 优化：可点文本悬停反馈统一（均衡清单 UI 类，基线 console-v112 核对通过）。验收与部署交下一轮（与 #868 同基线，合并由总管做）。
+  - #868 → worker-02：UI 优化：焦点环样式统一（均衡清单 UI 类，基线 console-v112 核对通过；正文写明不动悬停规则）。验收与合并部署交下一轮。
+  - #869 → worker-02：冒烟 20261211d（源 fleet-ws 根 37 字节 sha 506c42c8…，期望回写 65 字节 sha a31223af…）。本轮内完成并过审（回写总管取回 sha 逐字一致，评审 200）。
+- 新功能提案：开机自检结果进控制台总览（来源 #865：自检结果只在本机日志与 stdout），已写进 PRODUCT.md 新功能队列；本轮推进的新功能是已上线的 #864 与入库的 #865。
+- 全套测试（work/suite-0349.log 首跑 SUITE_EXIT=1，work/suite-0349-python-rerun.log 复跑）：首跑 Python 1017/1030（13 失败全是新入 tests/test_boot_tunnel_check_865.py——套件以 unittest discover 方式跑时 argv[1]="discover" 被测试当成脚本路径）、node-verify 408/408、tests-stubs 807/808（0 失败，1 跳过 test_hang.mjs 预期夹具）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。已修测试（argv[1] 仅 .sh 结尾才当脚本路径），单文件与 discover 两种跑法均 13 项全过；Python 腿复跑 1030/1030（EXIT=0），四腿全绿。/tmp 跑前 8 条、跑后 5 条。
+- 镜像同步：mirror_sync --repo-dir . --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-11，轮末）：UI 3/6（#858、#861、#864 部署上线）、功能 3（#855、#859、#862）、可靠性与缺陷 1（#865 过审入库）、测试 4（#860、#863、#866、#869 冒烟过审）、性能 0、安全与权限 0、文档与接入 1（#856）。（#867/#868 已派未验收不计；UI 未满 6，后续轮优先 UI。）
+- 用量：总管 57%、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（v112）均 active；轮末任务总数 869，待审 pending 0（#867/#868 进行中交下轮验收，冒烟 #869 已过审）。
+- 遗留：#867/#868 验收后合并部署控制台 v113 交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v106 视觉/代码审查补派仍未补（如实记）。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

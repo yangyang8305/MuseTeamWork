@@ -206,7 +206,7 @@ span.avatar{border:1px solid var(--border)}
 /* #428 390 下用量台账右列被裁：与 #8/#9/#24/#26 同法收敛列宽——窄屏下用量表改固定布局、允许换行，390 内一次看全五列，不再横向滚动。 */
 @media (max-width:500px){
   .table-scroll table.data-table.data-table--usage{width:100%;table-layout:fixed}
-  .table-scroll table.data-table.data-table--usage th,.table-scroll table.data-table.data-table--usage td{padding:8px 8px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+  .table-scroll table.data-table.data-table--usage th,.table-scroll table.data-table.data-table--usage td{padding:8px 8px;line-height:1.55;font-size:12px;white-space:normal;overflow-wrap:anywhere}
   .table-scroll table.data-table.data-table--usage td.num{white-space:normal}
   .table-scroll table.data-table.data-table--usage td.ident{white-space:normal}
   .table-scroll table.data-table.data-table--usage .ts-full{display:none}
@@ -215,17 +215,20 @@ span.avatar{border:1px solid var(--border)}
 /* #428 390 下用量台账：窄屏显示去年份/去秒的短时间（与完整时间同值不同形）。 */
 .ts-short{display:none}
 table.data-table{border-collapse:collapse;width:100%;font-size:14px}
-table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-weight:500;padding:8px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
-table.data-table td{padding:8px 12px;border-bottom:1px solid var(--border);vertical-align:top}
+table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-weight:500;padding:8px 12px;line-height:1.55;border-bottom:1px solid var(--border);white-space:nowrap}
+table.data-table td{padding:8px 12px;line-height:1.55;border-bottom:1px solid var(--border);vertical-align:top}
 table.data-table tr:last-child td{border-bottom:0}
 table.data-table td.nowrap,table.data-table th.nowrap{white-space:nowrap}
 table.data-table td.num,table.data-table th.num{white-space:nowrap}
 table.data-table td.ident{white-space:nowrap;font-variant-numeric:tabular-nums}
 table.data-table tr.is-clickable{cursor:pointer}
-table.data-table tr.is-clickable:hover td{background:var(--surface-2)}
+/* #864 表格行高与斑马纹全站统一：各表 td/th 上下内边距同为 8px、line-height 同为 1.55（原继承 body 值，显式写明，行高不增）；偶数行斑马纹同用 --surface-2，悬停在后且改用已有 --border 令牌，悬停优先于斑马纹。 */
+table.data-table tr:nth-child(even) td{background:var(--surface-2)}
+table.data-table tr.is-clickable:hover td{background:var(--border)}
 table.kv-table{border-collapse:collapse;width:100%;font-size:14px}
-table.kv-table th{text-align:left;color:var(--text-2);font-weight:500;padding:8px 12px 8px 0;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:top}
-table.kv-table td{padding:8px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+table.kv-table th{text-align:left;color:var(--text-2);font-weight:500;padding:8px 12px 8px 0;line-height:1.55;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:top}
+table.kv-table td{padding:8px 0;line-height:1.55;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{background:var(--surface-2)}
 pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6;max-height:60vh;overflow-y:auto}
 
 /* ---------- 看板 ---------- */
@@ -279,8 +282,10 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .ws-layout{display:grid;grid-template-columns:minmax(320px,5fr) 7fr;gap:16px;align-items:start}
 .crumb{margin-bottom:8px;font-size:14px}
 .crumb a{cursor:pointer}
-.file-row{display:flex;align-items:center;gap:8px;padding:8px 8px;border-bottom:1px solid var(--border);cursor:pointer;overflow-wrap:anywhere}
-.file-row:hover{background:var(--surface-2)}
+.file-row{display:flex;align-items:center;gap:8px;padding:8px 8px;line-height:1.55;border-bottom:1px solid var(--border);cursor:pointer;overflow-wrap:anywhere}
+/* #864 工作区文件列表与表格同组：偶数行斑马纹 --surface-2，悬停在后用 --border 优先；.is-new 在其后仍优先于斑马纹。 */
+.file-row:nth-child(even){background:var(--surface-2)}
+.file-row:hover{background:var(--border)}
 .file-row .file-size{color:var(--text-3);font-size:12px;white-space:nowrap}
 /* #410 #21：版本按钮不折行、不被 flex 压窄；收窄由文件名单行负责（可任意处断行） */
 .file-row .btn{margin-left:auto;white-space:nowrap;flex-shrink:0}
