@@ -1116,6 +1116,11 @@ function alertFingerprint(a) {
   // 重新出现，同一数值指纹不变、不重复推、不重复记历史。其他 kind 不变。
   if (a.kind === "usage-line" && Number.isFinite(a.weekPct))
     fp += `:${a.weekPct}`;
+  // 任务 #834：用量预测触线告警指纹带预测值（如 critical:usage-forecast:worker-02:96.2）。
+  // 沿 #425/#479/#482 用量突增/接近/到线带值口径：清掉后预测值变化是新指纹、
+  // 可重新出现；同一预测值指纹不变，不重复推、不重复记历史。
+  if (a.kind === "usage-forecast" && Number.isFinite(a.forecastPct))
+    fp += `:${a.forecastPct}`;
   // 任务 #640：共享区文件数配额告警指纹带当前文件数
   // （如 critical:workspace-quota:console:1900）。旧做法（不带数值）下，
   // 总管手动清掉 1900 个文件那条后文件数再涨（如 1950）指纹相同，也被
@@ -2716,6 +2721,30 @@ function computeAlertsFromData(d, usage) {
         weekPct: m.week_pct,
         title: `成员 ${m.name} 本周用量 ${m.week_pct}%，接近警戒线 ${alertAt}%`,
         detail: `数据时间 ${m.asof || "未知"}，重置 ${m.reset || "未知"}`, at: m.asof || null });
+  }
+  // 任务 #834：用量预测触线——复用 #824 的 computeUsageForecast：forecast
+  // 有值且增速为正、预测值在重置前触 warn 线（缺省 80%）出 warning、触
+  // stop 线（缺省 95%）出 critical（kind usage-forecast，同一成员只出
+  // 一条，触 95% 时不出重复的 warning）；forecast 为 null 或增速 ≤0
+  // 不告警。阈值取预测结果的 warnPct/stopPct，与 #824 同一口径。
+  // 指纹带预测值（见 alertFingerprint 的 #834 口径，沿 #425/#814 用量
+  // 突增/增速带值口径）：清掉后预测值变化是新指纹、可重新出现，同一
+  // 预测值指纹不变、不重复推。
+  {
+    const fc = computeUsageForecast(usage);
+    for (const f of fc.members) {
+      if (!f || typeof f.forecast !== "number") continue;
+      if (!(f.ratePerHour > 0)) continue;
+      if (!f.willHit80 && !f.willHit95) continue;
+      const is95 = f.willHit95;
+      const line = is95 ? fc.stopPct : fc.warnPct;
+      alerts.push({ level: is95 ? "critical" : "warning", kind: "usage-forecast",
+        agent: f.member, forecastPct: f.forecast, ratePerHour: f.ratePerHour,
+        hoursToReset: f.hoursToReset, reset: f.reset,
+        title: `成员 ${f.member} 按当前增速，重置前用量预计到 ${f.forecast}%，将触 ${line}% 线`,
+        detail: `当前 ${f.current}%，增速 ${f.ratePerHour}%/小时，重置 ${f.reset || "未知"}（约 ${f.hoursToReset} 小时后）；预测值 ${f.forecast}% 已触 ${line}% 线`,
+        at: null });
+    }
   }
   // 任务 #351：用量突增——usage.json 的 history 里，任一成员最新记录点较上
   // 一记录点上涨超 10 个百分点时报一条 warning（kind 用量突增，含成员名、

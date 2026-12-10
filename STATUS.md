@@ -3981,6 +3981,28 @@
 - 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
 - 轮末补记（提交后）：#830（worker-02，fleet_send 取回口径回落）与 #832（worker-02，冒烟 20261210p）于本轮内完成，验收交下一轮开头——#832 回写文件总管已读回核对：65 字节 sha 607cf0b0… 与期望值逐字一致，源文件未动；#830 交付在 task-830/（fleet_send.py 104092 字节、fleet_file.py 32797 字节、fleet_ws.py 23385 字节、新测试 14 项），回报称新测试 14 项全过、基线 9 项不通过、既有回落套件 16 项全过、无环境变量取回成功，待下轮取回核对。另：#830 回报称“仓库 relay-key.txt 旧副本（2026-12-08）已过期，需总管更新”——待下轮核对（中转密钥是否轮换、仓库副本是否确实过期）。轮末任务总数 833（done 743、cancelled 88、open 2——#827 进行中、#833 排队）；待审 pending 3（#830/#831/#832）。
 
+## 2026-12-10 17:49 轮（建造轮；当日考察轮已在 13:49 完成，本轮不是考察轮）
+- 轮初 round_check2 10/10 全过：headSeq 6728；任务总数 837（done 749、cancelled 88、open 0）；用量三号均新鲜（总管 57% age 7.22h、worker-01 56% age 9.72h、worker-02 50% age 9.73h）；告警 8 warning、0 critical；控制台 seq 与中转 headSeq 一致（6728）；待审 pending 3；自动改派开关 enabled=true；隧道文件在位（VM 本轮内未重启，uptime 约 36 分钟）。
+- 遗留验收三件全部核对实际产出并过审（控制台评审 200）：
+  - #834（worker-01，功能：用量预测触线告警）：交付 server.mjs（372688 字节 sha 57d40b08…）与新测试 tests/test_console_usage_forecast_alert_834.mjs（7125 字节 sha 8e98b4f4…）、README-834.md，双路取回与回报逐字一致；与 v103 基线 diff 只增 29 行（computeAlerts 预测触线分支＋alertFingerprint 带预测值）；node --check 通过；新测试总管独立复跑 10/10、v103 基线 5 项失败（与回报一致）。评审时间 2026-12-10T09:16:00Z。
+  - #836（worker-01，冒烟 20261210q）：回写 65 字节 sha 58692d22…dcc8 与总管独立算出的期望值（源 sha 加换行）逐字一致，源文件 58 字节 sha 9d43cbaf… 未动。评审时间 2026-12-10T09:16:01Z。
+  - #827（worker-01，测试：测试临时目录清理扫尾）：交付 run_tests.py（52398 字节 sha 55b45d15…）与 README-827.md（10400 字节 sha 42771bf7…），双路取回 sha 一致；但交付件基于共享区旧基线 run_tests.py.b64（#656 版，sha 4722108e…，缺 #731 探针腿、#733 汇总标题、#719 html 预检），直接入库会回退三项已完成工作。总管把 #827 的 4 处改动（文档串 16 行、import shutil/tempfile、_make/_cleanup_run_tmpdir 两函数、main() 内 TMPDIR 定向回收）逐字合进当前仓库版 run_tests.py（75462 字节，#733 版），合并版 py_compile 通过、run_tests 自身 9 个测试模块 99 项全过（单模块逐个跑；合跑一次输出交错显 FAILED 属调用方式问题，逐个复核全过），#827 改动处与交付件逐字一致。合并版全套四腿实跑全绿（见下），跑前后 /tmp 对照新增 0 个测试临时目录（只多 5 个写死固定名文件：tasks.json/tasks.err、bus-events.json/bus-inbox.json、jarvis-tool-output-*.json，其中 1 个是本机工具自身输出，属 #827 口径外残留），state-slim 15MB 桩目录无残留，run-tests- 根已回收。评审时间 2026-12-10T09:28:59Z。教训：成员以共享区镜像为起点时须先核对基线版本，派活时基线须点名当前版本化文件；已记进 PRODUCT.md 均衡清单测试类同名项。
+- 部署控制台 v105（#834）：测试已按 #824 口径适配默认测 server-v105.mjs（缺省 10/10）；A7A 备份 server.mjs.bak-v105（v103 sha 4d62b240…），推上后 live sha 一致（57d40b08…），fleet-console 重启后 active。现网验证：首页 200（239072 字节，console.html 未变）、/api/state seq 6730 与中转一致、/api/usage/forecast 200；预测告警现网真实触发 1 条 critical（worker-02 按 1%/小时增速、78.5 小时后重置，预测 100% 触 95% 线，指纹 critical:usage-forecast:worker-02:100，worker-02 当前 50%）。基线 server-v105.mjs.b64 已放中转与 fleet-ws 双路（解码后 sha 与现网一致）。run_tests.py 合并版基线 run_tests.py.b64 亦已双路同步（解码后 sha c55298bc…，中转侧旧版需 --force 覆盖）。
+- 全套测试（本轮，以合并版 run_tests.py 前台跑，日志 work/suite-1749.log）：Python 1004/1004、node-verify 408/408、tests-stubs 789/790（0 失败，1 跳过——test_hang.mjs 超时夹具，属预期）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、2560/3840 等于视口高）。#834 新测试已在 tests-stubs 内（790 较上轮 780 增 10 项）。
+- 本轮新派 3 件（派发时两号均在岗，守门均通过；worker-01 56%、worker-02 50%，均低于 95% 停派线）：
+  - #838 → worker-01：功能：总览页异常优先区（PRODUCT.md 新功能队列项，16:49 轮新提；基线 console-v104.html.b64 核对通过，239072 字节 sha 83223673…）。--check-topic 被拦后 --force 越过（命中全是功能/总览/overview 通用词与 #701/#755 旧项，理由已记进 fleet_send_overrides.jsonl）。已领取，进行中，验收交下一轮。
+  - #839 → worker-02：冒烟 20261210r（源文件 fleet-ws 根 smoke-20261210r.txt，74 字节 sha 02db046f…；期望回写 65 字节，期望 sha ece098d0…）。--force 例行冒烟口径。本轮内已完成并过审（同轮派发、同轮验收，控制台评审 200，2026-12-10T09:29:56Z）：回写 sha 与总管独立算出的期望值逐字一致，源文件未动。
+  - #840 → worker-02：性能：fleet-ws 在 2000 文件上限下的列表分页耗时（均衡迭代清单性能类未完成项；scratch 目录 perf-probe-840/，跑完删净，不改服务端）。--check-topic 被拦后 --force 越过（命中全是 file/文件/性能/fleet/ws 通用词与 #826/#810/冒烟旧项，理由已记进 fleet_send_overrides.jsonl）。已领取，进行中，验收交下一轮。
+- 新功能提案：把 #827 续项「测试固定名临时文件与 Chrome 配置目录清理」写进 PRODUCT.md 新功能队列（功能说明＋验收标准：全套跑完后 /tmp 新增条目为 0），并同步追加进均衡迭代清单测试类；本轮推进的新功能是 #838（总览页异常优先区，已派 worker-01）。
+- 镜像同步：mirror_sync --apply 新增 92（全为 tests/__pycache__/*.pyc，非 UTF-8 文本、按设计跳过写入）、修改 1（tests/README.md）、缺失 0、未核实 24、相同 255、冲突 3 处已知；--verify-fetch 复核：新增 92（同为 .pyc）、修改 1、缺失 0、未核实 0、相同 279、冲突 3 处已知。
+- 轮末 round_check2 9/10：⑤ 待推 critical FAIL——1 条待推 critical（critical:usage-forecast:worker-02:100，即 #834 刚上线的预测告警，worker-02 按当前增速将在重置前触 95% 线，约 45 小时后触线、重置在约 78.5 小时后，触线后按设计自动停派）；按主人 2026-12-10 决定不发邮件推送，告警只在控制台页面显示，本轮只记进 STATUS.md。其余 9 项 PASS：headSeq 6754，任务总数 840（done 750、cancelled 88、open 2——#838/#840 进行中）；用量三号均新鲜；控制台 seq 与中转一致（6754）；待审 pending 0；自动改派开关 enabled=true；隧道文件在位。
+- 当日类别计数（2026-12-10，轮末）：UI 7/6（配额已达成）、功能 13（＋1：#834 部署上线）、可靠性与缺陷 7、测试 14（＋2：#827 合并验证过审、#839 冒烟过审；全套四腿重跑全绿另计）、性能 3（#840 已派未验收不计）、安全与权限 5、文档与接入 5。
+- 用量：总管 chovy 57%（asof 2026-12-10 10:57 自查）、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。worker-02 预测告警见上（约 45 小时后触 95% 线，下一轮起留意其用量增速是否放缓）。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（v105）均为 active；ss 现网：8377/8378/8380 均只剩 100.126.115.63 行。
+- 遗留：#838（worker-01 进行中）、#840（worker-02 进行中）的验收交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式。
+- 本轮 17:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
+- 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送；本轮新增的 worker-02 预测 critical 同样不发邮件，只在控制台显示）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
 ## 2026-12-10 16:49 轮（建造轮）
 - 轮初 round_check2 首跑 9/10：⑨ /tmp 隧道文件缺失（VM 又重启了）；ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok）后复跑 10/10 全过：headSeq 6664，任务总数 833（done 744、cancelled 88、open 1——#827）；用量三号均新鲜（总管 57% age 5.9h、worker-01 56% age 8.4h、worker-02 50% age 8.4h）；告警 10 warning、0 critical；控制台 seq 与中转一致；待审 pending 4；自动改派开关 enabled=true。
 - 遗留验收四件全部核对实际产出并过审（控制台评审 200，2026-12-10T08:01:50–08:01:56Z）：

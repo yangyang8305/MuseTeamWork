@@ -139,6 +139,22 @@ console-ui-706.html／console-v80.html 缺失时旧预检放行、套件跑
 试头注里点名或同目录读文件（无 "../"），故另扫一遍——注释行里
 出现的裸 .html 文件名、代码行里读文件上下文中的 .html 引用都认，
 同目录解析；URL、模板占位符、import 行不认。
+
+临时目录统一回收（任务 #827）：全套测试在 /tmp 留下的 mkdtemp 临时目录
+（.mjs 的 fs.mkdtempSync 与 .py 的 tempfile.mkdtemp，共 62 处泄漏点，
+各用不同前缀；另有 verify/ 的 1 处）不逐文件补 after()，改为套件级
+统一回收：main() 启动时在系统临时目录下建一个专用根目录
+run-tests-XXXXXX，把 TMPDIR 指向它（Node 的 os.tmpdir() 与 Python
+的 tempfile 都认 TMPDIR），全部子进程的临时目录都落进该根目录；
+全套跑完（无论成败）整个删掉，/tmp 不再新增测试临时目录，且只删
+自己的子树，不动其他进程的 /tmp 文件。15MB 桩文件目录
+（test_console_state_slim.mjs）同样落进该根目录，随整树回收；该文件
+自带的 after() 清理保留不动。写死 /tmp 的固定名文件（如
+/tmp/webgl-policy-*.txt、console-ui-*.cdp.html，共 5 个文件）不受
+TMPDIR 影响：它们是固定名、每轮覆盖、不累积，不在本次清理范围内；
+单文件直接跑（node --test / python -m unittest）时仍走 /tmp，
+不在本次口径内。只改本文件的 main() 与新增两个小函数，不改计数
+口径、套件行为与预检逻辑。
 """
 
 import argparse
@@ -146,8 +162,10 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -1514,6 +1532,22 @@ def run_all(selected, root, summary_path, file_filter=None,
     return aggregate
 
 
+# ---- 临时目录统一回收（任务 #827） ----
+# 全部子进程的临时目录都落进本次运行的专用根目录；全套跑完整个删掉。
+RUN_TMPDIR_PREFIX = "run-tests-"
+
+
+def _make_run_tmpdir():
+    """建本次运行的临时目录根（在系统临时目录下），返回绝对路径。"""
+    return tempfile.mkdtemp(prefix=RUN_TMPDIR_PREFIX)
+
+
+def _cleanup_run_tmpdir(path):
+    """删本次运行的临时目录根；返回 True 表示已删干净。"""
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.exists(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Run the repo test suites and append one summary "
@@ -1572,10 +1606,30 @@ def main(argv=None):
             "run_tests: 夹具预检失败：%d 个问题，套件未启动\n"
             % len(problems))
         return 2
-    return run_all(args.only, root, summary_path, args.file,
-                   timeout=timeout, file_timeout=args.file_timeout,
-                   workers=args.workers,
-                   probe_timeout=args.probe_timeout)
+    # 临时目录统一回收（任务 #827）：建专用根目录并把 TMPDIR 指向它，
+    # 全部子进程的临时目录都落进该根目录；全套跑完（无论成败）整个删掉。
+    # 回收失败只告警，不改汇总退出码（退出码只反映测试结果）。
+    run_tmpdir = _make_run_tmpdir()
+    old_tmpdir = os.environ.get("TMPDIR")
+    os.environ["TMPDIR"] = run_tmpdir
+    print("run_tests: 临时目录根 %s（TMPDIR 定向；全套结束回收）"
+          % run_tmpdir)
+    try:
+        code = run_all(args.only, root, summary_path, args.file,
+                       timeout=timeout, file_timeout=args.file_timeout,
+                       workers=args.workers,
+                       probe_timeout=args.probe_timeout)
+    finally:
+        if old_tmpdir is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = old_tmpdir
+        if _cleanup_run_tmpdir(run_tmpdir):
+            print("run_tests: 临时目录根已回收：%s" % run_tmpdir)
+        else:
+            sys.stderr.write("run_tests: 警告：临时目录根未删干净：%s\n"
+                             % run_tmpdir)
+    return code
 
 
 if __name__ == "__main__":
