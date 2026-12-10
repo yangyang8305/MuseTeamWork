@@ -9,6 +9,10 @@ Replaces the inner loop of watch.sh. Behaviour:
 - Writes the wait response plus an "autoClaimed" list into last-event.json,
   then exits 10. No events for ~55 minutes: exits 0. Network errors:
   waits 5 s and retries.
+- Heartbeats carry lockPid / lockRejected (single-instance holder pid
+  and the cross-process cumulative count of rejected second instances,
+  kept in "<lock file>.rejected"); numbers or null only, and a failed
+  heartbeat never interrupts watching.
 
 Credentials: workspace key is read from the file named by env BUS_KEY_FILE
 (default ./relay-key.txt) or from env BUS_KEY. The agent token is read
@@ -31,6 +35,10 @@ SEQ_FILE = os.path.join(HERE, "seq.txt")
 EVENT_FILE = os.path.join(HERE, "last-event.json")
 HOLD_SECONDS = 3300  # ~55 minutes
 LOCK_FILE = os.environ.get("WATCH_LOCK_FILE", os.path.join(HERE, "watch2.lock"))
+# Cumulative count of rejected second instances, kept beside the lock so
+# it survives across processes (task #862). Override with
+# WATCH_LOCK_REJECTED_FILE; default is "<lock file>.rejected".
+REJECTED_FILE = os.environ.get("WATCH_LOCK_REJECTED_FILE") or None
 
 
 def read_secret(env_name, file_env, default_file):
@@ -115,6 +123,101 @@ def auto_claim():
 
 
 _lock_fd = None  # kept open for the process lifetime; flock dies with it
+_lock_path = None  # path of the lock this process holds, if any
+
+
+def _rejected_path(lock_path=None):
+    """Counter file beside the lock. An explicit lock path derives its
+    own counter (tests / alternate locks stay isolated); otherwise the
+    env override wins over the default beside LOCK_FILE."""
+    if lock_path:
+        return lock_path + ".rejected"
+    if REJECTED_FILE:
+        return REJECTED_FILE
+    return LOCK_FILE + ".rejected"
+
+
+def read_lock_rejected(lock_path=None):
+    """Cumulative rejected-second-instance count, or None when there is
+    no readable counter (missing/corrupt) -- unknown, never an error."""
+    try:
+        with open(_rejected_path(lock_path)) as f:
+            return max(0, int(f.read().strip()))
+    except Exception:
+        return None
+
+
+def increment_lock_rejected(lock_path=None):
+    """Add one to the cross-process rejected counter; return the new
+    count, or None on any failure. The read-modify-write runs under an
+    flock on the counter file so concurrent second instances cannot
+    lose increments. Failure here must never affect watching."""
+    try:
+        fd = os.open(_rejected_path(lock_path),
+                     os.O_CREAT | os.O_RDWR, 0o644)
+    except Exception:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            raw = os.read(fd, 64).decode().strip()
+            count = max(0, int(raw)) if raw else 0
+        except Exception:
+            count = 0
+        count += 1
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, ("%d\n" % count).encode())
+        return count
+    except Exception:
+        return None
+    finally:
+        try:
+            os.close(fd)  # closing releases the counter flock
+        except Exception:
+            pass
+
+
+def lock_status(lock_path=None):
+    """Single-instance state for the heartbeat: numbers only, no paths
+    or credentials. lockPid is this process when it holds the lock,
+    else the pid recorded in the lock file, else None (unknown).
+    lockRejected is the cumulative counter; with a known holder but no
+    counter file yet it is 0, with no lock information at all it is
+    None (unknown). Never raises."""
+    path = lock_path or _lock_path or LOCK_FILE
+    pid = None
+    if _lock_fd is not None and (lock_path is None or lock_path == _lock_path):
+        pid = os.getpid()
+    else:
+        try:
+            with open(path) as f:
+                pid = int(f.read().strip())
+            if pid <= 0:
+                pid = None
+        except Exception:
+            pid = None
+    rejected = read_lock_rejected(lock_path)
+    if rejected is None and pid is not None:
+        rejected = 0
+    return {"lockPid": pid, "lockRejected": rejected}
+
+
+def send_heartbeat():
+    """bus_heartbeat with lockPid/lockRejected attached (task #862).
+    Extra fields are plain numbers or null, so an older relay that
+    ignores unknown fields is unaffected; any heartbeat failure is
+    swallowed (returns False) and never kills the watch loop."""
+    args = {"agent": AGENT, "token": TOKEN}
+    try:
+        args.update(lock_status())
+    except Exception:
+        args.update({"lockPid": None, "lockRejected": None})
+    try:
+        mcp_call("bus_heartbeat", args, timeout=10)
+        return True
+    except Exception:
+        return False
 
 
 def acquire_single_instance_lock(path=None):
@@ -124,16 +227,20 @@ def acquire_single_instance_lock(path=None):
     a leftover lock file with a stale pid never blocks a new instance.
     The file itself is never unlinked (unlinking would race a waiter that
     already opened it)."""
-    global _lock_fd
+    global _lock_fd, _lock_path
     fd = os.open(path or LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
+        # Count the rejection cross-process for the holder's heartbeat;
+        # a counter write failure must not change this exit path.
+        increment_lock_rejected(path)
         return None
     os.ftruncate(fd, 0)
     os.write(fd, ("%d\n" % os.getpid()).encode())
     _lock_fd = fd
+    _lock_path = path or LOCK_FILE
     return fd
 
 
@@ -158,10 +265,7 @@ def main():
         # Script-side heartbeat every ~4 minutes while holding, so the
         # coordinator sees real presence instead of inferring it.
         if time.time() - last_beat > 240:
-            try:
-                mcp_call("bus_heartbeat", {"agent": AGENT, "token": TOKEN}, timeout=10)
-            except Exception:
-                pass
+            send_heartbeat()  # failure inside is swallowed, never fatal
             last_beat = time.time()
         try:
             resp = http_get(f"{BASE}/api/wait?agent={AGENT}&timeout=55&sinceSeq={seq}", timeout=70)
