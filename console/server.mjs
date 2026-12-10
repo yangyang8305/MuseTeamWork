@@ -1,3 +1,9 @@
+// 任务 #852：控制台工作区浏览器分页与 ETag 缓存（见 GET /api/ws 与
+//   parseWsPageParams、wsListEtag、ifNoneMatchMatches）。带 limit/offset
+//   时返回 {items,total,limit,offset}（limit 缺省 200、offset 缺省 0，
+//   非法参数回 400）；不带分页参数保持现行全量数组形态兼容旧调用。
+//   两种形态都带强 ETag（基于目录全量条目哈希，目录变化即变），
+//   If-None-Match 命中回 304 空正文。只改工作区列表链路；不部署。
 // 任务 #762：控制台任务批量操作（见 POST /api/tasks/bulk 与 reassignTaskOne、
 //   cancelTaskOne）。入参 {ids, action, assignee?, reason?, by}：action=cancel
 //   逐个取消并记审计 task.bulk-cancelled，action=reassign 逐个改派并记审计
@@ -1886,6 +1892,35 @@ function wsList(rel) {
              size: e.isFile() && st ? st.size : null,
              mtime: st ? st.mtime.toISOString() : null };
   }).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+}
+// 任务 #852：/api/ws 分页参数解析。limit/offset 都不带返回 null（全量
+// 数组兼容形态）；带任一则分页，limit 缺省 200、offset 缺省 0。只接受
+// 十进制非负整数字面量（limit 还须 >=1），小数/负数/非数字/空串一律
+// {error:true} 由路由回 400，不静默忽略。
+function parseWsPageParams(searchParams) {
+  const hasLimit = searchParams.has("limit");
+  const hasOffset = searchParams.has("offset");
+  if (!hasLimit && !hasOffset) return null;
+  const parse = (raw) => (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null);
+  const limit = hasLimit ? parse(searchParams.get("limit")) : 200;
+  const offset = hasOffset ? parse(searchParams.get("offset")) : 0;
+  if (limit === null || limit < 1 || offset === null) return { error: true };
+  return { limit, offset };
+}
+// 任务 #852：/api/ws 强 ETag。哈希输入含目录、全量条目（name/type/size/
+// mtime）与分页形态：目录里任何条目增删改（哪怕不在当前页）ETag 都变，
+// 不同页/不同形态互不冒充。返回带引号的强 ETag 字面量。
+function wsListEtag(dir, items, page) {
+  const key = JSON.stringify([dir || "", page ? [page.limit, page.offset] : null, items]);
+  return '"' + crypto.createHash("sha256").update(key, "utf8").digest("hex") + '"';
+}
+// 任务 #852：If-None-Match 匹配（支持 *、逗号列表与 W/ 弱前缀）。
+function ifNoneMatchMatches(header, etag) {
+  if (!header) return false;
+  return String(header).split(",").some((part) => {
+    const v = part.trim().replace(/^W\//, "");
+    return v === "*" || v === etag;
+  });
 }
 const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
   ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -6273,10 +6308,30 @@ async function cancelTaskOne(id, by) {
     return;
   }
   if (url.pathname === "/api/ws") {
-    const items = wsList(url.searchParams.get("dir") || "");
+    // 任务 #852：分页 + ETag。不带 limit/offset 保持全量数组；带任一
+    // 返回 {items,total,limit,offset} 切片（offset 越界回空 items、
+    // total 照常）；非法分页参数 400。ETag 两种形态都带，
+    // If-None-Match 未变回 304 空正文。
+    const page = parseWsPageParams(url.searchParams);
+    if (page && page.error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end('{"error":"bad limit/offset"}');
+    }
+    const dir = url.searchParams.get("dir") || "";
+    const items = wsList(dir);
     if (!items) { res.writeHead(404); return res.end('{"error":"no dir"}'); }
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(items));
+    const etag = wsListEtag(dir, items, page);
+    if ((req.method === "GET" || req.method === "HEAD") &&
+        ifNoneMatchMatches(req.headers["if-none-match"], etag)) {
+      res.writeHead(304, { ETag: etag });
+      return res.end();
+    }
+    const body = page
+      ? { items: items.slice(page.offset, page.offset + page.limit),
+          total: items.length, limit: page.limit, offset: page.offset }
+      : items;
+    res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
+    return res.end(JSON.stringify(body));
   }
   // 共享工作区用量（任务 #277）：GET /api/ws/usage，见 wsUsage。
   if (url.pathname === "/api/ws/usage" && req.method === "GET") {
@@ -6416,6 +6471,9 @@ export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT
 // 任务 #826：导出缩略图纯函数与缓存入口供 tests/test_console_outputs_thumb_826.mjs 断言。
 export { THUMB_MAX_WIDTH, THUMB_CACHE_DIR, thumbKeyFor, decodePng, encodePng,
   pngThumbnail, getThumbnail, clearThumbCache, thumbCacheStats };
+// 任务 #852：导出工作区列表分页/ETag 纯函数供
+// tests/test_console_ws_pagination_etag_852.mjs 断言。
+export { parseWsPageParams, wsListEtag, ifNoneMatchMatches };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

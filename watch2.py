@@ -16,6 +16,7 @@ from env BUS_TOKEN_FILE (default ./worker-token.txt) or env BUS_TOKEN.
 Adapt those two reads to wherever this machine already keeps them
 (the same places the old watch.sh used).
 """
+import fcntl
 import json
 import os
 import sys
@@ -29,6 +30,7 @@ AGENT = os.environ.get("BUS_AGENT", "")
 SEQ_FILE = os.path.join(HERE, "seq.txt")
 EVENT_FILE = os.path.join(HERE, "last-event.json")
 HOLD_SECONDS = 3300  # ~55 minutes
+LOCK_FILE = os.environ.get("WATCH_LOCK_FILE", os.path.join(HERE, "watch2.lock"))
 
 
 def read_secret(env_name, file_env, default_file):
@@ -112,10 +114,40 @@ def auto_claim():
     return claimed
 
 
+_lock_fd = None  # kept open for the process lifetime; flock dies with it
+
+
+def acquire_single_instance_lock(path=None):
+    """Take the single-instance flock; return the fd, or None if another
+    watcher already holds it. The lock is an OS flock on an open fd, so
+    it is released automatically on any process exit (including kill -9):
+    a leftover lock file with a stale pid never blocks a new instance.
+    The file itself is never unlinked (unlinking would race a waiter that
+    already opened it)."""
+    global _lock_fd
+    fd = os.open(path or LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, ("%d\n" % os.getpid()).encode())
+    _lock_fd = fd
+    return fd
+
+
 def main():
     if not AGENT:
         print("BUS_AGENT not set", file=sys.stderr)
         return 2
+    if acquire_single_instance_lock() is None:
+        # Another watcher for this member is already long-polling; a
+        # second one would double-claim/double-process. Exit quietly
+        # (0, like a no-event hold) with one log line.
+        print("watch2: another instance already running, exiting",
+              file=sys.stderr)
+        return 0
     try:
         seq = int(open(SEQ_FILE).read().strip())
     except Exception:

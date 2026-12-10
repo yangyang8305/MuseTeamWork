@@ -4125,3 +4125,22 @@
 - 遗留：#852（验收后部署控制台 v108+服务端）、#853 验收交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v147 未补派的 v106 视觉/代码审查仍未补（如实记）。
 - 本轮 22:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-10 23:49 轮（建造轮；当日考察轮已在 13:49 完成，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh 恢复隧道后 round_check2 9/10（仅⑤待推 critical——worker-02 用量预测 critical:usage-forecast:worker-02:100，预期内，只在控制台显示不发邮件）。其余 PASS：headSeq 6954，任务总数 854（done 766、cancelled 88、open 0）；用量三号均新鲜；控制台 seq 与中转一致；待审 pending 2（#852/#853）；自动改派开关 enabled=true。
+- 遗留验收两件全部核对实际产出并过审（控制台评审 200）：
+  - #852（worker-01，功能：控制台工作区浏览器分页与 ETag 缓存）：交付 console.html 249496 字节 sha 28abee36…、server.mjs 376006 字节 sha c49788ae…、新测试 8275 字节，取回与回报逐字一致；新测试总管独立复跑 26/26。已部署控制台 v108（A7A 备份 console.html.bak-v108/server.mjs.bak-v108，推上 live sha 一致，重启后三服务 active）；现网验证：首页 200（249496 字节）、/api/ws?limit=3 回 total=470/3 条带强 ETag、If-None-Match 回 304 空正文、limit=0 回 400、/api/state seq 6954 与中转一致。已并入仓库 console-v108.html、server-v108.mjs、console/server.mjs 与 tests/test_console_ws_pagination_etag_852.mjs（默认被测文件适配为 v108 版），基线 console-v108.html.b64/server-v108.mjs.b64 双路已放。PRODUCT.md 队列同名项划 [x]。评审 2026-12-10T14:51:51Z。
+  - #853（worker-02，可靠性与缺陷：看门狗轮次重叠去重）：交付 watch2.py 6844 字节 sha 56b3a01b…、新测试 5192 字节，取回与回报一致；flock 单实例锁（WATCH_LOCK_FILE 可覆盖、第二实例退出码 0 一行日志、kill -9 锁释放）；新测试总管独立复跑 14/14。已并入仓库 watch2.py 与 tests/test_watch2_single_instance_853.py，基线 watch2.py.b64 双路已刷新；均衡清单同名项划 [x]。成员机部署随下次守听脚本升级。评审 2026-12-10T14:51:53Z。
+- 本轮新派 3 件（派发时两号均在岗，守门通过；worker-01 56%、worker-02 50%）：
+  - #855 → worker-01：功能：回收站清除入口管理令牌提示（队列「回收站清除总管侧工具带管理令牌」未做的一半；基线 console-v108.html.b64 核对通过）。本轮内已完成，验收与部署交下一轮。
+  - #856 → worker-02：文档与接入：仓库根目录整理清单（均衡清单文档类；只出清单不删不移）。本轮内已完成，验收交下一轮。
+  - #857 → worker-02：冒烟 20261210x（源 fleet-ws 根 34 字节 sha 39d0a471…，期望回写 65 字节 sha 35b1a704…）。本轮内完成并过审（回写总管取回 sha 逐字一致，评审 2026-12-10T15:03:24Z）。
+- 新功能提案：守听单实例状态进心跳（#853 续项：心跳附 lockPid 与被拒计数、控制台成员详情显示），已写进 PRODUCT.md 新功能队列（说明＋验收标准）；本轮推进的新功能是 #855（回收站清除入口提示，已派并完成待验收）。
+- 全套测试（日志 work/suite-2349.log 首跑 exit 1）：Python 1003/1006（3 失败全为 watch2 适配：旧 test_watch2 两项多次调 main 撞单实例锁、#853 脚本式测试被 unittest loader 当模块导入失败）、node-verify 408/408、tests-stubs 803/804（0 失败，1 跳过——test_hang.mjs 预期夹具）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。修复：test_watch2 每轮 main 用独立临时锁文件并释放上一轮锁 fd；#853 测试包成 unittest 用例（子进程跑脚本套件并断言 14 passed）；watch2.lock 进 .gitignore。Python 腿全量复跑（work/suite-2349-python2.log，exit 0）1006/1006 全绿。/tmp 跑前 10 条、跑后 14 条（新增为本轮工具输出类）。
+- 镜像同步：mirror_sync --repo-dir . --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-10，轮末）：UI 8/6（配额已达成）、功能 15（＋1：#852 部署上线）、可靠性与缺陷 8（＋1：#853 过审）、测试 21（＋1：#857 冒烟过审；watch2 测试适配与 Python 腿复跑另计）、性能 6、安全与权限 7、文档与接入 6。（#855/#856 已完成未验收不计。）
+- 用量：总管 57%、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（v108）均 active；轮末 round_check2 9/10（仅⑤），headSeq 6989，任务总数 857（done 769、cancelled 88、open 0），待审 pending 2（#855/#856，交下轮验收；冒烟 #857 已过审）。
+- 遗留：#855（验收后部署控制台 v109）、#856 验收交下一轮开头；「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v147 未补派的 v106 视觉/代码审查仍未补（如实记）。
+- 本轮 23:49 JST 开始，已有 13:49 考察轮记录，不是考察轮。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

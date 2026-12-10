@@ -223,7 +223,12 @@ class HeartbeatAndMainTests(unittest.TestCase):
         if events is None:
             events = [{"seq": 8, "type": "test"}]
         http_resp = {"headSeq": 8, "events": events}
+        # #853 单实例锁：每轮 main 用独立临时锁文件，并释放上一轮的锁 fd
+        if getattr(watch2, "_lock_fd", None) is not None:
+            os.close(watch2._lock_fd); watch2._lock_fd = None
         patches = [
+            mock.patch.object(watch2, "LOCK_FILE",
+                              os.path.join(self.tmp.name, "watch2.lock")),
             mock.patch.object(watch2, "SEQ_FILE", self.seq_file),
             mock.patch.object(watch2, "EVENT_FILE", self.event_file),
             mock.patch.object(watch2, "mcp_call", fake),
