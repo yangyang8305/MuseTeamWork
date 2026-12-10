@@ -166,7 +166,9 @@ test("内容变化后 ETag 变化且缓存失效（新 gzip 解压为新内容�
 test("文件缺失回 404 不崩", () => {
   assert.equal(typeof serveHomeHtml, "function", "serveHomeHtml 未导出");
   const res = mockRes();
-  serveHomeHtml({ method: "GET", headers: {} }, res, path.join(tmp, "nope.html"));
+  // 故意指向不存在的文件验 404；文件名不带 .html 后缀，避免 run_tests
+  // 夹具预检把这个故意缺失的名字当成缺夹具拦下整套（2026-12-11 06:49 轮）。
+  serveHomeHtml({ method: "GET", headers: {} }, res, path.join(tmp, "nope-missing-home"));
   assert.equal(res.status, 404);
 });
 

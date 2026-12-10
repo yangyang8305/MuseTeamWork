@@ -4251,3 +4251,19 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v115 / server v109）均 active；轮末任务总数 875，待审 pending 0。
 - 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 06:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh 首跑 FAIL（组网代理 CONNECT 被关，proxy closed connection；无凭证与带凭证 CONNECT 均空响应，A7A 三端口均不可达），约两分钟后重试 PASS（ssh ok，ghostbus active）。round_check2 9/10（仅⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7201，任务总数 875（done 787、cancelled 88、open 0），待审 pending 0，控制台 seq 与中转一致，自动改派 enabled=true。交付清单审计：v157 各项有证据，v106 视觉/代码审查补派仍未补（如实记）。
+- 数据路径核查（派活前）：中转 bus_agents 成员记录不含 lockPid/lockRejected，心跳附加字段未被中转存下——「守听单实例状态进心跳」控制台显示一半与「守听被拒计数异常告警」缺数据源，已在 PRODUCT.md 该项下记明须先定数据路径再派，本轮改选可落地项。
+- 本轮新派 3 件（两号在岗，守门通过；worker-01 56%、worker-02 50%），本轮内全部完成、核对实际产出、部署/入库并过审（评审 200）：
+  - #876 → worker-01 功能：看板叙事摘要（均衡清单功能类，基线 console-v115 核对通过）：交付 console.html 260582 字节 sha c3b8312c… 与回报一致，diff +51/-0 只动看板页叙事处（CSS 2 行、页顶 1 行、纯函数 46 行、接线 2 行）；新测试总管独立复跑 26/26、v115 基线 2/24。已部署控制台 v116（A7A 备份 console.html.bak-v116 为 v115，原子替换，三服务 active）；现网首页 260582 字节含 board-narrative，按 /api/state 复算叙事「今日已完成至少 20 件，无卡住项，3 件待审」与页面口径一致。仓库 console-v116.html、console/console.html、tests/test_console_board_narrative_876.mjs 入库（测试缺省路径改指 v116），基线 console-v116.html.b64 双路已放。均衡清单「看板叙事摘要」划 [x]。
+  - #877 → worker-02 可靠性与缺陷：中转数据体积监控脚本（均衡清单可靠性类）：交付 relay_volume_check.py 11628 字节 sha d1b370c7… 与回报一致，阈值 tasks 1750/3500、seq 14402/28804，退出码 0/1/2/3/4，--history JSONL；新测试总管独立复跑 19/19，现网实跑 seq 7219/total 878 level ok 退出 0、--tasks-warn 100 退出 1。脚本与测试已入库；均衡清单该项监控一半完成、归档常态化未做，不划。（派发首次调用传输断连，读回确认未建任务后重试成功，无重复。）
+  - #878 → worker-01 冒烟 20261211g：源 34 字节 sha e7228f1f…，回写 57 字节 sha 8267b9fb… 总管取回逐字一致，过审。
+- 新功能提案：控制台 /api JSON 响应 gzip 传输（#874 续项），已写进 PRODUCT.md 新功能队列；本轮推进的新功能是已上线的 #876 与入库的 #877。
+- 全套测试（work/suite-0649.log）：首跑未启动——夹具预检误拦 #874 测试故意缺失名 nope.html（05:49 轮只复跑 Python 腿未暴露），已修测试改名 nope-missing-home 并记缺陷清单，单文件 14/14；修后整套 SUITE_EXIT=0：Python 1038/1038、node-verify 408/408、tests-stubs 812/813（0 失败，1 跳过预期夹具）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。注：全套跑在 #876/#877 入库前，新两测试已单独复跑全过，下轮全套计入。/tmp 跑前 8 条、跑后 9 条。
+- 镜像同步：mirror_sync --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-11，轮末）：UI 6/6 达标、功能 5（＋#876）、可靠性与缺陷 2（＋#877）、测试 7（＋#878 冒烟）、性能 1、安全与权限 1、文档与接入 1。
+- 用量：总管 57%、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v116 / server v109）均 active；轮末任务总数 878，待审 pending 0。
+- 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定（见上）；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

@@ -252,6 +252,8 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .board-column__count{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
 .board-column__note{color:var(--text-3);font-weight:400;margin-left:8px}
 .board-column__empty{color:var(--text-3);font-size:14px;padding:8px 0}
+/* 876 看板叙事摘要：页顶一行低权重文本，沿用 text-dim 与既有令牌，不新增卡片/色值 */
+.board-narrative{margin:0 0 8px;font-size:14px;line-height:1.5}
 .task-card{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 12px;margin-bottom:8px;cursor:pointer;background:var(--surface-1);min-width:0}
 .task-card:hover{border-color:var(--accent)}
 .task-card__title{display:flex;align-items:flex-start;gap:8px}
@@ -528,6 +530,7 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
         <div class="page" data-pane="board">
           <div class="board-layout">
             <section class="panel"><h2 class="panel-title">任务看板（点任务看轨迹）</h2>
+              <p class="text-dim board-narrative" id="board-narrative">—</p>
               <div class="toolbar">
                 <span class="text-dim">成员：</span><select id="board-agent"><option value="">全部</option><option value="worker-01">worker-01</option><option value="worker-02">worker-02</option></select>
                 <input type="search" id="board-q" placeholder="搜标题 / 正文">
@@ -1586,7 +1589,55 @@ function boardMeta(t){
 function setBoardHeader(id, label, count, note){
   $(id).innerHTML = esc(label) + '<span class="board-column__count">（' + count + '）</span>' + (note ? '<span class="board-column__note">' + esc(note) + '</span>' : '');
 }
+/* board-narrative-876:start */
+/* 876 看板叙事摘要：只用 /api/state 现有字段实时拼一句，不写死数字。
+   今日完成：done 里 completedAt（缺失用 updatedAt）落在 Asia/Tokyo 当日者；
+   done 只回最近 20 件，若 20 件全为今日完成则只能确证下限，文案用「至少」。
+   卡住：claimed 且 claimedAt 距今超 30 分钟，与 queued 且 createdAt 距今超
+   30 分钟，两类合并计数。待审：优先 state 现成待审字段（review.pending /
+   counts.pendingReview / counts.reviewPending），没有则由 done 的 review
+   字段推导（非 approved/rejected 即待审，与已完成列徽标口径一致）。 */
+function boardTokyoDay(ms){
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
+  const v = {}; for (const x of parts) v[x.type] = x.value;
+  return v.year + '-' + v.month + '-' + v.day;
+}
+function boardNarrativeStats(st, nowMs){
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const done = st && Array.isArray(st.done) ? st.done : [];
+  const queued = st && Array.isArray(st.queued) ? st.queued : [];
+  const claimed = st && Array.isArray(st.claimed) ? st.claimed : [];
+  const today = boardTokyoDay(now);
+  let todayDone = 0;
+  for (const t of done) {
+    const ms = Date.parse((t && (t.completedAt || t.updatedAt)) || '');
+    if (Number.isFinite(ms) && boardTokyoDay(ms) === today) todayDone++;
+  }
+  const todayCapped = done.length >= 20 && todayDone === done.length;
+  const limit = 30 * 60 * 1000;
+  let stuck = 0;
+  for (const t of claimed) { const ms = Date.parse((t && t.claimedAt) || ''); if (Number.isFinite(ms) && now - ms > limit) stuck++; }
+  for (const t of queued) { const ms = Date.parse((t && t.createdAt) || ''); if (Number.isFinite(ms) && now - ms > limit) stuck++; }
+  let pending = null;
+  if (st && st.review && Number.isFinite(st.review.pending)) pending = st.review.pending;
+  else if (st && st.counts && Number.isFinite(st.counts.pendingReview)) pending = st.counts.pendingReview;
+  else if (st && st.counts && Number.isFinite(st.counts.reviewPending)) pending = st.counts.reviewPending;
+  else pending = done.filter(t => t && t.review !== 'approved' && t.review !== 'rejected').length;
+  return { todayDone, todayCapped, stuck, pending };
+}
+function boardNarrativeText(st, nowMs){
+  const n = boardNarrativeStats(st, nowMs);
+  const fmt = x => Number(x).toLocaleString('zh-CN');
+  const donePart = n.todayDone === 0 ? '今日暂无完成'
+    : '今日已完成' + (n.todayCapped ? '至少 ' : ' ') + fmt(n.todayDone) + ' 件';
+  const stuckPart = n.stuck === 0 ? '无卡住项' : fmt(n.stuck) + ' 件卡住超 30 分钟';
+  const pendingPart = n.pending === 0 ? '无待审' : fmt(n.pending) + ' 件待审';
+  return donePart + '，' + stuckPart + '，' + pendingPart + '。';
+}
+/* board-narrative-876:end */
 function renderBoard(){
+  const narrativeEl = $('board-narrative');
+  if (narrativeEl && state) narrativeEl.textContent = boardNarrativeText(state, Date.now());
   if (boardResults !== null) {
     const q = boardResults.filter(t => t.status === 'queued');
     const c = boardResults.filter(t => t.status === 'claimed');
