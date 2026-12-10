@@ -35,6 +35,28 @@ Both helpers take an ``mcp`` callable ``(tool, args) -> dict`` so they
 can be unit-tested against a stub server; in production pass
 ``bus.mcp_call``. No secrets are read, printed or stored here -- the
 caller (bus.py) owns credentials.
+
+Identity (agent / token) -- task #812
+--------------------------------------
+Every call this module makes carries an ``agent`` argument (default
+``"worker-02"``, so existing member callers that pass nothing keep
+behaving exactly as before) and, when one is supplied, a ``token``.
+The caller chooses the identity: a member passes its own name (or
+nothing, for the worker-02 default); the coordinator passes
+``agent="chovy"`` so the file/task is recorded under the coordinator
+(``updatedBy`` == ``"chovy"`` on the relay) instead of under a member.
+The read-back call (``workspace_get_file``) carries the *same* agent
+and token as the put it confirms -- the relay rejects a read-back
+that omits them, so a bare ``{"path": ...}`` read-back cannot confirm
+anything.
+
+``token`` is optional and is only sent when explicitly given. In
+production the ``mcp`` callable injects the caller's token itself
+(``bus.mcp_call`` / ``ws-file.mcp_call`` add ``token`` to every call),
+so callers normally leave ``token=None`` and rely on that injection.
+A caller whose ``mcp`` does *not* inject a token must pass it
+explicitly, otherwise the relay rejects the call for a missing token.
+This module never reads a token from disk and never prints one.
 """
 
 import hashlib
@@ -61,13 +83,19 @@ def _as_bytes(text) -> bytes:
     return text.encode("utf-8") if isinstance(text, str) else bytes(text)
 
 
-def _read_back_state(mcp, path):
+def _read_back_state(mcp, path, agent="worker-02", token=None):
     """Read a file back and classify: 'landed' | 'not_landed' | 'corrupt' | 'unknown'.
 
     Raises the underlying exception when the read-back call itself fails,
     so the caller can retry the confirmation.
+
+    The read-back carries the same ``agent`` (and ``token`` when given)
+    as the put it confirms; the relay requires both.
     """
-    res = mcp("workspace_get_file", {"path": path})
+    args = {"path": path, "agent": agent}
+    if token is not None:
+        args["token"] = token
+    res = mcp("workspace_get_file", args)
     if isinstance(res, dict) and "text" in res:
         return "landed", _as_bytes(res["text"])
     if isinstance(res, dict) and "_raw" in res and "file not found" in str(res["_raw"]):
@@ -75,12 +103,13 @@ def _read_back_state(mcp, path):
     return "unknown", None
 
 
-def confirm_put(mcp, path, data, retries=2, delay_s=CONFIRM_RETRY_DELAY_S):
+def confirm_put(mcp, path, data, retries=2, delay_s=CONFIRM_RETRY_DELAY_S,
+                agent="worker-02", token=None):
     """Read-back confirmation for a put: 'landed' | 'not_landed' | 'corrupt' | 'unknown'."""
     last_exc = None
     for i in range(retries):
         try:
-            state, back = _read_back_state(mcp, path)
+            state, back = _read_back_state(mcp, path, agent=agent, token=token)
             if state == "landed":
                 return "landed" if back == data else "corrupt"
             if state in ("not_landed", "unknown"):
@@ -96,7 +125,8 @@ def confirm_put(mcp, path, data, retries=2, delay_s=CONFIRM_RETRY_DELAY_S):
 
 
 def put_file_verified(mcp, path, text, max_attempts=2, confirm_retries=2,
-                      confirm_delay_s=CONFIRM_RETRY_DELAY_S):
+                      confirm_delay_s=CONFIRM_RETRY_DELAY_S,
+                      agent="worker-02", token=None):
     """Put ``text`` to ``path`` with read-back-confirm retry.
 
     Returns {"path", "bytes", "sha256", "attempts", "outcome",
@@ -104,18 +134,26 @@ def put_file_verified(mcp, path, text, max_attempts=2, confirm_retries=2,
     read-back matches) or "timeout_confirmed" (the put's response was
     lost but the read-back proves the file landed with matching sha).
     Raises ConfirmFailed when the outcome stays undecided.
+
+    ``agent`` selects the identity the file is recorded under
+    (default "worker-02"; pass "chovy" for a coordinator direct put).
+    ``token`` is only sent when given; normally the ``mcp`` callable
+    injects it (see the module docstring).
     """
     data = _as_bytes(text)
     want = sha256_hex(data)
     last_error = None
     for attempt in range(1, max_attempts + 1):
         try:
-            mcp("workspace_put_file", {"agent": "worker-02", "path": path, "text": text})
-            state, back = _read_back_state(mcp, path)
+            put_args = {"agent": agent, "path": path, "text": text}
+            if token is not None:
+                put_args["token"] = token
+            mcp("workspace_put_file", put_args)
+            state, back = _read_back_state(mcp, path, agent=agent, token=token)
             if state == "landed" and back == data:
                 return {"path": path, "bytes": len(data), "sha256": want,
                         "attempts": attempt, "outcome": "created",
-                        "confirmed_by": "read-back"}
+                        "confirmed_by": "read-back", "agent": agent}
             if state == "landed":  # same path, different bytes: do not retry
                 raise ConfirmFailed(
                     f"read-back mismatch for {path}: stored bytes differ from "
@@ -131,14 +169,15 @@ def put_file_verified(mcp, path, text, max_attempts=2, confirm_retries=2,
         # Ambiguous outcome: confirm before deciding anything.
         try:
             status = confirm_put(mcp, path, data, retries=confirm_retries,
-                                 delay_s=confirm_delay_s)
+                                 delay_s=confirm_delay_s,
+                                 agent=agent, token=token)
         except ConfirmFailed:
             raise
         if status == "landed":
             return {"path": path, "bytes": len(data), "sha256": want,
                     "attempts": attempt, "outcome": "timeout_confirmed",
                     "confirmed_by": "read-back",
-                    "dispatch_error": str(last_error)}
+                    "dispatch_error": str(last_error), "agent": agent}
         if status == "corrupt":
             raise ConfirmFailed(
                 f"read-back mismatch for {path} (want sha256 {want[:12]}); "
@@ -194,7 +233,8 @@ def confirm_created_task(mcp, title, assignee, since, now=None):
 
 
 def create_task_verified(mcp, title, body, assignee, since=None,
-                         confirm_retries=2, confirm_delay_s=CONFIRM_RETRY_DELAY_S):
+                         confirm_retries=2, confirm_delay_s=CONFIRM_RETRY_DELAY_S,
+                         agent="worker-02", token=None):
     """Create a task with read-back-confirm on ambiguous failure (#573 pattern).
 
     Returns the create result (outcome "created") or the confirmed task
@@ -202,12 +242,20 @@ def create_task_verified(mcp, title, body, assignee, since=None,
     re-creates: if confirmation finds nothing, raises ConfirmFailed so
     a human checks before any re-dispatch -- a blind re-create would
     duplicate the task if the first create actually landed.
+
+    ``agent`` selects the identity the task is recorded under
+    (default "worker-02"; pass "chovy" for a coordinator dispatch).
+    ``token`` is only sent when given; normally the ``mcp`` callable
+    injects it (see the module docstring).
     """
     from datetime import datetime, timezone
     started = since or datetime.now(timezone.utc)
     try:
-        result = mcp("bus_create_task", {"agent": "worker-02", "title": title,
-                                         "body": body, "assignee": assignee})
+        create_args = {"agent": agent, "title": title,
+                       "body": body, "assignee": assignee}
+        if token is not None:
+            create_args["token"] = token
+        result = mcp("bus_create_task", create_args)
         return {**result, "outcome": "created"}
     except Exception as exc:
         last_error = exc

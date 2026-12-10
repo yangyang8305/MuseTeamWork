@@ -1072,9 +1072,10 @@ function renderTemplateBody(body, vars) {
 // 告警历史与静默（任务 #245）：历史与静默只存控制台目录的两个 json 文件，
 // 不写中转数据文件。指纹与 alert_push.py 一致：level:kind:agent[:taskId]，
 // taskId 从标题里的 #数字取；例外见 alertFingerprint（任务 #425：用量突增
-// 指纹另带起止值 level:kind:agent:from-to；任务 #479：用量接近告警指纹
-// 另带当前 week_pct level:kind:agent:pct；任务 #482：用量到线告警指纹亦然；
-// 任务 #640：共享区文件数配额告警指纹另带当前文件数 level:kind:agent:count）。
+// 指纹另带起止值 level:kind:agent:from-to；任务 #814：用量增速指纹亦带起止值；
+// 任务 #479：用量接近告警指纹另带当前 week_pct level:kind:agent:pct；
+// 任务 #482：用量到线告警指纹亦然；任务 #640：共享区文件数配额告警指纹
+// 另带当前文件数 level:kind:agent:count）。
 function alertTaskId(a) {
   const m = String(a.title || "").match(/#(\d+)/);
   return m ? Number(m[1]) : null;
@@ -1090,6 +1091,11 @@ function alertFingerprint(a) {
   // 也被 visibleAlerts 隐藏、永不复现；带上起止值后新一跳是新指纹，可
   // 重新出现，同一跳指纹不变、不重复推、不重复记历史。其他 kind 不变。
   if (a.kind === "用量突增" && Number.isFinite(a.spikeFrom) && Number.isFinite(a.spikeTo))
+    fp += `:${a.spikeFrom}-${a.spikeTo}`;
+  // 任务 #814：用量增速指纹带起止值（如 warning:用量增速:worker-02:30-50）。
+  // 与 #425 用量突增同款口径：清掉上一跳后新一跳是新指纹、可重新出现，
+  // 同一跳指纹不变、不重复推、不重复记历史。其他 kind 不变。
+  if (a.kind === "用量增速" && Number.isFinite(a.spikeFrom) && Number.isFinite(a.spikeTo))
     fp += `:${a.spikeFrom}-${a.spikeTo}`;
   // 任务 #479：用量接近告警指纹带当前 week_pct（如 warning:usage-near:worker-02:71）。
   // 旧指纹不带数值，总管手动清掉 71% 那条后成员用量再涨（如 75%）指纹相同，
@@ -2255,8 +2261,8 @@ async function buildStateDeltaLive(sinceSeq, urgencyFilter) {
   return buildStateFromData(d, urgencyFilter);
 }
 
-// 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、租约将过期、
-// 共享区文件数配额（#640）。
+// 告警：成员无动静、任务卡住/排队超时、用量到线、用量突增（#351）、
+// 用量增速（#814）、租约将过期、共享区文件数配额（#640）。
 // 阈值与 DESIGN.md 总管监督一致：成员 40 分钟没动静、领取后 30 分钟没更新、排队超 15 分钟；
 // 用量警戒线取 usage.json 的 alert_at_pct（80%）。
 // 任务 #640：共享区文件数配额——文件数取自中转数据 files 段的条目数
@@ -2357,6 +2363,37 @@ function computeAlertsFromData(d, usage) {
         detail: `上一记录点 ${prev.week_pct}%（${prev.asof || prev.recorded_at || "未知"}），最新 ${latest.week_pct}%（${latest.asof || latest.recorded_at || "未知"}）`,
         at: latest.recorded_at || latest.asof || null });
   }
+  // 任务 #814：用量增速——usage.json 的 history 里，同一成员 24 小时内
+  // week_pct 涨 ≥15 个百分点时报一条 warning（kind 用量增速，含成员名、
+  // 上涨点数、起止值）；24 小时窗口按 recorded_at 计，以最新记录点为
+  // 锚，取窗口内最早一点与最新点比较；涨 <15 点、持平或下降、窗口内
+  // 只有一点、最新点无 recorded_at 时不报警。三号成员一视同仁。
+  // 只读 history，不改 80%/95% 线逻辑与 alert_push 去重（指纹
+  // level:kind:agent 带起止值，沿 #425 同款口径：清掉上一跳后新一跳
+  // 是新指纹、可重新出现；同一跳指纹不变，不重复推）。
+  const GROWTH_POINTS = 15;
+  const GROWTH_WINDOW_MS = 24 * 3600 * 1000;
+  for (const [name, points] of spikeByMember) {
+    if (points.length < 2) continue;
+    const ordered = [...points].sort((a, b) =>
+      (Date.parse(a.recorded_at || 0) || 0) - (Date.parse(b.recorded_at || 0) || 0));
+    const latest = ordered[ordered.length - 1];
+    const latestMs = Date.parse(latest.recorded_at || 0) || 0;
+    if (!latestMs) continue;
+    const inWindow = ordered.filter((p) => {
+      const ms = Date.parse(p.recorded_at || 0) || 0;
+      return ms && latestMs - ms <= GROWTH_WINDOW_MS;
+    });
+    if (inWindow.length < 2) continue;
+    const earliest = inWindow[0];
+    const rise = latest.week_pct - earliest.week_pct;
+    if (rise >= GROWTH_POINTS)
+      alerts.push({ level: "warning", kind: "用量增速", agent: name,
+        spikeFrom: earliest.week_pct, spikeTo: latest.week_pct,
+        title: `成员 ${name} 本周用量 24 小时内上涨 ${rise} 个百分点（${earliest.week_pct}% → ${latest.week_pct}%）`,
+        detail: `24 小时内从 ${earliest.week_pct}%（${earliest.asof || earliest.recorded_at || "未知"}）涨到 ${latest.week_pct}%（${latest.asof || latest.recorded_at || "未知"}）`,
+        at: latest.recorded_at || latest.asof || null });
+  }
   for (const t of d.tasks || []) {
     if (t.status === "queued" && now - Date.parse(t.createdAt) > QUEUED_MS)
       alerts.push({ level: "warning", kind: "task-queued-long", agent: t.assignee,
@@ -2431,7 +2468,7 @@ function computeAlertsFromData(d, usage) {
   const rank = { critical: 0, warning: 1 };
   alerts.sort((a, b) => rank[a.level] - rank[b.level] || String(a.at).localeCompare(String(b.at)));
   // 任务 #406：每条告警带上稳定标识 fingerprint（level:kind:agent[:taskId]；
-  // 用量突增另带起止值、用量接近告警与用量到线告警另带当前 week_pct、
+  // 用量突增与用量增速另带起止值、用量接近告警与用量到线告警另带当前 week_pct、
   // 共享区文件数配额告警另带当前文件数，见 alertFingerprint），
   // 界面手动清除时直接用它调接口，不用再从标题里解析任务号。
   for (const a of alerts) a.fingerprint = alertFingerprint(a);
@@ -4291,9 +4328,106 @@ async function getChannel(name, thread, bus = busCall) {
     return listChannelThreads(name, bus);
   return readChannelThread(name, thread, bus);
 }
+// 任务 #808：控制台写接口令牌鉴权（设计 task-804/console-write-auth-design-804.md §1）。
+// 只对 28 个写接口（W1–W28，见 WRITE_ROUTES）做前置鉴权：先鉴权后业务，
+// 鉴权失败直接 401 {"error":"unauthorized"}，不区分缺失与错误，不回显令牌信息。
+// 令牌明文永不落盘：服务端只存 SHA-256 摘要（文件 console-write-token.sha256，
+// 600 权限，与 relay-key.txt / console-agent-token.txt 同目录，沿用 readSecret
+// 同款只读口径）；比对用 crypto.timingSafeEqual 做常数时间比较。
+// 开关 CONSOLE_WRITE_AUTH：默认 on（强制鉴权）；off 关闭鉴权直接放行并记审计
+// auth.disabled；shadow 为影子模式（设计 §4.1 第 1 步）：只记审计 auth.shadow，
+// 不拒绝任何请求。鉴权失败记审计 auth.denied（时间、接口、来源 IP，不记令牌值）。
+// 读接口与静态页不走本中间件。写接口响应不带 Access-Control-Allow-Origin: *（§2.4）。
+// 部署时总管在服务端生成令牌与摘要文件；轮换 = 更新摘要文件 + 重启（§4.3）。
+// 不部署到 A7A。
+const WRITE_TOKEN_DIGEST_FILE = process.env.CONSOLE_WRITE_TOKEN_FILE || path.join(DIR, "console-write-token.sha256");
+const WRITE_AUTH_MODE = (process.env.CONSOLE_WRITE_AUTH || "on").trim().toLowerCase();
+// 28 个写接口（设计 §0，W1–W28）：方法 + 路径（:id 为数字段，与各路由的正则一致）。
+const WRITE_ROUTES = [
+  ["POST", /^\/api\/review$/], // W1
+  ["POST", /^\/api\/review\/bulk$/], // W2
+  ["POST", /^\/api\/review\/owner-decision$/], // W3
+  ["POST", /^\/api\/gate\/\d+\/release$/], // W4
+  ["POST", /^\/api\/channel\/send$/], // W5
+  ["POST", /^\/api\/channel\/[^/]+\/thread\/[^/]+\/reply$/], // W6
+  ["POST", /^\/api\/auto-reassign\/toggle$/], // W7
+  ["POST", /^\/api\/auto-reassign\/run$/], // W8
+  ["POST", /^\/api\/usage\/nudge$/], // W9
+  ["POST", /^\/api\/usage\/auto-nudge\/run$/], // W10
+  ["POST", /^\/api\/claim-silence-nudge\/run$/], // W11
+  ["POST", /^\/api\/alerts\/silence$/], // W12
+  ["DELETE", /^\/api\/alerts\/silence$/], // W13
+  ["POST", /^\/api\/alerts\/clear$/], // W14
+  ["POST", /^\/api\/member\/dispatch-pause$/], // W15
+  ["POST", /^\/api\/profiles$/], // W16
+  ["POST", /^\/api\/soul$/], // W17
+  ["POST", /^\/api\/soul\/dispatch$/], // W18
+  ["POST", /^\/api\/soul\/receipt$/], // W19
+  ["POST", /^\/api\/avatar$/], // W20
+  ["POST", /^\/api\/templates$/], // W21
+  ["DELETE", /^\/api\/templates$/], // W22
+  ["PATCH", /^\/api\/templates\/\d+$/], // W23
+  ["POST", /^\/api\/templates\/\d+\/dispatch$/], // W24
+  ["POST", /^\/api\/tasks\/bulk$/], // W25
+  ["POST", /^\/api\/tasks\/\d+\/reassign$/], // W26
+  ["POST", /^\/api\/ws\/upload$/], // W27
+  ["POST", /^\/api\/ws\/cleanup$/], // W28
+];
+function isConsoleWriteRoute(method, pathname) {
+  return WRITE_ROUTES.some(([m, re]) => m === method && re.test(pathname));
+}
+// 写接口路径（不限方法）：OPTIONS 预检也不带 ACAO 头，否则浏览器预检放行。
+function isConsoleWriteRoutePath(pathname) {
+  return WRITE_ROUTES.some(([, re]) => re.test(pathname));
+}
+function readWriteTokenDigest() {
+  const hex = readSecret(WRITE_TOKEN_DIGEST_FILE);
+  return typeof hex === "string" && /^[0-9a-f]{64}$/i.test(hex) ? hex.toLowerCase() : null;
+}
+function writeTokenMatches(token, digestHex) {
+  if (typeof token !== "string" || !token || !digestHex) return false;
+  const actual = crypto.createHash("sha256").update(token, "utf8").digest();
+  const expected = Buffer.from(digestHex, "hex");
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+function clientIp(req) {
+  return (req.socket && req.socket.remoteAddress) || "";
+}
+// requireWriteToken：写接口前置鉴权中间件。放行返回 true；
+// 拒绝时已回 401 并记审计，返回 false，调用方直接 return。
+function requireWriteToken(req, res, pathname) {
+  const ip = clientIp(req);
+  const token = req.headers["x-console-token"];
+  if (WRITE_AUTH_MODE === "off") {
+    appendAudit("auth.disabled", pathname,
+      `写接口鉴权已关闭（CONSOLE_WRITE_AUTH=off），直接放行；来源 ${ip}`, "system");
+    return true;
+  }
+  const digest = readWriteTokenDigest();
+  const ok = writeTokenMatches(token, digest);
+  if (WRITE_AUTH_MODE === "shadow") {
+    const state = ok ? "收到有效令牌"
+      : (typeof token === "string" && token ? "收到错误令牌" : "未收到令牌");
+    appendAudit("auth.shadow", pathname, `影子模式：${state}，不拒绝；来源 ${ip}`, "system");
+    return true;
+  }
+  if (ok) return true;
+  appendAudit("auth.denied", pathname,
+    `写接口鉴权失败（未收到令牌或令牌错误），返回 401；来源 ${ip}`, "system");
+  res.writeHead(401, { "Content-Type": "application/json" });
+  res.end('{"error":"unauthorized"}');
+  return false;
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // 任务 #808：写接口不带 Access-Control-Allow-Origin: *（设计 §2.4）；
+  // 读接口与静态页保持现状。写接口先过令牌鉴权再进业务（设计 §1.3）。
+  // OPTIONS 预检到写接口路径时同样不带该头（预检因此不通过，跨域写调用被拦）。
+  const isWrite = isConsoleWriteRoute(req.method, url.pathname);
+  if (!isWrite && !(req.method === "OPTIONS" && isConsoleWriteRoutePath(url.pathname)))
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  if (isWrite && !requireWriteToken(req, res, url.pathname)) return;
   if (url.pathname === "/api/review" && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
@@ -5815,6 +5949,8 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
   checkTopicRepo, checkTopicRepoGenericOnly, checkTopicTasks, checkTopicTasksGenericOnly,
   listRecentTasks, summarizeTopicHits, runTopicCheck, buildTopicCheck, buildTopicCheckLive };
 
+// 任务 #808：导出写接口鉴权判定与令牌比对供 tests/test_console_write_auth_808.mjs 断言。
+export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

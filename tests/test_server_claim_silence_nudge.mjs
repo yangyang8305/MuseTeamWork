@@ -10,8 +10,12 @@
 // 运行：node --test tests/test_server_claim_silence_nudge.mjs
 // （与 server.mjs 放同一任务目录即可；不碰任何令牌，不联网，
 // 不动现网文件）。
+// v99 写接口鉴权适配（2026-12-10 10:49 轮）：服务端默认
+// CONSOLE_WRITE_AUTH=on，写接口无正确 X-Console-Token 一律 401；
+// 测试令牌运行时随机生成，摘要只写进临时目录（600），绝不进仓库。
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -26,6 +30,15 @@ const BUS_PORT = 22000 + Math.floor(Math.random() * 9999);
 const NOW = new Date().toISOString();
 const MIN = 60 * 1000;
 const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
+
+// v99 写接口鉴权测试令牌：运行时随机生成，只存内存；摘要写临时目录。
+const WRITE_TOKEN = crypto.randomBytes(32).toString("base64url");
+function writeTokenDigest(dir) {
+  const p = path.join(dir, "console-write-token.sha256");
+  fs.writeFileSync(p, crypto.createHash("sha256").update(WRITE_TOKEN, "utf8").digest("hex") + "\n");
+  fs.chmodSync(p, 0o600);
+  return p;
+}
 
 function makeData(tasks, events, extraAgents) {
   return {
@@ -102,7 +115,9 @@ function nudgeAudits(list) {
 
 async function runNudge(base) {
   const r = await fetch((base || BASE) + "/api/claim-silence-nudge/run", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Console-Token": WRITE_TOKEN },
+    body: "{}",
   });
   return { status: r.status, json: await r.json() };
 }
@@ -123,6 +138,7 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "fake-console-token");
   fs.mkdirSync(path.join(tmp, "ws"));
+  const digestFile = writeTokenDigest(tmp);
   const serverFile = path.join(tmp, "server.mjs");
   fs.copyFileSync(path.join(HERE, "..", "console", "server.mjs"), serverFile);
   // server.mjs 顶层 import 同目录的 server-usage-nudge-writeback.mjs
@@ -137,7 +153,8 @@ before(async () => {
       FLEET_WS_ROOT: path.join(tmp, "ws"),
       GHOSTBUS_MCP_URL: `http://127.0.0.1:${BUS_PORT}/mcp`,
       RELAY_KEY_FILE: path.join(tmp, "relay-key.txt"),
-      CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt") },
+      CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt"),
+      CONSOLE_WRITE_TOKEN_FILE: digestFile },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (c) => { childLog += c; });
@@ -320,6 +337,7 @@ test("定时器：4 分钟节拍（环境变量加速）自动触发，无需手
   fs.writeFileSync(path.join(tmp2, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp2, "console-agent-token.txt"), "fake-console-token");
   fs.mkdirSync(path.join(tmp2, "ws"));
+  const digestFile2 = writeTokenDigest(tmp2);
   const serverFile2 = path.join(tmp2, "server.mjs");
   fs.copyFileSync(path.join(HERE, "..", "console", "server.mjs"), serverFile2);
   fs.copyFileSync(path.join(HERE, "..", "server-usage-nudge-writeback.mjs"),
@@ -333,6 +351,7 @@ test("定时器：4 分钟节拍（环境变量加速）自动触发，无需手
       GHOSTBUS_MCP_URL: `http://127.0.0.1:${BUS_PORT}/mcp`,
       RELAY_KEY_FILE: path.join(tmp2, "relay-key.txt"),
       CONSOLE_AGENT_TOKEN_FILE: path.join(tmp2, "console-agent-token.txt"),
+      CONSOLE_WRITE_TOKEN_FILE: digestFile2,
       AUTO_REASSIGN_INTERVAL_MS: "800" },
     stdio: ["ignore", "pipe", "pipe"],
   });

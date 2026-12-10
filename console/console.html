@@ -403,6 +403,15 @@ canvas.chart{width:100%;display:block}
 @media (min-width:1200px){
   .ws-layout>div:last-child{position:sticky;top:24px}
 }
+
+/* 写接口令牌输入框（任务 #809） */
+.auth-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:200}
+.auth-modal__box{background:var(--surface,#fff);color:var(--text,#222);border:1px solid var(--border,#ccc);border-radius:8px;padding:16px;width:min(420px,92vw)}
+.auth-modal__title{font-weight:700;margin-bottom:8px}
+.auth-modal__msg{margin-bottom:8px}
+.auth-modal__box input{width:100%;box-sizing:border-box;padding:8px;margin-bottom:12px}
+.auth-modal__actions{display:flex;gap:8px;justify-content:flex-end}
+.auth-modal__hint{margin-top:10px;font-size:12px;opacity:.7}
 </style>
 </head>
 <body>
@@ -429,7 +438,7 @@ canvas.chart{width:100%;display:block}
       <header class="top-bar">
         <span class="top-bar-title" id="page-title">总览</span>
         <span class="top-bar-meta" id="top-meta"></span>
-        <span class="top-bar-right"><span id="clock"></span><button class="btn" id="refresh-btn">刷新</button></span>
+        <span class="top-bar-right"><span id="clock"></span><button class="btn" id="refresh-btn">刷新</button> <button class="btn" id="auth-lock-btn" title="清除内存中的写令牌">未认证</button></span>
       </header>
       <main class="content">
         <div id="alertbar"></div>
@@ -695,10 +704,125 @@ canvas.chart{width:100%;display:block}
   <div class="drawer-head"><span class="t" id="drawer-title">详情</span><button class="btn" id="drawer-x">关闭</button></div>
   <div class="drawer-body" id="drawer-body">—</div>
 </aside>
+<div id="auth-modal" class="auth-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <div class="auth-modal__box">
+    <div class="auth-modal__title" id="auth-modal-title">写接口令牌</div>
+    <div class="auth-modal__msg" id="auth-modal-msg">请输入写接口令牌（会话内首次写操作）：</div>
+    <input type="password" id="auth-token-input" autocomplete="off" placeholder="粘贴令牌">
+    <div class="auth-modal__actions">
+      <button class="btn btn--primary" id="auth-token-ok">确定</button>
+      <button class="btn" id="auth-token-cancel">取消</button>
+    </div>
+    <div class="auth-modal__hint">令牌只保存在当前页面内存中，关闭标签页即清除；不会写入文件或网址。</div>
+  </div>
+</div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* __AUTH809_BEGIN__ */
+/* ---------- 写接口令牌鉴权（任务 #809，设计 design-804.md §2）----------
+   - 令牌只存内存变量 __consoleToken；不使用任何 Web Storage，不进 URL，不进静态文件。
+   - 全部写调用（POST/PATCH/DELETE 到 /api/）经 apiFetch 统一加 X-Console-Token 头；读接口（GET/HEAD）不加头、不走鉴权。
+   - 连续 3 次鉴权失败自动清除令牌并提示重输；401 时弹输入框重输并重试一次，不报错中断。
+   - 未输入令牌时写按钮可点，apiFetch 先弹输入框；用户取消则返回 401 合成响应，不静默失败。 */
+const __nativeFetch = fetch;
+let __consoleToken = null;          /* 内存中的写令牌（null = 未认证）；页面刷新/关闭即丢失 */
+let __authFailCount = 0;            /* 连续鉴权失败次数 */
+let __tokenPromptPromise = null;    /* 进行中的输入框 Promise（防并发写操作重复弹窗） */
+let __tokenPromptResolve = null;
+function __authEl(id){ return document.getElementById(id); }
+function isAuthed(){ return __consoleToken != null && __consoleToken !== ''; }
+function updateLockButton(){
+  const b = __authEl('auth-lock-btn');
+  if (!b) return;
+  b.textContent = isAuthed() ? '已认证 · 锁定' : '未认证';
+  b.title = isAuthed() ? '点击清除内存中的令牌' : '未输入写令牌，下次写操作会先弹出输入框';
+}
+function lockConsole(){
+  __consoleToken = null; __authFailCount = 0; updateLockButton();
+  alert('已锁定：内存中的令牌已清除，下次写操作需重新输入令牌。');
+}
+function showTokenPrompt(msg){
+  if (__tokenPromptPromise) return __tokenPromptPromise;
+  const modal = __authEl('auth-modal');
+  const input = __authEl('auth-token-input');
+  const msgEl = __authEl('auth-modal-msg');
+  __tokenPromptPromise = new Promise(resolve => {
+    __tokenPromptResolve = resolve;
+    if (msgEl && msg) msgEl.textContent = msg;
+    if (input) input.value = '';
+    if (modal) modal.style.display = 'flex';
+    if (input && input.focus) input.focus();
+  });
+  __tokenPromptPromise.then(() => { __tokenPromptPromise = null; __tokenPromptResolve = null; });
+  return __tokenPromptPromise;
+}
+function __closeTokenPrompt(value){
+  const modal = __authEl('auth-modal');
+  const input = __authEl('auth-token-input');
+  if (modal) modal.style.display = 'none';
+  if (input) input.value = '';
+  const resolve = __tokenPromptResolve;
+  __tokenPromptResolve = null;
+  if (resolve) resolve(value);
+}
+async function ensureToken(msg){
+  if (isAuthed()) return __consoleToken;
+  const t = await showTokenPrompt(msg || '请输入写接口令牌（会话内首次写操作）：');
+  /* 注意：此处不重置 __authFailCount——“连续失败”只看写接口是否连续回 401，
+     成功写操作才清零（见 apiFetch）；否则 401 后重输会把计数清掉，3 次清除永不触发。 */
+  if (t) { __consoleToken = t; updateLockButton(); }
+  return t || null;
+}
+function noteAuthFailure(){
+  __authFailCount++;
+  if (__authFailCount >= 3) {
+    __consoleToken = null; __authFailCount = 0; updateLockButton();
+    alert('令牌连续失败 3 次，已清除令牌，请重新输入。');
+    return true;
+  }
+  return false;
+}
+async function apiFetch(url, options){
+  options = options || {};
+  const method = String(options.method || 'GET').toUpperCase();
+  const isWrite = method !== 'GET' && method !== 'HEAD';
+  if (!isWrite || String(url).indexOf('/api/') !== 0) return __nativeFetch(url, options);
+  let token = __consoleToken;
+  if (!token) {
+    token = await ensureToken('请输入写接口令牌（会话内首次写操作）：');
+    if (!token) return new Response(JSON.stringify({ error: '未输入令牌' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+  }
+  const headers = new Headers(options.headers || {});
+  headers.set('X-Console-Token', token);
+  let r = await __nativeFetch(url, Object.assign({}, options, { headers }));
+  if (r.status === 401) {
+    if (noteAuthFailure()) return r; /* 第 3 次失败已清除令牌，不再弹框 */
+    __consoleToken = null; updateLockButton(); /* 失败令牌作废，重输前先清除 */
+    const newToken = await ensureToken('令牌错误，请重新输入：');
+    if (!newToken) return r;
+    const h2 = new Headers(options.headers || {});
+    h2.set('X-Console-Token', newToken);
+    r = await __nativeFetch(url, Object.assign({}, options, { headers: h2 }));
+    if (r.status === 401) noteAuthFailure(); else __authFailCount = 0;
+  } else {
+    __authFailCount = 0;
+  }
+  return r;
+}
+(function __initConsoleAuth(){
+  const okBtn = __authEl('auth-token-ok');
+  if (okBtn) okBtn.onclick = () => { const input = __authEl('auth-token-input'); const v = input ? String(input.value || '').trim() : ''; __closeTokenPrompt(v || null); };
+  const cancelBtn = __authEl('auth-token-cancel');
+  if (cancelBtn) cancelBtn.onclick = () => __closeTokenPrompt(null);
+  const input = __authEl('auth-token-input');
+  if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (okBtn && okBtn.onclick) okBtn.onclick(); } else if (e.key === 'Escape') { __closeTokenPrompt(null); } });
+  const lockBtn = __authEl('auth-lock-btn');
+  if (lockBtn) lockBtn.onclick = lockConsole;
+  updateLockButton();
+})();
+/* __AUTH809_END__ */
 const jst = iso => { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); };
 const ago = iso => { if (!iso) return '—'; const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); if (s < 60) return s + ' 秒前'; if (s < 3600) return Math.floor(s / 60) + ' 分钟前'; return Math.floor(s / 3600) + ' 小时前'; };
 const secs = n => n == null ? '—' : (n < 60 ? n + ' 秒' : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒');
@@ -825,7 +949,7 @@ async function uploadAvatar(name){
   if (msg) msg.textContent = '上传中…';
   try {
     const data = await fileToBase64(f);
-    const r = await fetch('/api/avatar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, data }) });
+    const r = await apiFetch('/api/avatar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, data }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
     if (msg) msg.textContent = '头像已上传';
@@ -954,13 +1078,13 @@ async function loadMemberDetail(name, quiet){
   const box = $('member-detail');
   if (!quiet) box.innerHTML = '<span class="text-dim">读取中…</span>';
   try {
-    const r = await fetch('/api/member?name=' + encodeURIComponent(name));
+    const r = await apiFetch('/api/member?name=' + encodeURIComponent(name));
     if (!r.ok) throw new Error('成员详情读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== memberReq || detailMember !== name) return;
     let prof = null;
     try {
-      const pr = await fetch('/api/profiles');
+      const pr = await apiFetch('/api/profiles');
       if (pr.ok) {
         const pj = await pr.json();
         prof = (pj.profiles || []).find(p => p.name === name) || null;
@@ -969,7 +1093,7 @@ async function loadMemberDetail(name, quiet){
     } catch (e) { /* 档案接口不可用时详情页仍可展示 */ }
     let soul = null;
     try {
-      const sr = await fetch('/api/soul?name=' + encodeURIComponent(name));
+      const sr = await apiFetch('/api/soul?name=' + encodeURIComponent(name));
       if (sr.ok) soul = await sr.json();
     } catch (e) { /* SOUL 接口不可用时详情页仍可展示 */ }
     if (my !== memberReq || detailMember !== name) return;
@@ -999,7 +1123,7 @@ async function saveProfile(name){
   if (pos === '__custom') pos = (($('profile-position-custom') || {}).value || '').trim();
   if (msg) msg.textContent = '保存中…';
   try {
-    const r = await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await apiFetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, displayName: dn || null, position: (pos || '').trim() || null, duty: (($('profile-duty') || {}).value || '').trim() || null }) });
     if (!r.ok) throw new Error('保存失败（' + r.status + '）');
     await r.json();
@@ -1031,7 +1155,7 @@ async function saveSoul(name){
   const ta = $('soul-text');
   if (msg) msg.textContent = '保存中…';
   try {
-    const r = await fetch('/api/soul', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, soul: ta ? ta.value : '' }) });
+    const r = await apiFetch('/api/soul', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, soul: ta ? ta.value : '' }) });
     if (!r.ok) throw new Error('保存失败（' + r.status + '）');
     await r.json();
     soulSavedMsg = '已保存';
@@ -1042,7 +1166,7 @@ async function dispatchSoul(name){
   const msg = $('soul-msg');
   if (msg) msg.textContent = '下发中…';
   try {
-    const r = await fetch('/api/soul/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    const r = await apiFetch('/api/soul/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
     if (!r.ok) throw new Error('下发失败（' + r.status + '）');
     await r.json();
     soulSavedMsg = '已下发，等待确认';
@@ -1053,7 +1177,7 @@ async function toggleDispatchPause(name, paused){
   const msg = $('dp-msg');
   if (msg) msg.textContent = '提交中…';
   try {
-    const r = await fetch('/api/member/dispatch-pause', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, paused, by: 'console' }) });
+    const r = await apiFetch('/api/member/dispatch-pause', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, paused, by: 'console' }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((typeof data.error === 'string' && data.error) || ('提交失败（' + r.status + '）'));
     loadMemberDetail(name, true);
@@ -1250,7 +1374,7 @@ async function submitReassign(id){
   if (!reason) { msg.textContent = '请填写改派原因（必填），否则不提交。'; return; }
   msg.textContent = '提交中…';
   try {
-    const r = await fetch('/api/tasks/' + encodeURIComponent(id) + '/reassign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: target, reason, by: 'console' }) });
+    const r = await apiFetch('/api/tasks/' + encodeURIComponent(id) + '/reassign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: target, reason, by: 'console' }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { msg.textContent = (typeof data.error === 'string' && data.error) ? data.error : ('改派失败（' + r.status + '）'); return; }
     const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
@@ -1271,7 +1395,7 @@ async function loadBoardSearch(){
   const p = new URLSearchParams();
   if (boardFilter.agent) p.set('agent', boardFilter.agent);
   if (boardFilter.q) p.set('q', boardFilter.q);
-  const r = await fetch('/api/tasks?' + p.toString());
+  const r = await apiFetch('/api/tasks?' + p.toString());
   if (!r.ok) throw new Error('搜索失败');
   const list = await r.json();
   if (my !== boardReq) return;
@@ -1395,7 +1519,7 @@ async function bdBulkSubmit(action){
   }
   if (msg) msg.textContent = '提交中…';
   try {
-    const r = await fetch('/api/tasks/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await apiFetch('/api/tasks/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { if (msg) msg.textContent = (typeof data.error === 'string' && data.error) ? data.error : ('批量操作失败（' + r.status + '）'); return; }
     const results = Array.isArray(data.results) ? data.results : [];
@@ -1422,7 +1546,7 @@ function commentsHtml(comments){
 async function showTask(id){
   openDrawer('任务 #' + id, '<span class="text-dim">读取中…</span>');
   try {
-    const r = await fetch('/api/task?id=' + encodeURIComponent(id));
+    const r = await apiFetch('/api/task?id=' + encodeURIComponent(id));
     if (!r.ok) throw new Error('任务不存在');
     const t = await r.json();
     $('drawer-title').textContent = `#${t.id} ${t.title}`;
@@ -1491,14 +1615,14 @@ function renderAutoReassign(){
 async function loadAutoReassign(){
   const my = ++autoReassignReq;
   try {
-    const r = await fetch('/api/auto-reassign');
+    const r = await apiFetch('/api/auto-reassign');
     if (!r.ok) throw new Error('自动改派状态读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== autoReassignReq) return;
     let history = normalizeArHistory(d);
     if (!history.length) {
       try {
-        const ra = await fetch('/api/audit?limit=50');
+        const ra = await apiFetch('/api/audit?limit=50');
         if (ra.ok) {
           const da = await ra.json();
           const list = (Array.isArray(da.audit) ? da.audit : []).filter(e => e.action === 'task.auto-reassigned');
@@ -1526,7 +1650,7 @@ async function toggleAutoReassign(){
   msg.classList.remove('text-err');
   msg.textContent = '切换中…';
   try {
-    const r = await fetch('/api/auto-reassign/toggle', { method: 'POST' });
+    const r = await apiFetch('/api/auto-reassign/toggle', { method: 'POST' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('切换失败（' + r.status + '）')); }
     msg.textContent = '';
     await loadAutoReassign();
@@ -1591,14 +1715,14 @@ function mergeInbox(msgs){
   return added;
 }
 async function fetchInboxFirst(){
-  const r = await fetch('/api/inbox');
+  const r = await apiFetch('/api/inbox');
   if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
   const d = await r.json();
   return Array.isArray(d.messages) ? d.messages : [];
 }
 async function fetchInboxWindow(since){
   const q = '/api/inbox?limit=' + INBOX_WINDOW_LIMIT + (since != null ? '&since=' + encodeURIComponent(since) : '');
-  const r = await fetch(q);
+  const r = await apiFetch(q);
   if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
   const d = await r.json();
   return Array.isArray(d.messages) ? d.messages : [];
@@ -1763,7 +1887,7 @@ function setInboxView(view){
 async function fetchChannels(){
   const msg = $('ch-list-msg'); if (msg) msg.textContent = '读取中…';
   try {
-    const r = await fetch('/api/channels');
+    const r = await apiFetch('/api/channels');
     if (!r.ok) throw new Error('频道列表读取失败（' + r.status + '）');
     const d = await r.json();
     chChannels = Array.isArray(d.channels) ? d.channels : [];
@@ -1804,7 +1928,7 @@ async function fetchChannelThreads(name){
   chThreads = []; chThreadsReady = false;
   $('ch-threads').innerHTML = '<span class="text-dim">串列表读取中…</span>';
   try {
-    const r = await fetch('/api/channel?name=' + encodeURIComponent(name));
+    const r = await apiFetch('/api/channel?name=' + encodeURIComponent(name));
     let d = null;
     try { d = await r.json(); } catch (_) { d = null; }
     if (!r.ok || !d || d.error || !Array.isArray(d.threads)) throw new Error('服务端串列表接口未就绪');
@@ -1851,7 +1975,7 @@ async function openThread(){
   chThreadId = id;
   $('ch-thread-msg').textContent = '读取中…';
   try {
-    const r = await fetch('/api/channel?name=' + encodeURIComponent(chSelected) + '&thread=' + id);
+    const r = await apiFetch('/api/channel?name=' + encodeURIComponent(chSelected) + '&thread=' + id);
     if (!r.ok) throw new Error('串读取失败（' + r.status + '）');
     chThreadData = await r.json();
     renderThread();
@@ -1875,7 +1999,7 @@ async function sendChannelReply(){
   if (!chSelected || chThreadId == null) { $('ch-reply-receipt').textContent = '请先打开一个串'; return; }
   $('ch-reply-receipt').textContent = '发送中…';
   try {
-    const r = await fetch('/api/channel/' + encodeURIComponent(chSelected) + '/thread/' + chThreadId + '/reply',
+    const r = await apiFetch('/api/channel/' + encodeURIComponent(chSelected) + '/thread/' + chThreadId + '/reply',
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) });
     if (!r.ok) throw new Error('回复发送失败（' + r.status + '）');
     const d = await r.json();
@@ -1920,7 +2044,7 @@ async function confirmChannelSend(){
   const receipt = $('ch-new-receipt');
   receipt.textContent = '发送中…';
   try {
-    const r = await fetch('/api/channel/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await apiFetch('/api/channel/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: p.name, title: p.title, body: p.body, invite: p.invite }) });
     if (!r.ok) throw new Error('发送失败（' + r.status + '）');
     const d = await r.json();
@@ -1968,7 +2092,7 @@ function renderWs(){
 }
 async function loadWs(){
   try {
-    const r = await fetch('/api/ws?dir=' + encodeURIComponent(curDir));
+    const r = await apiFetch('/api/ws?dir=' + encodeURIComponent(curDir));
     state.wsCurrent = await r.json();
     renderWs();
   } catch (e) { $('wslist').textContent = '读取失败：' + e.message; }
@@ -1999,7 +2123,7 @@ async function runWsSearch(){
   if (!q) { clearWsSearch(); return; }
   $('ws-search-msg').textContent = '搜索中…';
   try {
-    const r = await fetch('/api/ws/search?q=' + encodeURIComponent(q));
+    const r = await apiFetch('/api/ws/search?q=' + encodeURIComponent(q));
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error((d && d.error) || ('搜索失败（' + r.status + '）'));
     const list = Array.isArray(d) ? d : (d && Array.isArray(d.results) ? d.results : null);
@@ -2052,7 +2176,7 @@ async function uploadWsFile(){
   try {
     const rel = (curDir ? curDir + '/' : '') + f.name;
     const data = await fileToBase64(f);
-    const r = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
+    const r = await apiFetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
     const name = d.name || rel;
@@ -2078,7 +2202,7 @@ function arrayBufferToBase64(buf){
 async function showWsVersions(rel, name, restoredName){
   openDrawer('版本：' + name, '<span class="text-dim">读取中…</span>');
   try {
-    const r = await fetch('/api/ws/versions?path=' + encodeURIComponent(rel));
+    const r = await apiFetch('/api/ws/versions?path=' + encodeURIComponent(rel));
     const list = await r.json().catch(() => null);
     if (!r.ok) throw new Error((list && list.error) || ('读取失败（' + r.status + '）'));
     if (!Array.isArray(list)) throw new Error('版本列表格式错误');
@@ -2093,10 +2217,10 @@ async function restoreWsVersion(rel, name, versionName){
   if (!confirm('取回该版本会覆盖当前文件，确定吗？')) return;
   $('drawer-body').innerHTML = '<span class="text-dim">取回中…</span>';
   try {
-    const r = await fetch('/api/ws/version?path=' + encodeURIComponent(rel) + '&name=' + encodeURIComponent(versionName));
+    const r = await apiFetch('/api/ws/version?path=' + encodeURIComponent(rel) + '&name=' + encodeURIComponent(versionName));
     if (!r.ok) throw new Error('取回失败（' + r.status + '）');
     const data = arrayBufferToBase64(await r.arrayBuffer());
-    const up = await fetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
+    const up = await apiFetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
     const d = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(d.error || ('写回失败（' + up.status + '）'));
     wsNewFile = rel;
@@ -2109,7 +2233,7 @@ function previewInto(box, relPath, name){
   const url = '/api/ws/file?path=' + encodeURIComponent(relPath);
   if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) box.innerHTML = `<div class="text-dim">${esc(name)}</div><img src="${url}" alt="${esc(name)}">`;
   else if (['mp4', 'webm', 'mov'].includes(ext)) box.innerHTML = `<div class="text-dim">${esc(name)}</div><video src="${url}" controls></video>`;
-  else if (['txt', 'md', 'py', 'js', 'mjs', 'json'].includes(ext)) { box.innerHTML = '<span class="text-dim">读取中…</span>'; fetch(url).then(r => r.text()).then(t => box.innerHTML = `<div class="text-dim">${esc(name)}</div><pre class="plain">${esc(t.slice(0, 20000))}</pre>`); }
+  else if (['txt', 'md', 'py', 'js', 'mjs', 'json'].includes(ext)) { box.innerHTML = '<span class="text-dim">读取中…</span>'; apiFetch(url).then(r => r.text()).then(t => box.innerHTML = `<div class="text-dim">${esc(name)}</div><pre class="plain">${esc(t.slice(0, 20000))}</pre>`); }
   else box.innerHTML = `<div class="text-dim">${esc(name)}</div><a href="${url}" target="_blank">下载查看</a>`;
 }
 function preview(relPath, name){
@@ -2153,7 +2277,7 @@ async function loadWsTrash(){
   const msg = $('ws-trash-msg');
   if (msg) msg.classList.remove('text-err');
   try {
-    const r = await fetch('/api/ws/trash');
+    const r = await apiFetch('/api/ws/trash');
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error((d && d.error) || ('读取失败（' + r.status + '）'));
     if (!Array.isArray(d)) throw new Error('回收站列表格式错误');
@@ -2171,7 +2295,7 @@ async function restoreWsTrash(path){
   msg.classList.remove('text-err');
   msg.textContent = '恢复中…';
   try {
-    const r = await fetch('/api/ws/trash/restore?path=' + encodeURIComponent(path), { method: 'POST' });
+    const r = await apiFetch('/api/ws/trash/restore?path=' + encodeURIComponent(path), { method: 'POST' });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d && d.error) || ('恢复失败（' + r.status + '）'));
     await loadWsTrash();
@@ -2188,7 +2312,7 @@ async function purgeWsTrash(path){
   msg.classList.remove('text-err');
   msg.textContent = '删除中…';
   try {
-    const r = await fetch('/api/ws/trash?path=' + encodeURIComponent(path), { method: 'DELETE' });
+    const r = await apiFetch('/api/ws/trash?path=' + encodeURIComponent(path), { method: 'DELETE' });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d && d.error) || ('删除失败（' + r.status + '）'));
     await loadWsTrash();
@@ -2252,7 +2376,7 @@ async function nudgeUsage(name){
   usageNudgeMsg[name] = '催报中…';
   renderUsage();
   try {
-    const r = await fetch('/api/usage/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: name }) });
+    const r = await apiFetch('/api/usage/nudge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: name }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((typeof d.error === 'string' && d.error) || (r.status === 404 ? '接口未就绪（404）' : '催报失败（' + r.status + '）'));
     usageNudgeMsg[name] = d.id != null ? '已派发任务 #' + d.id : '已派发';
@@ -2292,7 +2416,7 @@ function renderWsUsage(){
 async function loadWsUsage(){
   const my = ++wsUsageReq;
   try {
-    const r = await fetch('/api/ws/usage');
+    const r = await apiFetch('/api/ws/usage');
     if (!r.ok) throw new Error('工作区用量读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== wsUsageReq) return;
@@ -2312,7 +2436,7 @@ function renderWsCleanDir(){
 async function wsListRecursive(dir){
   const out = [];
   async function walk(rel){
-    const r = await fetch('/api/ws?dir=' + encodeURIComponent(rel));
+    const r = await apiFetch('/api/ws?dir=' + encodeURIComponent(rel));
     if (!r.ok) throw new Error('工作区列表读取失败（' + r.status + '）');
     const items = await r.json();
     for (const it of (Array.isArray(items) ? items : [])) {
@@ -2371,7 +2495,7 @@ async function submitWsCleanup(){
   wsCleaning = true;
   wsCleanupMsg = '清理中…'; renderWsCleanList();
   try {
-    const r = await fetch('/api/ws/cleanup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir: wsCleanupDir, days: WS_CLEAN_DAYS }) });
+    const r = await apiFetch('/api/ws/cleanup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir: wsCleanupDir, days: WS_CLEAN_DAYS }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || ('清理失败（' + r.status + '）'));
     const n = data.deletedFiles != null ? data.deletedFiles : (Array.isArray(data.deleted) ? data.deleted.length : 0);
@@ -2483,7 +2607,7 @@ function drawUsageChart(series, cvId){
 }
 async function loadUsageHistory(){
   try {
-    const r = await fetch('/api/usage/history');
+    const r = await apiFetch('/api/usage/history');
     const h = await r.json();
     const series = historySeries(h);
     const names = Object.keys(series).filter(n => series[n].length);
@@ -2529,7 +2653,7 @@ async function exportReport(btnId, fmtId, msgId){
   msg.classList.remove('text-err');
   msg.textContent = '导出中…';
   try {
-    const r = await fetch(reportUrl(week, format));
+    const r = await apiFetch(reportUrl(week, format));
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('导出失败（' + r.status + '）')); }
     const ct = (r.headers && r.headers.get) ? r.headers.get('content-type') : '';
     const ext = reportFormatOf(ct, format);
@@ -2553,7 +2677,7 @@ $('report-btn-usage').onclick = () => exportReport('report-btn-usage', 'report-f
 let outKind = '';
 async function loadProjects(){
   try {
-    const r = await fetch('/api/projects');
+    const r = await apiFetch('/api/projects');
     const list = await r.json();
     const sel = $('proj-sel');
     const cur = sel.value;
@@ -2568,7 +2692,7 @@ async function loadProject(name){
   }
   $('project').innerHTML = '<span class="text-dim">读取中…</span>';
   try {
-    const r = await fetch('/api/project?name=' + encodeURIComponent(name));
+    const r = await apiFetch('/api/project?name=' + encodeURIComponent(name));
     if (!r.ok) throw new Error('项目不存在');
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
@@ -2606,7 +2730,7 @@ function renderOutputs(){
 }
 async function loadOutputs(){
   try {
-    const r = await fetch('/api/outputs?kind=' + encodeURIComponent(outKind));
+    const r = await apiFetch('/api/outputs?kind=' + encodeURIComponent(outKind));
     outputsList = await r.json();
     outputsShown = OUTPUT_SHOW_STEP;
     renderOutputs();
@@ -2618,7 +2742,7 @@ async function decide(id, decision){
   let note = '';
   if (decision === 'rejected') { note = prompt('驳回原因（必填，记进评审记录）：') || ''; if (!note.trim()) { alert('驳回需要写原因'); return; } }
   try {
-    const r = await fetch('/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision, by: $('reviewer').value, note }) });
+    const r = await apiFetch('/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision, by: $('reviewer').value, note }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     loadReview(true); refresh();
   } catch (e) { alert('评审提交失败：' + e.message); }
@@ -2642,7 +2766,7 @@ async function markOwnerDecisionConfirm(){
   if (!note) { alert('请填写待主人决定原因'); return; } // 原因必填，空不提交
   if (odTargetId == null) return;
   try {
-    const r = await fetch('/api/review/owner-decision', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [odTargetId], by: $('reviewer').value, note }) });
+    const r = await apiFetch('/api/review/owner-decision', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [odTargetId], by: $('reviewer').value, note }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     odTargetId = null;
     $('rv-od-note-box').style.display = 'none';
@@ -2692,7 +2816,7 @@ function renderGate(){
 }
 async function loadGate(){
   try {
-    const r = await fetch('/api/gate');
+    const r = await apiFetch('/api/gate');
     gateData = await r.json();
     renderGate();
   } catch (e) { $('review-gate').textContent = '读取失败：' + e.message; }
@@ -2700,7 +2824,7 @@ async function loadGate(){
 async function releaseGate(id){
   if (!confirm(`放行任务 #${id}？放行后成员可以执行，放行消息会发给该成员。`)) return;
   try {
-    const r = await fetch(`/api/gate/${id}/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: $('reviewer').value }) });
+    const r = await apiFetch(`/api/gate/${id}/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: $('reviewer').value }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     await loadGate(); loadReview(true); refresh(); // 放行后待放行列与待审列、总览一起刷新
   } catch (e) { alert('放行失败：' + e.message); }
@@ -2731,7 +2855,7 @@ async function bulkSubmit(decision, note){
   const ids = [...bulkSelected].sort((a, b) => a - b);
   if (!ids.length) { alert('请先勾选待审任务'); return null; } // 批量提交需先勾选
   try {
-    const r = await fetch('/api/review/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, decision, by: $('reviewer').value, note: note || '' }) });
+    const r = await apiFetch('/api/review/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, decision, by: $('reviewer').value, note: note || '' }) });
     const v = await r.json();
     if (!r.ok) throw new Error(v.error || r.status); // 批量接口报错
     const bulkResults = Array.isArray(v.results) ? v.results : [];
@@ -2810,7 +2934,7 @@ function renderReview(){
 }
 async function loadReview(keepPage){
   try {
-    const r = await fetch('/api/review');
+    const r = await apiFetch('/api/review');
     const v = await r.json();
     const odList = v.ownerDecision || v['owner-decision'] || [];
     const sig = v.counts.pending + '/' + v.counts.approved + '/' + v.counts.rejected + '/' + (v.pending[0] ? v.pending[0].id : 0) + '/od' + odList.length + '/' + (odList[0] ? odList[0].id : 0);
@@ -2864,7 +2988,7 @@ if (typeof MutationObserver !== 'undefined') {
 }
 async function loadAlerts(){
   try {
-    const r = await fetch('/api/alerts');
+    const r = await apiFetch('/api/alerts');
     const a = await r.json();
     currentAlerts = a.alerts || [];
     const cnt = $('alert-count');
@@ -2925,7 +3049,7 @@ async function loadUsageSpike(){
   const box = $('usage-spike');
   if (!box) return;
   try {
-    const r = await fetch('/api/alerts');
+    const r = await apiFetch('/api/alerts');
     if (!r.ok) throw new Error('用量突增告警读取失败（' + r.status + '）');
     const d = await r.json();
     box.innerHTML = usageSpikeHtml(d.alerts || []);
@@ -2984,7 +3108,7 @@ async function clearAlert(fingerprint, label){
   if (!fingerprint) return;
   if (!confirm('确定手动清除这条告警吗？\n' + (label || fingerprint) + '\n触发条件仍在时不会重新出现；条件消失后若再次触发会重新出现。')) return;
   try {
-    const r = await fetch('/api/alerts/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint }) });
+    const r = await apiFetch('/api/alerts/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('清除失败（' + r.status + '）')); }
     await loadAlerts();
     await loadAlertHistory();
@@ -3004,7 +3128,7 @@ function renderSilKindOptions(){
 async function loadAlertHistory(){
   const my = ++histReq;
   try {
-    const r = await fetch('/api/alerts/history');
+    const r = await apiFetch('/api/alerts/history');
     if (!r.ok) throw new Error('告警历史读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== histReq) return;
@@ -3026,7 +3150,7 @@ function renderSilences(){
 async function loadSilences(){
   const my = ++silReq;
   try {
-    const r = await fetch('/api/alerts/silence');
+    const r = await apiFetch('/api/alerts/silence');
     if (!r.ok) throw new Error('静默列表读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== silReq) return;
@@ -3047,7 +3171,7 @@ async function createSilence(){
   if (agent) body.agent = agent;
   msg.textContent = '提交中…';
   try {
-    const r = await fetch('/api/alerts/silence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await apiFetch('/api/alerts/silence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('静默失败（' + r.status + '）')); }
     msg.textContent = '已静默 ' + kind + (agent ? '（' + agent + '）' : '（全部成员）') + ' ' + hours + ' 小时';
     await loadSilences();
@@ -3059,7 +3183,7 @@ async function cancelSilence(i){
   const p = new URLSearchParams({ kind: s.kind || '' });
   if (s.agent) p.set('agent', s.agent);
   try {
-    const r = await fetch('/api/alerts/silence?' + p.toString(), { method: 'DELETE' });
+    const r = await apiFetch('/api/alerts/silence?' + p.toString(), { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('取消失败（' + r.status + '）')); }
     $('sil-msg').textContent = '已取消静默 ' + (s.kind || '');
     await loadSilences();
@@ -3092,7 +3216,7 @@ async function loadAuditLog(){
   if (auditLoading) return auditLoading;
   auditLoading = (async () => {
     try {
-      const r = await fetch('/api/audit');
+      const r = await apiFetch('/api/audit');
       if (!r.ok) throw new Error('操作审计读取失败（' + r.status + '）');
       const d = await r.json();
       auditLog = Array.isArray(d.audit) ? d.audit : [];
@@ -3110,7 +3234,7 @@ let diagReq = 0;
 async function loadDiagnosis(){
   const my = ++diagReq;
   try {
-    const r = await fetch('/api/diagnosis');
+    const r = await apiFetch('/api/diagnosis');
     if (!r.ok) throw new Error('诊断快照读取失败（' + r.status + '）');
     const d = await r.json();
     if (my !== diagReq) return;
@@ -3159,7 +3283,7 @@ function diagSnapshotHtml(s){
 async function openDiagnosisSnapshot(file){
   openDrawer('诊断快照：' + file, '<span class="text-dim">读取中…</span>');
   try {
-    const r = await fetch('/api/ws/file?path=' + encodeURIComponent('diagnosis/' + file));
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent('diagnosis/' + file));
     if (!r.ok) throw new Error('快照读取失败（' + r.status + '）');
     const snap = JSON.parse(await r.text());
     $('drawer-body').innerHTML = diagSnapshotHtml(snap);
@@ -3254,7 +3378,7 @@ async function runTopicCheck(id){
   tplTopic[id] = { title, state: 'checking' };
   refreshTopicLine(id);
   try {
-    const r = await fetch('/api/topic-check?title=' + encodeURIComponent(title));
+    const r = await apiFetch('/api/topic-check?title=' + encodeURIComponent(title));
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || ('预检失败（' + r.status + '）'));
     if (tplSubstitutedTitle(tpl).trim() !== title) return;
@@ -3318,7 +3442,7 @@ let tplProfReq = 0;
 async function loadTplProfiles(){
   const my = ++tplProfReq;
   try {
-    const r = await fetch('/api/profiles');
+    const r = await apiFetch('/api/profiles');
     if (!r.ok) throw new Error('档案读取失败（' + r.status + '）');
     const pj = await r.json();
     if (my !== tplProfReq) return;
@@ -3334,7 +3458,7 @@ function tplExcerpt(t){
 async function loadTemplates(){
   const my = ++tplReq;
   try {
-    const r = await fetch('/api/templates');
+    const r = await apiFetch('/api/templates');
     if (!r.ok) throw new Error('模板列表读取失败（' + r.status + '）');
     const list = await r.json();
     if (my !== tplReq) return;
@@ -3415,7 +3539,7 @@ async function createTemplate(){
   if (!name || !title || !body.trim()) { msg.textContent = '名字、标题、正文都要填'; return; }
   msg.textContent = '提交中…';
   try {
-    const r = await fetch('/api/templates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, title, body }) });
+    const r = await apiFetch('/api/templates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, title, body }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('新建失败（' + r.status + '）')); }
     $('tpl-name').value = ''; $('tpl-title').value = ''; $('tpl-body').value = '';
     msg.textContent = '已新建模板';
@@ -3456,7 +3580,7 @@ async function dispatchTemplate(id){
     const body = { assignee: member };
     if (vars) body.vars = vars;
     if (topic && topic.state === 'block' && tplTopicOverride[id]) body.topicCheckOverride = true;
-    const r = await fetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await apiFetch('/api/templates/' + encodeURIComponent(id) + '/dispatch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { setMsg(typeof data.error === 'string' && data.error ? data.error : ('派发失败（' + r.status + '）')); return; }
     const taskNo = data.taskId != null ? data.taskId : (data.task_id != null ? data.task_id : data.id);
@@ -3466,7 +3590,7 @@ async function dispatchTemplate(id){
 }
 async function deleteTemplate(id){
   try {
-    const r = await fetch('/api/templates?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    const r = await apiFetch('/api/templates?id=' + encodeURIComponent(id), { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('删除失败（' + r.status + '）')); }
     delete tplMember[id];
     delete tplMsg[id];
@@ -3478,7 +3602,7 @@ $('tpl-create').onclick = () => createTemplate();
 /* ---------- 主刷新 ---------- */
 async function refresh(){
   try {
-    const r = await fetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
+    const r = await apiFetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
     const keepDir = state ? state.wsCurrent : null;
     state = await r.json();
     (state.agents || []).forEach(a => { avatarCache[a.name] = a.avatarUrl || null; });

@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-10T01:16:10.748Z",
+  "at": "2026-12-10T03:27:33.120Z",
   "passed": 30,
   "total": 30,
   "results": [
@@ -16,7 +16,7 @@
     {
       "name": "2 清除成功 200 且回 cleared",
       "ok": true,
-      "detail": "status=200 {\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"title\":\"任务 #501 排队超 15 分钟未被领取\",\"clearedAt\":\"2026-12-10T01:16:08.614Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}"
+      "detail": "status=200 {\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"title\":\"任务 #501 排队超 15 分钟未被领取\",\"clearedAt\":\"2026-12-10T03:27:31.447Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}"
     },
     {
       "name": "3a 清除后列表只剩 502",
@@ -31,12 +31,12 @@
     {
       "name": "4a 历史 501 记 clearedAt+手动+worker-02",
       "ok": true,
-      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T01:16:08.408Z\",\"lastSeen\":\"2026-12-10T01:16:08.408Z\",\"clearedAt\":\"2026-12-10T01:16:08.614Z\",\"count\":1,\"clearedHow\":\"manual\",\"clearedBy\":\"worker-02\"}"
+      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T03:27:31.241Z\",\"lastSeen\":\"2026-12-10T03:27:31.241Z\",\"clearedAt\":\"2026-12-10T03:27:31.447Z\",\"count\":1,\"clearedHow\":\"manual\",\"clearedBy\":\"worker-02\"}"
     },
     {
       "name": "4b 历史 502 仍进行中",
       "ok": true,
-      "detail": "{\"fingerprint\":\"warning:task-stuck:worker-02:502\",\"level\":\"warning\",\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"taskId\":502,\"firstSeen\":\"2026-12-10T01:16:08.408Z\",\"lastSeen\":\"2026-12-10T01:16:08.693Z\",\"clearedAt\":null,\"count\":3}"
+      "detail": "{\"fingerprint\":\"warning:task-stuck:worker-02:502\",\"level\":\"warning\",\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"taskId\":502,\"firstSeen\":\"2026-12-10T03:27:31.241Z\",\"lastSeen\":\"2026-12-10T03:27:31.525Z\",\"clearedAt\":null,\"count\":3}"
     },
     {
       "name": "4c 历史总数仍为 2",
@@ -66,7 +66,7 @@
     {
       "name": "6a 重复清除回 alreadyCleared",
       "ok": true,
-      "detail": "status=200 {\"ok\":true,\"alreadyCleared\":true,\"cleared\":{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"title\":\"任务 #501 排队超 15 分钟未被领取\",\"clearedAt\":\"2026-12-10T01:16:08.614Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}}"
+      "detail": "status=200 {\"ok\":true,\"alreadyCleared\":true,\"cleared\":{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"title\":\"任务 #501 排队超 15 分钟未被领取\",\"clearedAt\":\"2026-12-10T03:27:31.447Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}}"
     },
     {
       "name": "6b 审计 alert.clear 仍只有 1 条",
@@ -76,7 +76,7 @@
     {
       "name": "7 审计记清谁何时清哪条",
       "ok": true,
-      "detail": "{\"at\":\"2026-12-10T01:16:08.619Z\",\"actor\":\"worker-02\",\"action\":\"alert.clear\",\"target\":\"alert:warning:task-queued-long:worker-02:501\",\"detail\":\"手动清除：任务 #501 排队超 15 分钟未被领取（warning task-queued-long worker-02）\"}"
+      "detail": "{\"at\":\"2026-12-10T03:27:31.449Z\",\"actor\":\"worker-02\",\"action\":\"alert.clear\",\"target\":\"alert:warning:task-queued-long:worker-02:501\",\"detail\":\"手动清除：任务 #501 排队超 15 分钟未被领取（warning task-queued-long worker-02）\"}"
     },
     {
       "name": "8a 静默创建成功",
@@ -91,7 +91,7 @@
     {
       "name": "8c 清除后静默仍在",
       "ok": true,
-      "detail": "{\"silences\":[{\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"until\":\"2026-12-10T03:16:08.908Z\"}]}"
+      "detail": "{\"silences\":[{\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"until\":\"2026-12-10T05:27:31.752Z\"}]}"
     },
     {
       "name": "8d 两条都清后列表为空",
@@ -101,7 +101,7 @@
     {
       "name": "9a 条件消失后清除记录被清理",
       "ok": true,
-      "detail": "[{\"fingerprint\":\"warning:task-stuck:worker-02:502\",\"level\":\"warning\",\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"taskId\":502,\"title\":\"任务 #502 领取后超 30 分钟无完成\",\"clearedAt\":\"2026-12-10T01:16:08.916Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}]"
+      "detail": "[{\"fingerprint\":\"warning:task-stuck:worker-02:502\",\"level\":\"warning\",\"kind\":\"task-stuck\",\"agent\":\"worker-02\",\"taskId\":502,\"title\":\"任务 #502 领取后超 30 分钟无完成\",\"clearedAt\":\"2026-12-10T03:27:31.755Z\",\"clearedBy\":\"worker-02\",\"clearedHow\":\"manual\"}]"
     },
     {
       "name": "9b 条件再次触发时告警重新出现",
@@ -111,12 +111,12 @@
     {
       "name": "9c 重现后历史 clearedAt 清回 null 且 count 递增",
       "ok": true,
-      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T01:16:08.408Z\",\"lastSeen\":\"2026-12-10T01:16:09.011Z\",\"clearedAt\":null,\"count\":2,\"clearedHow\":\"manual\",\"clearedBy\":\"worker-02\"}"
+      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T03:27:31.241Z\",\"lastSeen\":\"2026-12-10T03:27:31.928Z\",\"clearedAt\":null,\"count\":2,\"clearedHow\":\"manual\",\"clearedBy\":\"worker-02\"}"
     },
     {
       "name": "10a 自动清除写 clearedAt 且方式为 auto",
       "ok": true,
-      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T01:16:08.408Z\",\"lastSeen\":\"2026-12-10T01:16:09.011Z\",\"clearedAt\":\"2026-12-10T01:16:09.021Z\",\"count\":2,\"clearedHow\":\"auto\"}"
+      "detail": "{\"fingerprint\":\"warning:task-queued-long:worker-02:501\",\"level\":\"warning\",\"kind\":\"task-queued-long\",\"agent\":\"worker-02\",\"taskId\":501,\"firstSeen\":\"2026-12-10T03:27:31.241Z\",\"lastSeen\":\"2026-12-10T03:27:31.928Z\",\"clearedAt\":\"2026-12-10T03:27:31.949Z\",\"count\":2,\"clearedHow\":\"auto\"}"
     },
     {
       "name": "10b 自动清除不多记 alert.clear 审计",

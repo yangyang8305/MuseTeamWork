@@ -75,6 +75,9 @@ class FleetWsTest(unittest.TestCase):
         env["FLEET_WS_ROOT"] = cls.root
         env["FLEET_WS_TOKEN"] = TOKEN
         env["FLEET_WS_PORT"] = str(cls.port)
+        # #810 起 fleet-ws.mjs 默认绑 100.126.115.63（A7A 组网 IP），本机无此地址会
+        # EADDRNOTAVAIL；本地起服务须显式绑回环（同 #786 nudge 测试修法口径）
+        env["FLEET_WS_HOST"] = "127.0.0.1"
         env.pop("FLEET_WS_TOKEN_FILE", None)
         cls.proc = subprocess.Popen(
             ["node", WS_SERVER], env=env,

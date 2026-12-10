@@ -45,6 +45,7 @@ import crypto from "node:crypto";
 
 const ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const PORT = Number(process.env.FLEET_WS_PORT || 8378);
+const HOST = process.env.FLEET_WS_HOST || "100.126.115.63";
 const TOKEN = process.env.FLEET_WS_TOKEN || "";
 if (!TOKEN) { console.error("FLEET_WS_TOKEN required"); process.exit(1); }
 fs.mkdirSync(ROOT, { recursive: true });
@@ -442,4 +443,4 @@ const server = http.createServer((req, res) => {
   res.writeHead(404);
   res.end('{"error":"no route"}');
 });
-server.listen(PORT, "0.0.0.0", () => console.log("fleet-ws on", PORT, "root", ROOT));
+server.listen(PORT, HOST, () => console.log("fleet-ws on", HOST + ":" + PORT, "root", ROOT));
