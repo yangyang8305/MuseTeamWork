@@ -1763,6 +1763,77 @@ function readUsage() {
   try { return JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")); }
   catch { return { members: [], alert_at_pct: 80 }; }
 }
+// 任务 #824：用量预测——按当前增速推算到重置日。
+// 口径与 #814 用量增速一致：同一成员 usage.json 的 history 里，以最新
+// 记录点为锚，取 24 小时窗口内最早一点与最新点算增速（week_pct 涨点/小时，
+// 时间取 recorded_at，缺失时回落到 asof）；再从成员当前 week_pct 出发，
+// 线性推算到该成员重置时间（members[].reset）时的 week_pct。
+// 阈值取 usage.json 的 alert_at_pct（缺省 80）与 pause_at_pct（缺省 95），
+// 与用量告警/停派线同一口径；返回字段名按缺省线 80%/95% 命名。
+// 边界：增速 ≤0 不预测触线（预测值取当前值平推）、重置时间已过不预测、
+// 窗口内不足两点不预测、无 reset 或无法解析不预测、当前 week_pct 缺失
+// 不预测；预测值封顶 100、保留 1 位小数，增速保留 2 位小数。
+// 只读 usage.json，不改其他接口与告警逻辑；不部署。
+const USAGE_FORECAST_WINDOW_MS = 24 * 3600 * 1000;
+const USAGE_FORECAST_WARN_PCT = 80;
+const USAGE_FORECAST_STOP_PCT = 95;
+function usageForecastPointMs(h) {
+  return Date.parse(h.recorded_at || h.asof || 0) || 0;
+}
+function computeUsageForecast(usage, nowMs) {
+  const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const warnAt = typeof usage?.alert_at_pct === "number" && usage.alert_at_pct > 0
+    ? usage.alert_at_pct : USAGE_FORECAST_WARN_PCT;
+  const stopAt = typeof usage?.pause_at_pct === "number" && usage.pause_at_pct > 0
+    ? usage.pause_at_pct : USAGE_FORECAST_STOP_PCT;
+  const history = Array.isArray(usage?.history) ? usage.history : [];
+  const members = Array.isArray(usage?.members) ? usage.members : [];
+  const out = [];
+  for (const m of members) {
+    if (!m || typeof m.name !== "string") continue;
+    const base = { member: m.name,
+      current: typeof m.week_pct === "number" ? m.week_pct : null,
+      ratePerHour: null, reset: typeof m.reset === "string" ? m.reset : null,
+      forecast: null, hoursToReset: null,
+      willHit80: false, willHit95: false,
+      status: "no-data", note: "无当前用量" };
+    if (base.current === null) { out.push(base); continue; }
+    if (!base.reset) { base.status = "no-reset"; base.note = "无重置时间"; out.push(base); continue; }
+    const resetMs = Date.parse(base.reset);
+    if (!resetMs) { base.status = "no-reset"; base.note = "重置时间无法解析"; out.push(base); continue; }
+    base.hoursToReset = Math.round(((resetMs - now) / 3600000) * 10) / 10;
+    if (resetMs <= now) { base.status = "reset-passed"; base.note = "重置时间已过"; out.push(base); continue; }
+    const points = history
+      .filter((h) => h && h.member === m.name && typeof h.week_pct === "number")
+      .map((h) => ({ t: usageForecastPointMs(h), week_pct: h.week_pct }))
+      .filter((p) => p.t > 0)
+      .sort((a, b) => a.t - b.t);
+    if (points.length < 2) { base.status = "insufficient-history"; base.note = "24 小时内历史不足两点"; out.push(base); continue; }
+    const latest = points[points.length - 1];
+    const inWindow = points.filter((p) => latest.t - p.t <= USAGE_FORECAST_WINDOW_MS);
+    if (inWindow.length < 2) { base.status = "insufficient-history"; base.note = "24 小时内历史不足两点"; out.push(base); continue; }
+    const earliest = inWindow[0];
+    const spanHours = (latest.t - earliest.t) / 3600000;
+    if (!(spanHours > 0)) { base.status = "insufficient-history"; base.note = "历史两点时间相同，无法算增速"; out.push(base); continue; }
+    const rate = (latest.week_pct - earliest.week_pct) / spanHours;
+    base.ratePerHour = Math.round(rate * 100) / 100;
+    if (!(rate > 0)) {
+      base.status = "no-growth";
+      base.note = rate === 0 ? "用量持平，不预测触线" : "用量下降，不预测触线";
+      base.forecast = Math.round(base.current * 10) / 10;
+      out.push(base);
+      continue;
+    }
+    base.status = "ok";
+    base.forecast = Math.min(100, Math.round((base.current + rate * ((resetMs - now) / 3600000)) * 10) / 10);
+    base.willHit80 = base.forecast >= warnAt;
+    base.willHit95 = base.forecast >= stopAt;
+    base.note = base.willHit95 ? `按当前增速，重置前将触 ${stopAt}% 线`
+      : base.willHit80 ? `按当前增速，重置前将触 ${warnAt}% 线` : "按当前增速，重置前不触线";
+    out.push(base);
+  }
+  return { generatedAt: new Date(now).toISOString(), warnPct: warnAt, stopPct: stopAt, members: out };
+}
 // 成员归档：成员记录 archived 为 true 即已归档。归档只隐藏不删除：
 // 1）/api/state 成员墙不再列出；2）/api/alerts 不再为它触发 member-silent；
 // 任务与消息历史仍可查（/api/task 不受影响）。老记录无 archived 字段按未归档处理。
@@ -4875,6 +4946,13 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(Array.isArray(u.history) ? u.history : []));
   }
+  // 用量预测（任务 #824）：GET /api/usage/forecast 返回每成员当前值、
+  // 增速、预测值、重置时间与是否会在重置前触 80%/95% 线，见
+  // computeUsageForecast；只读 usage.json，不写文件。无成员时 members 为空数组。
+  if (url.pathname === "/api/usage/forecast" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(computeUsageForecast(readUsage())));
+  }
   // 用量催报（任务 #429）：POST /api/usage/nudge {member}，经 console 号
   // bus_create_task 建「用量自报」任务。建任务前走与模板派发同一守门
   // （同一顺序：停派 → 在岗预检 → 用量线）：停派成员回 409
@@ -6024,6 +6102,8 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
 
 // 任务 #808：导出写接口鉴权判定与令牌比对供 tests/test_console_write_auth_808.mjs 断言。
 export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES };
+// 任务 #824：导出用量预测纯函数与阈值供 tests/test_console_usage_forecast_824.mjs 断言。
+export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

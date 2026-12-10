@@ -405,7 +405,7 @@ canvas.chart{width:100%;display:block}
 }
 
 /* 写接口令牌输入框（任务 #809） */
-.auth-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:200}
+.auth-modal{position:fixed;inset:0;background:rgba(63,97,136,.18);display:flex;align-items:center;justify-content:center;z-index:200}
 .auth-modal__box{background:var(--surface,#fff);color:var(--text,#222);border:1px solid var(--border,#ccc);border-radius:8px;padding:16px;width:min(420px,92vw)}
 .auth-modal__title{font-weight:700;margin-bottom:8px}
 .auth-modal__msg{margin-bottom:8px}
@@ -851,7 +851,7 @@ function switchTab(name){
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('is-active', p.dataset.pane === name));
   $('page-title').textContent = PAGE_TITLES[name] || name;
   if (name !== 'member') detailMember = null;
-  if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); }
+  if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); loadUsageForecast(); }
   if (name === 'workspace') loadWsTrash();
   if (name === 'audit') loadAuditLog();
   renderAlertbar();
@@ -2352,7 +2352,7 @@ function usageFreshnessBadge(asof){
 function renderUsage(){
   const u = state.usage;
   $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th><th>催报</th></tr>` +
-    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div>`;
+    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
   document.querySelectorAll('#usage [data-nudge]').forEach(b => { b.onclick = () => nudgeUsage(b.dataset.nudge); });
 }
 /* #430 用量页催报：每成员一行「催报」按钮，点后 POST /api/usage/nudge {member}；
@@ -3045,6 +3045,36 @@ function usageSpikeHtml(alerts){
       (detail && !detailIsPts ? `<br><span class="text-dim">${esc(detail)}</span>` : '') + `</div>`;
   }).join('');
 }
+/* #824 用量预测：用量页台账下方加一行预测显示（不另开标签页，复用用量页
+   布局）：GET /api/usage/forecast，每成员一段「当前 · 增速 · 重置时预测 ·
+   是否触 80%/95% 线」；不可预测时显示原因（历史不足/重置已过/无增长等）；
+   接口未就绪（404）时行内显示未就绪，不抛错。文本记 usageForecastText
+   （原始文本，渲染时统一 esc），刷新重渲染后仍保留。 */
+let usageForecastText = '预测读取中…';
+function usageForecastLine(f){
+  if (f == null || typeof f.current !== 'number') return `${f.member}：无当前用量`;
+  const cur = `当前 ${f.current}%`;
+  if (f.status === 'reset-passed') return `${f.member}：${cur} · 重置时间已过，不预测`;
+  if (f.status === 'no-reset') return `${f.member}：${cur} · 无重置时间，不预测`;
+  if (f.status === 'insufficient-history') return `${f.member}：${cur} · 24 小时内历史不足两点，不预测`;
+  if (f.status === 'no-growth') return `${f.member}：${cur} · 增速 ${f.ratePerHour} 点/小时 · 重置时约 ${f.forecast}% · 不触线`;
+  if (f.status === 'ok') {
+    const hit = f.willHit95 ? '将触 95% 线' : f.willHit80 ? '将触 80% 线' : '不触线';
+    return `${f.member}：${cur} · 增速 +${f.ratePerHour} 点/小时 · 重置时约 ${f.forecast}% · ${hit}`;
+  }
+  return `${f.member}：${cur}`;
+}
+async function loadUsageForecast(){
+  try {
+    const r = await apiFetch('/api/usage/forecast');
+    if (!r.ok) throw new Error(r.status === 404 ? '接口未就绪（404）' : '预测读取失败（' + r.status + '）');
+    const d = await r.json();
+    const list = Array.isArray(d.members) ? d.members : [];
+    usageForecastText = list.length ? list.map(usageForecastLine).join('；') : '暂无成员用量';
+  } catch (e) { usageForecastText = '预测读取失败：' + e.message; }
+  const box = $('usage-forecast');
+  if (box) box.textContent = usageForecastText;
+}
 async function loadUsageSpike(){
   const box = $('usage-spike');
   if (!box) return;
@@ -3614,7 +3644,7 @@ async function refresh(){
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadUsageSpike(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
