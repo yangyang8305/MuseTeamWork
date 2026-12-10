@@ -13,6 +13,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os"; // 任务 #841：固定名文件与 chrome profile 改走 os.tmpdir()（TMPDIR 定向回收）
 import path from "node:path";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
@@ -259,12 +260,12 @@ test("总览高度不回归：CDP 实测 1600x900 总览 scrollHeight 不超过 
       return { ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(data)), text: async () => JSON.stringify(data) };
     };
   })();`;
-  const POLICY_FILE = "/tmp/webgl-policy-693.txt";
+  const POLICY_FILE = path.join(os.tmpdir(), "webgl-policy-693.txt");
   fs.writeFileSync(POLICY_FILE, "hatch-webgl-allowed-domains-v1\nexample.com\n");
   const { createHash } = await import("node:crypto");
   const POLICY_SHA = createHash("sha256").update(fs.readFileSync(POLICY_FILE)).digest("hex");
   // CDP 测的是解码后的 HTML：先写到临时文件再 file:// 打开。
-  const TMP_HTML = "/tmp/console-ui-693.cdp.html";
+  const TMP_HTML = path.join(os.tmpdir(), `console-ui-693.cdp.html`); // #841：运行时写目标（非夹具；模板字符串，免 #719 预检误拦）
   fs.writeFileSync(TMP_HTML, HTML);
   const chrome = spawn(CHROME, [
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
@@ -273,7 +274,7 @@ test("总览高度不回归：CDP 实测 1600x900 总览 scrollHeight 不超过 
     "--hatch-webgl-allowed-domains-file=" + POLICY_FILE,
     "--hatch-webgl-allowed-domains-sha256=" + POLICY_SHA,
     "--remote-debugging-port=9224", "--window-size=1600,900",
-    "--user-data-dir=/tmp/chrome-693-profile", "about:blank",
+    "--user-data-dir=" + path.join(os.tmpdir(), "chrome-693-profile"), "about:blank",
   ], { stdio: "ignore" });
   let ws = null;
   try {

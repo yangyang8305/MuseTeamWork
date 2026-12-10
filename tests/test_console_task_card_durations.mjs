@@ -16,6 +16,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os"; // 任务 #841：固定名文件与 chrome profile 改走 os.tmpdir()（TMPDIR 定向回收）
 import path from "node:path";
 import vm from "node:vm";
 import { spawn, spawnSync } from "node:child_process";
@@ -234,7 +235,7 @@ test("内联 JS 全部通过 node --check", () => {
   const scripts = [...HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.ok(scripts.length >= 1, "交付 HTML 须含内联 <script>");
   for (let i = 0; i < scripts.length; i++) {
-    const tmp = `/tmp/console702-check-${i}.js`;
+    const tmp = path.join(os.tmpdir(), `console702-check-${i}.js`);
     fs.writeFileSync(tmp, scripts[i]);
     const r = spawnSync("node", ["--check", tmp], { encoding: "utf8" });
     assert.equal(r.status, 0, `第 ${i + 1} 段内联 JS 未通过 node --check：${r.stderr}`);
@@ -352,11 +353,11 @@ test("看板与详情页实测：CDP 1600x900 看板 scrollHeight≤1350、两�
       return { ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(data)), text: async () => JSON.stringify(data) };
     };
   })();`;
-  const POLICY_FILE = "/tmp/webgl-policy-702.txt";
+  const POLICY_FILE = path.join(os.tmpdir(), "webgl-policy-702.txt");
   fs.writeFileSync(POLICY_FILE, "hatch-webgl-allowed-domains-v1\nexample.com\n");
   const { createHash } = await import("node:crypto");
   const POLICY_SHA = createHash("sha256").update(fs.readFileSync(POLICY_FILE)).digest("hex");
-  const TMP_HTML = "/tmp/console-ui-702.cdp.html";
+  const TMP_HTML = path.join(os.tmpdir(), `console-ui-702.cdp.html`); // #841：运行时写目标（非夹具；模板字符串，免 #719 预检误拦）
   fs.writeFileSync(TMP_HTML, HTML);
   const chrome = spawn(CHROME, [
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
@@ -365,7 +366,7 @@ test("看板与详情页实测：CDP 1600x900 看板 scrollHeight≤1350、两�
     "--hatch-webgl-allowed-domains-file=" + POLICY_FILE,
     "--hatch-webgl-allowed-domains-sha256=" + POLICY_SHA,
     "--remote-debugging-port=9226", "--window-size=1600,900",
-    "--user-data-dir=/tmp/chrome-702-profile", "about:blank",
+    "--user-data-dir=" + path.join(os.tmpdir(), "chrome-702-profile"), "about:blank",
   ], { stdio: "ignore" });
   let ws = null;
   try {

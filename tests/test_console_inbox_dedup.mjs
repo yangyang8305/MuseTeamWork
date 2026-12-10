@@ -14,6 +14,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os"; // 任务 #841：固定名文件与 chrome profile 改走 os.tmpdir()（TMPDIR 定向回收）
 import path from "node:path";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
@@ -270,7 +271,7 @@ test("高度不回归：CDP 实测收件箱页 scrollHeight 不超过 1350px", {
       return { ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(data)), text: async () => JSON.stringify(data) };
     };
   })();`;
-  const POLICY_FILE = "/tmp/webgl-policy-588.txt";
+  const POLICY_FILE = path.join(os.tmpdir(), "webgl-policy-588.txt");
   fs.writeFileSync(POLICY_FILE, "hatch-webgl-allowed-domains-v1\nexample.com\n");
   const { createHash } = await import("node:crypto");
   const POLICY_SHA = createHash("sha256").update(fs.readFileSync(POLICY_FILE)).digest("hex");
@@ -281,7 +282,7 @@ test("高度不回归：CDP 实测收件箱页 scrollHeight 不超过 1350px", {
     "--hatch-webgl-allowed-domains-file=" + POLICY_FILE,
     "--hatch-webgl-allowed-domains-sha256=" + POLICY_SHA,
     "--remote-debugging-port=9224", "--window-size=1600,900",
-    "--user-data-dir=/tmp/chrome-588-profile", "about:blank",
+    "--user-data-dir=" + path.join(os.tmpdir(), "chrome-588-profile"), "about:blank",
   ], { stdio: "ignore" });
   let ws = null;
   try {

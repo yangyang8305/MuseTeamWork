@@ -95,11 +95,11 @@ class FleetWsFallbackTest(EnvGuard, unittest.TestCase):
         self.assertNotIn("worker-token", token_file)
 
     def test_env_vars_override_defaults(self):
-        os.environ["FLEET_BUS_KEY_FILE"] = "/tmp/env-key-830.txt"
-        os.environ["FLEET_BUS_TOKEN_FILE"] = "/tmp/env-token-830.txt"
+        os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(tempfile.gettempdir(), "env-key-830.txt")
+        os.environ["FLEET_BUS_TOKEN_FILE"] = os.path.join(tempfile.gettempdir(), "env-token-830.txt")
         _, key_file, token_file = self.mod._bus_config()
-        self.assertEqual(key_file, "/tmp/env-key-830.txt")
-        self.assertEqual(token_file, "/tmp/env-token-830.txt")
+        self.assertEqual(key_file, os.path.join(tempfile.gettempdir(), "env-key-830.txt"))
+        self.assertEqual(token_file, os.path.join(tempfile.gettempdir(), "env-token-830.txt"))
 
     def test_missing_files_raise_clear_error_without_token(self):
         missing_key = os.path.join(self.tmp, "no-such-relay-key.txt")
@@ -136,11 +136,11 @@ class FleetSendFallbackTest(EnvGuard, unittest.TestCase):
                          os.path.join(self.tmp, "chovy-agent-token.txt"))
 
     def test_env_vars_override_defaults(self):
-        os.environ["FLEET_BUS_KEY_FILE"] = "/tmp/env-key-830.txt"
-        os.environ["FLEET_BUS_TOKEN_FILE"] = "/tmp/env-token-830.txt"
+        os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(tempfile.gettempdir(), "env-key-830.txt")
+        os.environ["FLEET_BUS_TOKEN_FILE"] = os.path.join(tempfile.gettempdir(), "env-token-830.txt")
         key_file, token_file = self.mod._bus_credential_files()
-        self.assertEqual(key_file, "/tmp/env-key-830.txt")
-        self.assertEqual(token_file, "/tmp/env-token-830.txt")
+        self.assertEqual(key_file, os.path.join(tempfile.gettempdir(), "env-key-830.txt"))
+        self.assertEqual(token_file, os.path.join(tempfile.gettempdir(), "env-token-830.txt"))
 
     def test_missing_key_file_raises_clear_error_without_token(self):
         os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(
@@ -185,11 +185,11 @@ class FleetFileFallbackTest(EnvGuard, unittest.TestCase):
                          os.path.join(self.tmp, "chovy-agent-token.txt"))
 
     def test_env_vars_override_defaults(self):
-        os.environ["FLEET_BUS_KEY_FILE"] = "/tmp/env-key-830.txt"
-        os.environ["FLEET_BUS_TOKEN_FILE"] = "/tmp/env-token-830.txt"
+        os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(tempfile.gettempdir(), "env-key-830.txt")
+        os.environ["FLEET_BUS_TOKEN_FILE"] = os.path.join(tempfile.gettempdir(), "env-token-830.txt")
         key_file, token_file = self.mod._bus_credential_files()
-        self.assertEqual(key_file, "/tmp/env-key-830.txt")
-        self.assertEqual(token_file, "/tmp/env-token-830.txt")
+        self.assertEqual(key_file, os.path.join(tempfile.gettempdir(), "env-key-830.txt"))
+        self.assertEqual(token_file, os.path.join(tempfile.gettempdir(), "env-token-830.txt"))
 
     def test_missing_key_file_raises_clear_error_without_token(self):
         os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(
