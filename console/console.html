@@ -84,15 +84,18 @@ a{color:var(--accent)}
 .text-err{color:var(--bad-ink)}
 
 /* ---------- 控件 ---------- */
-.btn{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:5px 12px;cursor:pointer;font-size:14px;line-height:1.4}
-.btn:hover{border-color:var(--accent);color:var(--accent)}
-.btn:disabled{opacity:.5;cursor:default}
-.btn:disabled:hover{border-color:var(--border);color:var(--text-1)}
+/* #858 按钮三态统一：默认/悬停/禁用；悬停仅用已有浅色雾蓝灰令牌（--border/--surface-2 及语义底色），不新增配色、不加黑色遮罩；悬停规则以 :not(:disabled):not([disabled]) 守卫，禁用悬停不触发高亮。 */
+.btn{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:5px 12px;cursor:pointer;font-size:14px;line-height:1.4;transition:background-color .15s ease,border-color .15s ease,color .15s ease,opacity .15s ease}
+.btn:not(:disabled):not([disabled]):hover{background:var(--border);border-color:var(--accent);color:var(--accent)}
 .btn--primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.btn--primary:hover{color:var(--accent-ink);opacity:.92}
+.btn--primary:not(:disabled):not([disabled]):hover{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);opacity:.92}
 .btn--danger{background:none;border-color:var(--border);color:var(--bad-ink)}
+.btn--danger:not(:disabled):not([disabled]):hover{background:var(--bad-bg);border-color:var(--bad);color:var(--bad-ink)}
 .btn--small{padding:2px 8px;font-size:12px}
 .btn--ok{color:var(--ok-ink)}
+.btn--ok:not(:disabled):not([disabled]):hover{background:var(--ok-bg);border-color:var(--ok);color:var(--ok-ink)}
+.btn:disabled,.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .chip{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:3px 12px;cursor:pointer;font-size:14px}
 .chip.is-on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 input[type="text"],input[type="search"],input[type="number"],select,textarea{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:5px 10px;font-size:14px}
@@ -107,7 +110,8 @@ textarea{line-height:1.5}
 .toolbar .spacer{flex:1}
 .pager{display:inline-flex;align-items:center;gap:8px}
 .link-button{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font-size:14px}
-.link-button:hover{text-decoration:underline}
+.link-button:not(:disabled):not([disabled]):hover{text-decoration:underline}
+.link-button:disabled,.link-button[disabled]{opacity:.5;cursor:not-allowed}
 
 /* ---------- 徽标与状态 ---------- */
 .badge{display:inline-block;border-radius:999px;font-size:12px;font-weight:500;line-height:20px;padding:0 8px;background:var(--surface-2);color:var(--text-2);white-space:nowrap}
