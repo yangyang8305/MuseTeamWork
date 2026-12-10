@@ -784,7 +784,10 @@
 
 - [x] 控制台首页 gzip 传输与 ETag 缓存（2026-12-11 05:49 轮新提，来源：本轮现网实测首页 253631 字节无压缩无缓存头）：见均衡迭代清单性能类同名项，本轮已派 worker-02 推进。验收同该项。
 
-- [ ] 控制台 /api JSON 响应 gzip 传输（2026-12-11 06:49 轮新提，#874 续项：首页已 gzip，但 /api/state 等 JSON 接口仍原文传输，全量 state 约 60KB 量级、每轮刷新都走组网代理）：服务端对 /api/* 的 JSON 响应在客户端接受 gzip 且正文超过阈值（如 1KB）时压缩传输，带 Vary: Accept-Encoding；小响应与差量响应（{"seq":N,"changed":false}）不压缩；不接受 gzip 的客户端原文不变；错误响应形状不变。验收：现网带 gzip 头请求 /api/state 全量 Content-Encoding=gzip 且解压后与原文逐字节一致、传输字节显著小于原文；差量响应不压缩；无 gzip 头原文不变；新测试不少于 8 项且基线对照有失败。
+- [x] 控制台 /api JSON 响应 gzip 传输（2026-12-11 06:49 轮新提，#874 续项：首页已 gzip，但 /api/state 等 JSON 接口仍原文传输，全量 state 约 60KB 量级、每轮刷新都走组网代理）：服务端对 /api/* 的 JSON 响应在客户端接受 gzip 且正文超过阈值（如 1KB）时压缩传输，带 Vary: Accept-Encoding；小响应与差量响应（{"seq":N,"changed":false}）不压缩；不接受 gzip 的客户端原文不变；错误响应形状不变。验收：现网带 gzip 头请求 /api/state 全量 Content-Encoding=gzip 且解压后与原文逐字节一致、传输字节显著小于原文；差量响应不压缩；无 gzip 头原文不变；新测试不少于 8 项且基线对照有失败。
+  - 2026-12-11 07:49 轮闭合：#879（worker-01）已过审并随服务端 v110 上线——交付 server.mjs 388092 字节 sha 977fce63…，diff +173/-0 只动 /api JSON 发送路径（>1024 字节才压缩、恰好 1024 不压、差量不压、Vary 合并、非 JSON/304 直通）；新测试总管独立复跑 14/14、v109 基线 0/14；现网 /api/state 原文 69741 字节、gzip 13982 字节（解压与原文仅 now 时间字段不同，其余逐项一致）、差量 28 字节不压缩、无 gzip 头原文不变。仓库 server-v110.mjs、console/server.mjs、tests/test_console_api_gzip_879.mjs 入库，基线 server-v110.mjs.b64 已放。性能类计数＋1。
+
+- [ ] fleet-ws 文件下载 Range 分段（2026-12-11 07:49 轮新提，来源：共享区大文件经组网代理整文件传输，中断只能从头重传，控制台预览大视频/大图同样整文件拉取）：fleet-ws 文件读取接口支持 Range: bytes=start-end，命中回 206 与 Content-Range、Accept-Ranges: bytes，越界回 416，不带 Range 行为与现行逐字节一致；控制台文件代理透传 Range。验收：现网对一个已知文件分三段取回拼接后 sha256 与整文件一致；越界请求回 416；不带 Range 回 200 全文不变；新测试不少于 8 项且基线对照有失败。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -1013,7 +1016,7 @@
 - [ ] 仓库根目录整理（旧项）
 - [x] ui-design.md 与现网实现差异对照更新（2026-12-10 21:49 轮闭合：#847 worker-02，差异 33 条 A6/B15/C12 带行号证据，修订版 29644 字节 sha a3a7b3d0…，附录 JSON 可解析、令牌 23 个 varRefs=220；已并入 docs/ui-design.md）
   - 2026-12-10 20:49 轮已派 #847（worker-02，基线 docs/ui-design.md.b64 #829 版与 console-v106.html.b64），验收交下一轮。
-- [ ] 成员协议文档与参考客户端配套说明
+- [x] 成员协议文档与参考客户端配套说明（2026-12-11 07:49 轮闭合：#880 worker-02，docs/member-protocol-guide.md 18872 字节 sha 3d7995de…，接口 23/23 子集、验收清单 14 项、常见错误 9 条、标「契约未规定」5 类；核对脚本 docs/check_member_protocol_guide.py 总管独立复跑退出 0、基线对照退出 1；文档与接入类计数＋1）
 - [ ] 新号接入后自动自检报告（2026-12-09 考察轮新增，来源：Letta ADE——可视化检查成员状态与记忆块，https://toolspotter.co/tool/letta-ai；builderz-labs mission-control——成员自动发现，https://www.x-cmd.com/install/mission-control/）：join-setup.sh 跑完自动出一份自检报告（心跳、共享工作区令牌、看门狗三项）存进共享工作区。验收：下一次新号接入演练后共享区有自检报告文件，三项结果均为通过且与现网核对一致。注：实现与 dry-run 已验证（见下），但验收标准要等下一个真新号接入才算数，本项暂不划。
   - 进行中（2026-12-09 15:49 轮）：#713 已派 worker-01，基线 join-setup.sh.b64，验收交下一轮。#713 回报：join-setup-v2.sh 与测试 30 项全过，本机自检三项均通过。
   - 2026-12-09 16:49 轮闭合：#713 已过审——join-setup-v2.sh 取回 20660 字节 sha 299b2ae7…，diff 132 行只动自检相关处，bash -n 通过，测试总管独立复跑 30/30；总管 --dry-run 复核通过（退出 0，自检报告三项均为“未执行”、未调任何接口）。仓库 join-setup.sh 已换成 v2 版，共享区 join-setup.sh.b64（中转与 fleet-ws 两路）已同步为 v2。验收标准里的“下一次新号接入演练后共享区有自检报告”待下一个真新号接入时核对。

@@ -1,3 +1,10 @@
+// 任务 #879：控制台 /api JSON 响应 gzip 传输（见 installApiJsonGzip、
+//   sendApiJson、encodeApiJsonBody、shouldGzipApiJson）。/api/* 的 JSON
+//   响应在客户端接受 gzip 且正文超过 1024 字节时 gzip 传输，带
+//   Content-Encoding: gzip 与 Vary: Accept-Encoding；不超过阈值（含
+//   /api/state 差量小响应）、不接受 gzip、非 JSON、304/204 与已带
+//   Content-Encoding 的响应原文不变。只动 JSON 响应发送路径，不改
+//   业务逻辑、字段、状态码与首页 gzip/ETag 行为；不部署。
 // 任务 #874：控制台首页 HTML gzip 传输与 ETag 缓存（见 serveHomeHtml、
 //   acceptsGzip、homeHtmlEtag、getHomeHtml）。仅 GET / 与 /console.html：
 //   Accept-Encoding 含 gzip（q>0）回 gzip + Vary，强 ETag 为原文 sha256，
@@ -1987,6 +1994,165 @@ function serveHomeHtml(req, res, file = HTML_FILE) {
   headers["Content-Length"] = body.length;
   res.writeHead(200, headers);
   return res.end(req.method === "HEAD" ? undefined : body);
+}
+// 任务 #879：/api JSON gzip 阈值口径——正文（UTF-8 字节数）超过
+// 1024 才压缩，恰好 1024 不压缩；差量响应 {"seq":N,"changed":false}
+// 远小于阈值，恒不压缩。
+const API_JSON_GZIP_MIN_BYTES = 1024;
+// 任务 #879：是否 JSON 内容类型。无 Content-Type 的 /api 响应在本
+// 服务端均为 JSON 错误体（writeHead(400) 后 end('{"error":...}')），
+// 按 JSON 对待，压缩与否仍走同一阈值/Accept-Encoding 规则；显式
+// 非 JSON（text/csv、image/*、文件透传等）一律不碰。
+function isApiJsonContentType(contentType) {
+  if (!contentType) return true;
+  const mime = String(contentType).split(";")[0].trim().toLowerCase();
+  return mime === "application/json" || mime.endsWith("+json");
+}
+// 任务 #879：纯判定——接受 gzip（沿 #874 acceptsGzip 的 q 值口径）
+// 且正文超过阈值且为 JSON 才压缩。
+function shouldGzipApiJson(acceptEncoding, byteLength, contentType) {
+  return byteLength > API_JSON_GZIP_MIN_BYTES &&
+    isApiJsonContentType(contentType) && acceptsGzip(acceptEncoding);
+}
+// 任务 #879：纯编码——返回 { body: Buffer, gzipped }；不压缩时 body
+// 为原文逐字节，压缩时为 zlib gzip（level 6，与首页一致）。
+function encodeApiJsonBody(body, acceptEncoding, contentType) {
+  const raw = Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8");
+  if (!shouldGzipApiJson(acceptEncoding, raw.length, contentType))
+    return { body: raw, gzipped: false };
+  try { return { body: zlib.gzipSync(raw, { level: 6 }), gzipped: true }; }
+  catch { return { body: raw, gzipped: false }; }
+}
+function apiJsonHeaderKey(headers, name) {
+  return Object.keys(headers).find((k) => k.toLowerCase() === name);
+}
+function apiJsonSetHeader(headers, name, value) {
+  const key = apiJsonHeaderKey(headers, name.toLowerCase());
+  headers[key || name] = value;
+}
+// 任务 #879：JSON 响应恒带 Vary: Accept-Encoding（压缩与否随该头
+// 变化，缓存须按它区分）；已有 Vary 时合并、不重复添加。
+function apiJsonAddVary(headers) {
+  const key = apiJsonHeaderKey(headers, "vary");
+  if (!key) { headers.Vary = "Accept-Encoding"; return headers; }
+  const cur = Array.isArray(headers[key]) ? headers[key].join(", ") : String(headers[key]);
+  if (!/(^|,)\s*(\*|accept-encoding)\s*(,|$)/i.test(cur))
+    headers[key] = cur ? cur + ", Accept-Encoding" : "Accept-Encoding";
+  return headers;
+}
+// 任务 #879：JSON 发送函数——body 可为字符串/Buffer/待序列化对象；
+// 状态码与 JSON 结构不变，压缩时补 Content-Encoding 与压缩后
+// Content-Length，不压缩时除 Vary 外头部原样。
+function sendApiJson(req, res, status, body, headers = {}) {
+  const raw = (typeof body === "string" || Buffer.isBuffer(body))
+    ? body : JSON.stringify(body);
+  const out = { ...headers };
+  if (!apiJsonHeaderKey(out, "content-type"))
+    out["Content-Type"] = "application/json";
+  apiJsonAddVary(out);
+  const alreadyEncoded = !!apiJsonHeaderKey(out, "content-encoding");
+  const enc = alreadyEncoded
+    ? { body: Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), "utf8"), gzipped: false }
+    : encodeApiJsonBody(raw, req && req.headers && req.headers["accept-encoding"],
+        out[apiJsonHeaderKey(out, "content-type")]);
+  if (enc.gzipped) {
+    apiJsonSetHeader(out, "Content-Encoding", "gzip");
+    apiJsonSetHeader(out, "Content-Length", enc.body.length);
+  }
+  res.writeHead(status, out);
+  return res.end(enc.body);
+}
+// 任务 #879：/api 入口包装——只拦截 JSON 响应的 writeHead/write/end
+// 并缓冲正文，end 时按阈值决定 gzip 或原文，覆盖全部既有路由（含
+// 无 Content-Type 的 JSON 错误体）而无需逐路由改调用点。非 JSON、
+// 304/204、已带 Content-Encoding/Content-Range 的响应在 writeHead
+// 时即判定直通：头部与正文（含流式 pipe）完全原样。非 /api 路径
+// 不安装，首页 gzip/ETag 行为不受影响。
+function installApiJsonGzip(req, res, pathname) {
+  if (pathname !== "/api" && !String(pathname).startsWith("/api/")) return false;
+  if (res.__apiJsonGzipInstalled) return false;
+  res.__apiJsonGzipInstalled = true;
+  const origWriteHead = res.writeHead.bind(res);
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  let status = null, statusMessage = null, headers = null;
+  let decided = null; // true=缓冲 JSON，false=直通
+  let chunks = [], ended = false;
+  const normalizeHeaders = (h) => {
+    if (!h) return {};
+    if (Array.isArray(h)) {
+      const out = {};
+      for (let i = 0; i + 1 < h.length; i += 2) out[h[i]] = h[i + 1];
+      return out;
+    }
+    return { ...h };
+  };
+  const decide = () => {
+    const ctKey = headers && apiJsonHeaderKey(headers, "content-type");
+    const ct = ctKey ? headers[ctKey]
+      : (typeof res.getHeader === "function" ? res.getHeader("content-type") : undefined);
+    decided = status !== 204 && status !== 304 &&
+      !(headers && apiJsonHeaderKey(headers, "content-encoding")) &&
+      !(headers && apiJsonHeaderKey(headers, "content-range")) &&
+      isApiJsonContentType(ct);
+    return decided;
+  };
+  const toBuffer = (chunk, encoding) => Buffer.isBuffer(chunk) ? chunk
+    : chunk instanceof Uint8Array ? Buffer.from(chunk)
+    : Buffer.from(String(chunk), typeof encoding === "string" ? encoding : "utf8");
+  res.writeHead = (code, reasonOrHeaders, maybeHeaders) => {
+    status = code;
+    if (typeof reasonOrHeaders === "string") {
+      statusMessage = reasonOrHeaders;
+      headers = normalizeHeaders(maybeHeaders);
+    } else {
+      statusMessage = null;
+      headers = normalizeHeaders(reasonOrHeaders);
+    }
+    if (!decide()) {
+      return statusMessage ? origWriteHead(code, statusMessage, headers)
+        : origWriteHead(code, headers);
+    }
+    return res;
+  };
+  res.write = (chunk, encoding, callback) => {
+    const cb = typeof encoding === "function" ? encoding : callback;
+    if (decided === null) {
+      status = res.statusCode || 200; headers = {}; decide();
+    }
+    if (!decided) return origWrite(chunk, encoding, callback);
+    if (chunk !== undefined && chunk !== null) chunks.push(toBuffer(chunk, encoding));
+    if (typeof cb === "function") cb();
+    return true;
+  };
+  res.end = (chunk, encoding, callback) => {
+    const cb = typeof chunk === "function" ? chunk
+      : typeof encoding === "function" ? encoding : callback;
+    if (ended) { if (typeof cb === "function") cb(); return res; }
+    if (decided === null) {
+      status = res.statusCode || 200; headers = {}; decide();
+      if (!decided) { ended = true; return origEnd(chunk, encoding, callback); }
+    } else if (!decided) {
+      ended = true; return origEnd(chunk, encoding, callback);
+    }
+    ended = true;
+    if (chunk !== undefined && chunk !== null && typeof chunk !== "function")
+      chunks.push(toBuffer(chunk, encoding));
+    const raw = Buffer.concat(chunks);
+    const out = apiJsonAddVary({ ...headers });
+    const ctKey = apiJsonHeaderKey(out, "content-type");
+    const enc = encodeApiJsonBody(raw,
+      req && req.headers && req.headers["accept-encoding"],
+      ctKey ? out[ctKey] : undefined);
+    if (enc.gzipped) {
+      apiJsonSetHeader(out, "Content-Encoding", "gzip");
+      apiJsonSetHeader(out, "Content-Length", enc.body.length);
+    }
+    if (statusMessage) origWriteHead(status, statusMessage, out);
+    else origWriteHead(status, out);
+    return typeof cb === "function" ? origEnd(enc.body, cb) : origEnd(enc.body);
+  };
+  return true;
 }
 const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
   ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
@@ -4961,6 +5127,9 @@ function requireWriteToken(req, res, pathname) {
 }
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
+  // 任务 #879：/api JSON 响应 gzip 包装须在写接口鉴权 401 之前安装，
+  // 使全部 /api JSON（含错误体）走同一发送规则；非 /api 不安装。
+  installApiJsonGzip(req, res, url.pathname);
   // 任务 #808：写接口不带 Access-Control-Allow-Origin: *（设计 §2.4）；
   // 读接口与静态页保持现状。写接口先过令牌鉴权再进业务（设计 §1.3）。
   // OPTIONS 预检到写接口路径时同样不带该头（预检因此不通过，跨域写调用被拦）。
@@ -6543,6 +6712,10 @@ export { parseWsPageParams, wsListEtag, ifNoneMatchMatches };
 // 任务 #874：导出首页 gzip/ETag 纯函数与响应入口供
 // tests/test_console_gzip_etag_874.mjs 断言。
 export { acceptsGzip, homeHtmlEtag, getHomeHtml, clearHomeHtmlCache, serveHomeHtml };
+// 任务 #879：导出 /api JSON gzip 阈值、纯判定/编码、发送函数与入口
+// 包装供 tests/test_console_api_gzip_879.mjs 断言。
+export { API_JSON_GZIP_MIN_BYTES, isApiJsonContentType, shouldGzipApiJson,
+  encodeApiJsonBody, sendApiJson, installApiJsonGzip };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
