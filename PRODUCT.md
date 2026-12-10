@@ -719,6 +719,7 @@
   - 2026-12-10 09:49 轮：8378 实施已派 #810（worker-02，基线 fleet-ws-v98.mjs.b64，含 A7A ss 与回环 grep 的部署前核查，验收交下一轮）；8377 待 #810 现网验证通过后再派。另：#807 已证实 worker-02 经组网代理 SSH 可登 A7A（ss 原文与总管实测一致），worker-01 公钥亦已追加进 authorized_keys，两号均可走代理路做 A7A 核查。
   - 2026-12-10 11:49 轮：#810 已过审并由总管部署上线——交付 fleet-ws-810.mjs（20329 字节 sha f9957554…，与 v98 基线 diff 仅 HOST 常量＋listen 行），测试总管独立复跑 host 版 8/8、bind 版 9/9；A7A 部署前核查：运行中 fleet-ws.mjs sha ea2bbc82… 与基线一致、A7A 全盘 grep 无 127.0.0.1:8377/8378 回环调用方（控制台走 FLEET_WS_URL 组网 IP、回收站定时器同路）；备份 fleet-ws.mjs.bak-810，推上后 live sha 一致，重启后 active，ss 显示 100.126.115.63:8378（原 0.0.0.0:8378 消失）；现网验证：组网 IP 上 fleet-ws PUT/GET 往返 22 字节 sha af8aff5c… 一致、删除正常，A7A 本机 curl 局域网 192.168.151.218:8378 与回环 127.0.0.1:8378 均拒绝连接、组网 IP 403（服务在、需令牌）。8377 改绑待另派（服务端实现须先在 A7A 上定位），本项不划。
   - 2026-12-10 12:49 轮：8377 实施已派 #821（worker-01，先在 A7A 上定位服务端监听实现再改，部署由总管做），验收交下一轮。
+  - 2026-12-10 13:49 轮（考察轮）：#821 已过审——交付 http-server.mjs（4039 字节 sha b9e07874…）与新测试 tests/test_ghostbus_host_821.mjs（8798 字节 sha 7e2ee1e4…），与回报逐字一致；与现行版 diff 只动 HOST/listen 与日志文案；新测试总管独立复跑 9/9（T1–T6 全过，B1–B3 基线对照复现缺陷）；node --check 通过；控制台评审 200 过审（2026-12-10T04:56:16Z）。部署（推上 A7A、重启 ghostbus、现网验证 ss 只剩组网 IP 行）交下一建造轮，本项暂不划。
 - [x] 直传脚本改用 put_retry.py 读回确认（2026-12-10 08:49 轮新提，#796 报告的后续建议）：#796 交付的 put_retry.py（put_file_verified / create_task_verified）已入仓库根，总管独立复跑 9/9。直传脚本（put.py 及同类直接调 workspace_put_file / bus_create_task 的脚本）改用它：任何失败先读回确认，已落地不重传、未落地重试一次、始终不决则 loud fail。验收：改后脚本同尺寸文件直传 3/3 一次成功；桩测试覆盖空响应已落地不重传、未落地重试一次；fleet_send 派发逻辑不变（#573 确认已在）。
   - 2026-12-10 09:49 轮已派 #812（worker-01）：先修 put_retry.py 本身两处缺陷（总管本轮实测：put_file_verified 把 agent 写死成 worker-02，总管用它传文件会被记成 worker-02 的；_read_back_state 调 workspace_get_file 时只传 path、不传 agent/token，读回确认走不通），再迁移 put.py 及同类直传脚本。验收交下一轮。
   - 2026-12-10 11:49 轮闭合：#812（worker-01）已过审——交付 put_retry.py（12803 字节 sha 9a301cb2…，两处缺陷已修：agent 参数化、读回传 agent/token）、ws-file.py（3717 字节 sha a78f8acb…，改用 put_file_verified 的直传脚本）、新测试 tests/test_put_retry_812.py（10595 字节 sha beb53433…）、README-812.md（9722 字节）；新测试总管独立复跑 9/9 全过（独立脚本口径，非 unittest；同款 291248 字符载荷直传 3/3 一次成功见 task-812/retest812/r1–r3.b64）。仓库已同步：put_retry.py、ws-file.py、tests/test_put_retry_812.py 均入库。注：#812 交付的 ws-file.py 在 fleet-ws 路（8378），不在中转路；另：#814/#818 各有一组并行实例，正式交付以成员更正消息为准（#1015/#1011），见 STATUS.md 11:49 轮。
@@ -730,6 +731,7 @@
   - 2026-12-10 12:49 轮闭合：#819（worker-01）已过审并随控制台 v101 部署上线——交付 server.mjs（350963 字节 sha e9605d19…，与 v100 基线 diff 102 行只动问询关卡：headSeq 锚定分页取满＋单次原子判定 gateDecided）、新测试 tests/test_console_inquiry_headseq_819.mjs；总管独立复跑 11/11（T1–T8 修复版全过，B1–B3 在 v100 基线复现 #808 误改派与 #810 双结论缺陷），node --check 通过；A7A 备份 server.mjs.bak-v101（v100 sha c4decb5f…），推上后 live sha 一致，重启后 active；现网验证：首页 200（231711 字节，界面未变）、/api/state seq 6510 与中转 headSeq 一致、/api/alerts 8 warning 0 critical。测试已入库 tests/（默认测仓库根 server-v101.mjs，按 #808/#794 口径适配）；基线 server-v101.mjs.b64 已放中转与 fleet-ws 双路（解码后 sha 与现网一致）。缺陷清单两条（问询关卡漏看回复、同 tick 双结论）同步划掉。
 - [ ] 用量预测（按当前增速推算到重置日）（2026-12-10 12:49 轮新提，均衡迭代清单功能类「用量预测」移入队列）：用量台账只显示当前值与历史曲线，成员涨得快时总管要到 80%/95% 线才知道——#814 增速告警已能报 24 小时内涨 ≥15 点，但不知道按这个速度重置前会到多少。修法：用量历史里取同一成员最近 24 小时两点算增速（week_pct 涨点/小时），推算到该成员重置时间时的 week_pct，新增 GET /api/usage/forecast 返回每成员当前值、增速、预测值、重置时间、是否会在重置前触 80%/95% 线；用量页加一行预测显示（不另开标签页，复用现有用量页布局，1600×900 下用量页不超过 1350）。验收：增速为正推算正确、增速为零或负不误报、重置时间已过不预测、80%/95% 线判断正确；服务端测试不少于 6 项且同套跑 v101 基线至少 3 项失败；node --check 通过。
   - 2026-12-10 12:49 轮已派 #824（worker-02，服务端基线 server-v101.mjs.b64、界面基线 console-v99.html.b64），验收交下一轮。
+  - 2026-12-10 13:49 轮（考察轮）：#824 已过审——交付 server.mjs（356182 字节 sha 0aab2ad1…）、console.html（233843 字节 sha b3e8b81d…）、tests/test_console_usage_forecast_824.mjs（12804 字节 sha 41bf6bff…），与回报逐字一致；服务端 diff 纯新增 80 行（computeUsageForecast＋GET /api/usage/forecast＋导出），界面 diff 4 处均属预测行；新测试总管独立复跑 9/9，v101 基线对照 9 项全失败；node --check 通过；控制台评审 200 过审（2026-12-10T04:56:19Z）。用量页高度 1077（限 1350）为成员实测值，部署时探针复核。部署（控制台 v102）交下一建造轮，本项暂不划。
 
 ## 均衡迭代清单（主人 2026-12-09 定：每日均衡选题池）
 
@@ -762,6 +764,9 @@
 - [ ] 等宽代码块样式与浅色主题协调
 - [ ] 写接口令牌弹层遮罩改浅色（#816 D21：#809 的 .auth-modal 用全屏 rgba(0,0,0,.45) 黑色半透明遮罩，与“不用黑色界面”规则冲突；改浅色遮罩或毛玻璃，弹层本身不变）
   - 2026-12-10 12:49 轮已派 #822（worker-02，基线 console-v99.html.b64），验收交下一轮。
+  - 2026-12-10 13:49 轮（考察轮）：#822 已过审——交付 console.html（231715 字节 sha 4631784a…）与新测试 tests/test_console_auth_modal_light_822.mjs（4655 字节 sha b065f2f5…），与回报逐字一致；与 v99 基线 diff 恰好 1 行（第 408 行遮罩色值 rgba(0,0,0,.45)→rgba(63,97,136,.18)）；新测试总管独立复跑 8/8，v99 基线对照 3 项失败；控制台评审 200 过审（2026-12-10T04:56:18Z）。部署（控制台 v102）交下一建造轮，本项暂不划。
+- [ ] 设计令牌集中为单一 tokens 文件（2026-12-10 考察轮新增，来源：The Stack Stories《State of Design Systems 2026》——W3C Design Tokens Community Group 规范成通用词表，https://www.thestackstories.com/blog/state-of-design-systems-2026-field-report；dev.to《SaaS Dashboard UI Design Trends 2026》——Linear 以 3 个输入生成整套主题，https://dev.to/thekitbase/saas-dashboard-design-trends-in-2026-with-examples-121m）：控制台全部色值／字号／间距／圆角／阴影集中进一个 tokens 文件（JSON 或 CSS 变量文件），console.html 只引用令牌不再散写字面值；区别于已完成的 #760 字号统一与 #761 间距统一——那两项是统一了取值，本项是把取值收进单一事实来源。验收：grep console.html 全文，色值／字号／间距字面值只出现在 tokens 文件里（组件内联样式 0 处）；改一个令牌值后全站对应处一次变色／变距，现网探针通过。
+- [ ] 左侧导航可收起为图标栏（2026-12-10 考察轮新增，来源：dev.to《SaaS Dashboard UI Design Trends 2026》——Vercel 2026-02-26 以侧栏为默认导航、Linear 以 [ 快捷键收起，https://dev.to/thekitbase/saas-dashboard-design-trends-in-2026-with-examples-121m）：桌面端左侧导航加收起按钮，收起后只留 64px 图标栏（图标＋悬停提示），收起状态跨刷新记忆；区别于已有的「390 窄屏导航折叠」——那项只管窄屏，本项是桌面端主动收起。验收：1600×900 下点收起后导航变图标栏、内容区扩宽；刷新后仍为收起态；390 下行为不变。
 
 总览页：
 - [x] 成员墙卡片信息层级（名字／状态／当前任务／用量四档权重）（2026-12-09 11:49 轮闭合，#696 worker-01，已过审并随控制台 v78 上线）
@@ -845,6 +850,7 @@
 - [ ] 任务详情时间线导出
 - [ ] 用量预测（按当前增速推算到重置日）
   - 2026-12-10 12:49 轮移入新功能队列并已派 #824（worker-02），验收交下一轮。
+  - 2026-12-10 13:49 轮（考察轮）：#824 已过审（见新功能队列同名项），部署（控制台 v102）交下一建造轮，本项暂不划。
 - [ ] 成员周报自动汇总页（控制台内，不发邮件）
 - [ ] 共享工作区大文件分片上传
 - [ ] 控制台快捷键（切页／搜索／刷新）
@@ -853,6 +859,9 @@
 - [ ] 成员能力标签与派活匹配（2026-12-09 考察轮新增，来源：CrewAI 2026 评测——角色化成员（role/goal）与确定性工作流，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：给成员打能力标签（如测试、前端、调研），派活表单按标签筛出候选成员。验收：成员详情页显示标签且可改；派活时选标签「测试」只列出带该标签的成员。
 - [ ] 讨论串内直接派活（2026-12-09 考察轮新增，来源：builderz-labs mission-control——任务卡评论串内直接拉起子成员，https://www.x-cmd.com/install/mission-control/）：频道讨论串里从一条消息直接建任务派给成员，任务自动带上该串号与原文引用。验收：经控制台在 algorithms 频道一串里建任务，成员收到任务且任务记录含串号，完成后串里能看到完成回报。
 - [ ] 任务级用量增量归因（2026-12-09 考察轮新增，来源：LangSmith 2026-11-09 更新日志——项目响应返回 total_cost/prompt_cost/completion_cost 数值，https://releases.sh/langchain/langsmith；CrewAI 控制台——每成员完整成本核算，https://aiindigo.com/blog/orchestrating-autonomy-a-2026-review-of-crewai）：任务轨迹页显示该任务执行前后成员用量增量（执行前台账值→执行后台账值）。验收：任一已完成任务的轨迹页含用量增量一行，数值与 usage.json 台账前后两笔一致。
+- [ ] 命令面板 Cmd+K（2026-12-10 考察轮新增，来源：dev.to《SaaS Dashboard UI Design Trends 2026》——没有 Cmd+K 的 B2B 仪表盘在 2026 年对重度用户显得未完成，https://dev.to/thekitbase/saas-dashboard-design-trends-in-2026-with-examples-121m）：按 Ctrl+K（或 Cmd+K）弹出命令面板，模糊搜任务／成员／页面并可直接执行跳转与常用操作（派活、刷新、切页），方向键导航、回车执行；区别于已有的「控制台快捷键」——那项是按键绑定，本项是带搜索与执行的命令入口。验收：面板内输「用量」能搜到用量页并回车跳转；输任务号能定位到该任务；Esc 关闭；390 下可用。
+- [ ] 总览页异常优先区（2026-12-10 考察轮新增，来源：uxmagic《Dashboard UI Design Trends 2026》——异常主导的监控（exception-led monitoring）与决策中心布局，https://uxmagic.ai/blog/dashboard-ui-trends-2026）：总览页顶部加一处异常汇总：停滞超 30 分钟任务、静默超 40 分钟成员、待审积压、失败冒烟四类各一行计数＋点进列表，正常项只留计数不占位；区别于已完成的 #701「告警摘要区只留最高等级＋计数」——那项只汇总告警等级，本项汇总四类业务异常。验收：现网有一件停滞任务时异常区出现对应行且计数正确；四类全正常时异常区只显示“全部正常”一行。
+- [ ] 看板叙事摘要（2026-12-10 考察轮新增，来源：uxmagic《Dashboard UI Design Trends 2026》——叙事可视化（narrative visualization）与决策中心布局，https://uxmagic.ai/blog/dashboard-ui-trends-2026）：任务看板页顶加一句当日进展叙事（如“今日完成 9 项，2 件卡住超 30 分钟，待审 0”），由现网数据实时拼出，不写死文案。验收：页顶一句与 /api/state 当日数字逐项对得上；无卡住项时文案相应变化。
 
 ### 三、可靠性与缺陷
 
@@ -873,6 +882,7 @@
 - [x] fleet_send 主题查重领域通用词误拦（2026-12-09 12:49 轮新发现，#701 首派被拦）：标题「UI：总览页告警摘要区只留最高等级＋计数，其余折叠」命中全是 alert/overview/告警/总览/计数这类单领域通用词（共享区 69 个文件名含 alert、19 个含 overview，近 30 天任务 #245/#246/#213 等只含 alert/告警，无一是「总览页告警摘要折叠」本身）。修法 (a) 扩 TOPIC_GENERIC_TERMS（新增 alert/overview/告警/总览/count/计数/summary/摘要 8 词，同义词映射补 计数→count、摘要→summary、折叠→collapse，停用词补「其余」；未动命中判定逻辑与用量／在岗／停派守门、exit 码）。
   - 进行中（2026-12-09 14:49 轮）：#708 已派 worker-02，基线 fleet_send-v708.py.b64，验收交下一轮。
   - 2026-12-09 15:49 轮闭合：#708 已过审；新测试 13/13（旧版 10 项失败），全套 topic 测试 62/62；已并入仓库现行版 fleet_send.py（与 #706 的 --high-risk 合并，合并版 175/175 全过）。
+- [ ] 样式变更评审门（2026-12-10 考察轮新增，来源：UXPin《12 UX/UI Design Trends 2026》——设计系统成为治理平台，自动校验强制执行可访问性、间距与组件用法合规，https://www.uxpin.com/studio/blog/ui-ux-design-trends/；Supernova《Future of Enterprise Design Systems 2026》——设计持续交付（CI/CD for design），https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success）：console.html 的 diff 一次改动超过 50 行或动到令牌变量时，评审前必须附探针结果（首页 200、各页高度、四视口）与高度检查输出，否则评审驳回；规则写进评审检查单。验收：一次超 50 行的样式改动无探针结果时评审返回驳回；附探针结果后可正常过审。
 
 ### 四、性能
 
@@ -886,6 +896,7 @@
 - [x] 控制台增量刷新（2026-12-09 考察轮新增，来源：LangSmith 2026-11-30 更新日志——含上千运行的轨迹树默认分页加载，https://releases.sh/langchain/langsmith）：/api/state 在无新事件时只返回变化部分（或走 SSE 推送），不再每次全量。验收：连续两次无事件刷新，第二次响应字节显著小于第一次全量；有新事件时一次刷新即见新任务。
   - 进行中（2026-12-09 14:49 轮）：#705 已派 worker-01，基线 server-v80.mjs.b64，验收交下一轮。
   - 2026-12-09 15:49 轮闭合：#705 已过审并随控制台 v81 上线（总管三向合并，diff 229 行 = 53+176）；测试 11/11（v80 基线 0/11）；现网 /api/state?sinceSeq=5160 只回 {"seq":5160,"changed":false} 28 字节，全量 60853 字节。
+- [ ] 产出库缩略图服务端生成并缓存（2026-12-10 考察轮新增，来源：artofstyleframe《Modern Dashboard Design》——Grafana 等以面板大小匹配重要性、可读密度来自克制，https://artofstyleframe.com/blog/modern-dashboard-design-examples/；uxmagic《Dashboard UI Design Trends 2026》——有目的的密度（purposeful density），https://uxmagic.ai/blog/dashboard-ui-trends-2026）：产出库图片列表不再直出原图，服务端按需生成缩略图并缓存（原图 200KB+ 时列表只出缩略图）；区别于 UI 类已有的「图片网格缩略图比例统一与懒加载占位」——那项是前端呈现，本项是服务端生成与缓存。验收：列表页加载时图片请求均为缩略图（原图不出现在列表请求里）；同一图片二次打开命中缓存；点开放大仍看原图。
 
 ### 五、测试
 
@@ -900,6 +911,8 @@
 - [x] 现网 CDP 冒烟脚本进全套常跑（2026-12-09 考察轮新增，来源：OpenClaw 内置 Control UI——成员名册、子任务页、用量视图一处核对现网状态，https://www.betterclaw.io/blog/openclaw-mission-control；LangSmith 仪表盘图表构建器，https://releases.sh/langchain/langsmith）：把每轮手工做的现网 CDP 冒烟（首页 200、各标签页高度、四视口截图留存）写成 tests/ 里一个脚本，随全套测试每轮跑。验收：脚本在仓库内可一键跑，对现网 v80 报出各页高度与截图路径；故意把一页高度改超限后脚本判 FAIL。
   - 进行中（2026-12-09 14:49 轮）：#707 已派 worker-01，基线 probe-v80-live.py.b64，验收交下一轮。
   - 2026-12-09 15:49 轮闭合：#707 已过审。探针 tests/probe_console_live.py 总管独立复跑：现网 v80 首页 200、1600x900 十页均为 900 PASS；本地桩页 stub_tall 总览 2000>1080 判 FAIL、退出 1。接线口径：成员只在 tests/README.md 功能点清单加了一行，未进 run_tests.py 三行；总管每轮手工跑探针即为“随全套每轮跑”的执行口径。
+- [ ] 无障碍基线进探针（2026-12-10 考察轮新增，来源：Supernova《Future of Enterprise Design Systems 2026》——无障碍优先基础（accessibility-first foundations），随欧洲无障碍法案执行成硬性要求，https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success；artofstyleframe《Modern Dashboard Design》——现代仪表盘六项检查含 WCAG 对比度与“颜色不能是唯一信号”，https://artofstyleframe.com/blog/modern-dashboard-design-examples/）：现网探针加三项无障碍断言：正文与背景对比度≥4.5:1、所有可点元素焦点环可见、全部页面可键盘走通（Tab 顺序不断）；随全套每轮跑。验收：探针报告三项数值；故意把一处正文对比度改到 3:1 以下后探针判 FAIL。
+- [ ] 设计令牌一致性自动校验（2026-12-10 考察轮新增，来源：UXPin《12 UX/UI Design Trends 2026》——设计系统成为治理平台，自动校验强制执行间距与组件用法合规，https://www.uxpin.com/studio/blog/ui-ux-design-trends/；Brent Haskins《Your Design System Is Already Dead》——令牌是新的 API 契约，https://brenthaskins.com/blog/design-system-dead-2026）：测试套件加一项令牌一致性检查：console.html 里色值／字号／间距字面值与 tokens 文件逐项比对，偏离即 FAIL；区别于已有的「UI 视觉回归基线」（截图对照）——本项是值比对，不依赖截图。验收：令牌文件改一处色值后测试报出偏离项；改回后通过。
 
 ### 六、安全与权限
 
@@ -927,3 +940,4 @@
 - [ ] 新号接入后自动自检报告（2026-12-09 考察轮新增，来源：Letta ADE——可视化检查成员状态与记忆块，https://toolspotter.co/tool/letta-ai；builderz-labs mission-control——成员自动发现，https://www.x-cmd.com/install/mission-control/）：join-setup.sh 跑完自动出一份自检报告（心跳、共享工作区令牌、看门狗三项）存进共享工作区。验收：下一次新号接入演练后共享区有自检报告文件，三项结果均为通过且与现网核对一致。注：实现与 dry-run 已验证（见下），但验收标准要等下一个真新号接入才算数，本项暂不划。
   - 进行中（2026-12-09 15:49 轮）：#713 已派 worker-01，基线 join-setup.sh.b64，验收交下一轮。#713 回报：join-setup-v2.sh 与测试 30 项全过，本机自检三项均通过。
   - 2026-12-09 16:49 轮闭合：#713 已过审——join-setup-v2.sh 取回 20660 字节 sha 299b2ae7…，diff 132 行只动自检相关处，bash -n 通过，测试总管独立复跑 30/30；总管 --dry-run 复核通过（退出 0，自检报告三项均为“未执行”、未调任何接口）。仓库 join-setup.sh 已换成 v2 版，共享区 join-setup.sh.b64（中转与 fleet-ws 两路）已同步为 v2。验收标准里的“下一次新号接入演练后共享区有自检报告”待下一个真新号接入时核对。
+- [ ] ui-design.md 机器可读令牌附录（2026-12-10 考察轮新增，来源：Supernova《Future of Enterprise Design Systems 2026》——机器可读、面向成员的文档（machine-readable, agent-ready documentation），https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success；Brent Haskins《Your Design System Is Already Dead》——MDX 文档是系统的文档 API，https://brenthaskins.com/blog/design-system-dead-2026）：docs/ui-design.md 末尾加结构化附录（JSON）：全部设计令牌（颜色／字号／间距／圆角）与组件清单（名称、用途、所在页），供成员与测试直接读；区别于已有的「ui-design.md 与现网实现差异对照更新」——那项是内容同步，本项是格式机器可读化。验收：附录 JSON 可解析、令牌数与 console.html 实际引用数一致；测试可直接读附录做令牌一致性校验。

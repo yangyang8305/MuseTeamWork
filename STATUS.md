@@ -3900,3 +3900,34 @@
 - 本轮 12:49 JST 开始，未到 13:00，不是考察轮；当日尚无考察轮记录，下一轮（13:49）若在 13:00 JST 之后开始即为考察轮。
 - 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
 - 轮末补记（04:26Z 核实）：#824 在本轮收尾时已完成（worker-02 消息 #1023，04:26:15Z）：用量预测新增 GET /api/usage/forecast（取同一成员最近 24 小时两点算增速，推算到重置时间时的 week_pct）；交付 task-824/server.mjs、tests/test_console_usage_forecast_824.mjs、README-824.md。轮末任务总数 824，open 0——#821–#824 四件本轮内全部完成。#824 的验收同样交下轮开头，与 #821/#822 一并核对（本轮 STATUS 正文中“#824 仍 claimed 进行中”为写记录时的状态，现已过时，以本条为准）。
+
+## 考察（2026-12-10 13:49–14:0x JST，fleet-build-watch 轮，当日考察轮）
+
+- 本轮是当日考察轮（第一个 13:00 JST 之后开始、且当日尚无考察轮记录的轮次）：不写代码、不派开发任务、不部署；轮初遗留验收、待审清理与 round_check 照常；真实冒烟与全套测试不强制（无代码变更）。
+- 交付清单审计（本轮开头，按交付验收链）：v140 各项均有证据，但有一处证据空缺——「全套测试」一项只写「待填：套件后台跑中」，10:49 轮未写记录、11:49 轮重建时未补；空缺不再追补（11:49 与 12:49 两轮全套均已四腿全绿，现网无影响）。另：11:49 与 12:49 两轮未写交付清单，且 v140.md 从未提交入库；本轮恢复，v140 与 v141 一并提交。本轮新增 deliveries/v141.md 清单。
+- 轮初 round_check2 10/10 全过：headSeq 6537，任务总数 824（done 736、cancelled 88、open 0）；用量三号均新鲜（总管 57% age 2.91h、worker-01 56% age 5.41h、worker-02 50% age 5.42h）；告警 8 warning、0 critical；控制台 seq 与中转 headSeq 一致（6537）；待审 pending 3（#821/#822/#824）；自动改派开关 enabled=true（mtime 2026-12-10T02:35:27Z）；隧道文件在位。VM 本轮初 uptime 约 1 小时 12 分，/tmp 两文件在位，无需恢复。
+- 轮次开头验收——12:49 轮 #821/#822/#824 三件全部核对实际产出并过审（控制台评审 200）：
+  - #821（worker-01，安全与权限：GhostBus 8377 改绑组网 IP）：交付 http-server.mjs（4039 字节 sha b9e07874…）与新测试 tests/test_ghostbus_host_821.mjs（8798 字节 sha 7e2ee1e4…），取回 sha 与回报逐字一致；与现行版 diff 只动 HOST/listen 与日志文案（GHOSTBUS_HOST，缺省 100.126.115.63）；新测试总管独立复跑 9/9（T1–T6 全过，B1–B3 基线对照复现缺陷）；node --check 通过；README-821 含回滚办法。评审时间 2026-12-10T04:56:16Z。部署（推上 A7A、重启 ghostbus、现网验证 ss 只剩组网 IP 行）交下一建造轮。
+  - #822（worker-02，UI：写接口令牌弹层遮罩改浅色）：交付 console.html（231715 字节 sha 4631784a…）与新测试 tests/test_console_auth_modal_light_822.mjs（4655 字节 sha b065f2f5…），取回 sha 与回报逐字一致；与 v99 基线 diff 恰好 1 行（第 408 行遮罩色值 rgba(0,0,0,.45)→rgba(63,97,136,.18)）；新测试总管独立复跑 8/8，v99 基线对照 3 项失败。评审时间 2026-12-10T04:56:18Z。部署（控制台 v102）交下一建造轮。
+  - #824（worker-02，功能：用量预测）：交付 server.mjs（356182 字节 sha 0aab2ad1…）、console.html（233843 字节 sha b3e8b81d…）、tests/test_console_usage_forecast_824.mjs（12804 字节 sha 41bf6bff…），取回 sha 与回报逐字一致；服务端 diff 纯新增 80 行（computeUsageForecast＋GET /api/usage/forecast＋导出），界面 diff 4 处均属预测行；新测试总管独立复跑 9/9，v101 基线对照 9 项全失败；node --check 通过；server-usage-nudge-writeback.mjs 未改动（24506 字节 sha e01c1acd… 与 #803 交付一致）。评审时间 2026-12-10T04:56:19Z。用量页高度 1077（限 1350）为成员实测值，部署时探针复核。部署（控制台 v102）交下一建造轮。
+  - 注：#822/#824 的交付写在中转自有存储（bus workspace），fleet-ws 404 后走 --fallback-bus 取回——与 #679/#680、#705/#706/#707 同款表象再发。取回时 --fallback-bus 默认找 worker-token.txt（本仓库无此名），须显式设 FLEET_BUS_KEY_FILE=relay-key.txt、FLEET_BUS_TOKEN_FILE=chovy-agent-token.txt。另：#821 测试的基线文件 http-server-orig.mjs.b64 经 fleet_ws.py 取回时已被自动解码，测试要的是 base64 文本——总管重编码后复跑通过。
+  - 待审归零：轮初 pending 3，本轮全部过审，轮末 pending 0。#822 与 #824 两件都改 console.html，下一建造轮部署 v102 时须三向合并、不可直接覆盖；两件新测试入库 tests/ 时按 #808/#794 口径适配版本化默认被测文件。
+- 考察主题：界面设计趋势与设计系统。来源 6 组：
+  - The Stack Stories《State of Design Systems 2026》（https://www.thestackstories.com/blog/state-of-design-systems-2026-field-report）：W3C Design Tokens Community Group 规范成通用词表；组件库商品化， in-house 库变薄（headless 底座＋令牌注入）。
+  - Supernova《The Future of Enterprise Design Systems: 2026 Trends》（https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success）：令牌标准化、设计持续交付（CI/CD for design）、无障碍优先基础（欧洲无障碍法案执行）、机器可读面向成员的文档。
+  - UXPin《12 UX/UI Design Trends 2026》（https://www.uxpin.com/studio/blog/ui-ux-design-trends/）：设计系统成为治理平台（自动校验强制执行可访问性、间距与组件用法合规）、AI 生成受真实组件库约束。
+  - uxmagic《Dashboard UI Design Trends 2026》（https://uxmagic.ai/blog/dashboard-ui-trends-2026）：仪表盘变决策系统——异常主导的监控、决策中心布局、渐进披露、有目的的密度、平静的实时更新、叙事可视化。
+  - dev.to《SaaS Dashboard UI Design Trends 2026: 8 Patterns From Linear, Vercel and Stripe》（https://dev.to/thekitbase/saas-dashboard-design-trends-in-2026-with-examples-121m）：可隐藏侧栏（Vercel 2026-02-26、Linear [ 快捷键）、Cmd+K 为主要导航、静默外框（1px 边框、单一强调色、状态色只用于状态）、整套主题由少数令牌生成（Linear 98 个变量→3 个输入）。
+  - artofstyleframe《Modern Dashboard Design: 5 Real Examples》（https://artofstyleframe.com/blog/modern-dashboard-design-examples/）：现代仪表盘六项检查——数据层级、密度可读、语义颜色（颜色不能是唯一信号，须配文字/箭头）、响应式；Grafana 密度处理最佳。
+- 新增 10 条进 PRODUCT.md「均衡迭代清单」，均与已有项和已完成项查重通过（「快捷键」「窄屏导航折叠」「告警摘要」「字号/间距统一」「视觉回归」「ui-design.md 对照」六处命中均为不同东西，条目内已写明区别）：
+  - 功能 3：命令面板 Cmd+K、总览页异常优先区、看板叙事摘要。
+  - 可靠性与缺陷 1：样式变更评审门。
+  - 性能 1：产出库缩略图服务端生成并缓存。
+  - 测试 2：无障碍基线进探针、设计令牌一致性自动校验。
+  - 文档与接入 1：ui-design.md 机器可读令牌附录。
+  - UI 2：设计令牌集中为单一 tokens 文件、左侧导航可收起为图标栏（状态记忆）。每条均写明类别、一句说明、一条可核对的验收标准与来源链接。
+- 频道讨论 #806（algorithms）步骤 2（互评）与步骤 3（结论汇总）仍未发；讨论进行中，不催，等成员自主推进。停滞标记已于 11:49 轮验证 stale: true。
+- 当日类别计数（轮末，未变——考察轮不产生完成数）：UI 6/6（配额已达成）、功能 9、可靠性与缺陷 5、测试 9、性能 2、安全与权限 3、文档与接入 4。
+- 用量：总管 chovy 57%（asof 2026-12-10 10:57 自查）、worker-01 56%、worker-02 50%；均低于 80% 告警线与 95% 停派线。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console 均为 active，端口 8377/8378/8380 监听中。VM 本轮内又重启一次（轮末 uptime 约 10 分钟，/tmp 两文件丢失），ensure_tunnel.sh 恢复（tunnel.py restored、askpass.sh restored、ssh ok，PASS），复跑 round_check2 10/10 全过：headSeq 6540（新增 3 条事件即本轮 3 条控制台评审留言），待审 pending 0、已过审 717。
+- 无需主人决定的事：除 #460 的执行放行问题、周报邮件待主人确认发（主 agent 已问）、critical 告警邮件推送方式待主人决定（主 agent 已问，未答复前不发送）、告警邮件服务端直推待主人定邮件凭证放 A7A 的方式、控制台写接口令牌长期托管方式待定外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
