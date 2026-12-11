@@ -1155,7 +1155,7 @@ async function apiFetch(url, options){
   const cancelBtn = __authEl('auth-token-cancel');
   if (cancelBtn) cancelBtn.onclick = () => __closeTokenPrompt(null);
   const input = __authEl('auth-token-input');
-  if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (okBtn && okBtn.onclick) okBtn.onclick(); } else if (e.key === 'Escape') { __closeTokenPrompt(null); } });
+  if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (okBtn && okBtn.onclick) okBtn.onclick(); } else if (e.key === 'Escape') { e.stopPropagation(); __closeTokenPrompt(null); } });
   const lockBtn = __authEl('auth-lock-btn');
   if (lockBtn) lockBtn.onclick = lockConsole;
   updateLockButton();
@@ -1340,7 +1340,7 @@ document.addEventListener('keydown', e => {
   const modK = (e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K');
   if (modK) { e.preventDefault(); if (cmdkOpen) cmdkHide(); else cmdkShow(); return; }
   if (!cmdkOpen) return;
-  if (e.key === 'Escape') { e.preventDefault(); cmdkHide(); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cmdkHide(); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); cmdkMove(1); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); cmdkMove(-1); }
   else if (e.key === 'Enter') { e.preventDefault(); cmdkRun(cmdkSelected); }
@@ -1354,19 +1354,51 @@ document.addEventListener('keydown', e => {
 /* ---------- /命令面板 (#825) ---------- */
 
 /* ---------- 抽屉 ---------- */
+/* #960 预览弹层 Esc：文件/图片/视频预览经 preview() 打开抽屉弹层。
+   Esc 只关最上层：命令面板/令牌框在上时由它们自己的 Esc 处理（已 stopImmediatePropagation/stopPropagation），
+   本层不跟关；弹层未打开时 Esc 不误关其他抽屉/弹窗（不调用 closeDrawer、不动 backdrop）。
+   打开时记下触发元素，关闭后焦点归还它。 */
+let drawerReturnFocus = null;
 function openDrawer(title, html){
+  if (!$('drawer').classList.contains('is-open')) {
+    const ae = document.activeElement;
+    drawerReturnFocus = (ae && ae !== document.body) ? ae : null;
+  }
   $('drawer-title').textContent = title;
   $('drawer-body').innerHTML = html;
   $('backdrop').style.display = 'block';
   $('drawer').classList.add('is-open');
 }
 function closeDrawer(){
+  if (!$('drawer').classList.contains('is-open')) return;
   $('backdrop').style.display = 'none';
   $('drawer').classList.remove('is-open');
+  const back = drawerReturnFocus;
+  drawerReturnFocus = null;
+  if (back && back.isConnected && typeof back.focus === 'function') {
+    back.focus();
+    if (document.activeElement !== back && !back.hasAttribute('tabindex')) {
+      back.setAttribute('tabindex', '-1');
+      back.focus();
+    }
+  }
+}
+function drawerEscShouldClose(){
+  if (!$('drawer').classList.contains('is-open')) return false;
+  const cmdk = $('cmdk-overlay');
+  if (cmdk && !cmdk.hidden) return false;
+  const auth = $('auth-modal');
+  if (auth && auth.style.display && auth.style.display !== 'none') return false;
+  return true;
 }
 $('drawer-x').onclick = closeDrawer;
 $('backdrop').onclick = closeDrawer;
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!drawerEscShouldClose()) return;
+  e.preventDefault();
+  closeDrawer();
+});
 
 /* ---------- 头像 ---------- */
 const avatarCache = {};

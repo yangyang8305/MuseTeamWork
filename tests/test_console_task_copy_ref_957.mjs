@@ -1,5 +1,5 @@
 // #957 任务详情一键复制引用测试。缺省 ../console/console.html，可传参指定基线（预期至少 3 项失败）。
-// 跑法: node tests/test_console_task_copy_ref_957.mjs [path-to-console.html]
+// 跑法: node tests/test_console_task_copy_ref_957.mjs [console.html 路径]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
