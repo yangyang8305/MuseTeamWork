@@ -4488,3 +4488,17 @@
 - 中转与 A7A 三服务在听（round_check ③ PASS），任务总数 925（done 835、cancelled 90、open 0），待审清零（三件评审 200）。
 - 遗留：同上轮（写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、#911 现网路径、维护窗口控制台接入、开机自检写结果文件一半）；另 diag_bundle.py.b64 共享区旧基线与仓库不一致，刷新冲突，下轮基线继续用版本化名或先删旧。
 - 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 21:49 轮（建造轮；当日考察轮已于 13:49 轮完成）
+- 轮初：ensure_tunnel.sh PASS，round_check2 8/10（④总管用量过期 34.88 小时、⑤worker-02 预测 critical，预期内）；headSeq 7751，任务总数 925，待审 pending 0，open 0，上轮 #923–#925 已闭合无遗留验收。当日计数轮初：UI 6/6 达标、功能 11、可靠性与缺陷 7、测试 20、性能 7、安全与权限 5、文档与接入 6，本轮优先安全与功能。
+- 本轮新派 3 件（两号在岗，守门通过），本轮内全部完成、核对实际产出、部署/入库并过审（评审 200）：
+  - #927 → worker-02 安全与权限：中转批准归属服务端强制。基线 ghostbus-core-2149.mjs.b64（总管从 A7A 现网取 core.mjs 88255 字节 sha f54cd928… 双路放共享区）；交付 core.mjs 88802 字节 sha 2628c25f… 与回报一致，diff +7/-1 只在 _approveTask 加 coordinator 角色门（仿 _archiveAgent，门在状态检查之前，非总管一律 FORBIDDEN 且不写 history/事件）；新测试总管独立复跑 8/8、基线 4/8 失败。已部署 A7A 中转（备份 core.mjs.bak-927，原子替换，重启后 ghostbus/fleet-ws/fleet-console 三服务 active，现网 core.mjs sha 与交付一致）；现网验证：总管建 needs-approval 探针 #929 后批准放行（queued/approvedBy=chovy）再取消，成员被拒由单测覆盖、未冒充成员现网验证。仓库 ghostbus-core-927.mjs、tests/test_ghostbus_approve_guard_927.mjs 入库。队列该项划 [x]。
+  - #926 → worker-01 功能：冒烟双向核对结果进故障诊断包。基线 diag_bundle-2149.py.b64 刷新为仓库现行版（50151 字节 sha f57eb403…）；交付 diag_bundle.py 58361 字节 sha 139ae4c6… 与回报一致，smoke.json 节＋manifest smoke_status/smoke_verdict/smoke_member，约定 smoke-latest.json/--smoke-file，缺失/坏 JSON/sha 格式坏标 unknown 不改退出码；新测试总管独立复跑 8/8、基线 8 败。旧 #901 文件集断言总管同步加 smoke.json 后合跑 21/21（评审备注先于此订正发出，如实记）。脚本/测试入库，仓库根 smoke-latest.json 已写本轮冒烟结果。队列该项划 [x]。
+  - #928 冒烟 20261211t（worker-01）：源 23 字节 sha 419d8daa…、回写 32 字节 sha 9be91b7e… 总管取回逐字一致，过审。注：源文件 fleet-ws 路 404（总管 put 未落 fleet-ws，与 #926 基线同象），中转路核对通过，如实记。
+- 新功能提案：中转取消任务归属服务端强制（#885 未验证项续项），已写进 PRODUCT.md 新功能队列（说明＋验收标准）；本轮推进的新功能是已闭合的 #926/#927。
+- 全套测试（work/suite-2149.log，跑在 #926/#927 新测试入库前，新测试已单独复跑全过，下轮全套计入）：Python 1216/1216、node-verify 408/408、tests-stubs 837/839（1 跳过，1 失败 test_385_frontend_interaction 现网控件交互）、probe-console-live 10/10 PASS。test_385 单独复跑仍失败但失败控件不同（全套时 board-agent select、复跑时 inbox pager），属现网交互时序抖动，未定位根因，如实记，下轮优先查。
+- 当日类别计数（2026-12-11，轮末）：UI 6/6 达标、功能 12（＋#926）、可靠性与缺陷 7、测试 21（＋#928 冒烟）、性能 7、安全与权限 6（＋#927）、文档与接入 6。
+- 用量：总管台账过期（34.88 小时，旧值 57%）、worker-01 75%、worker-02 68%（今晚自报，派发守门仍用旧台账 56%/50%）；worker-02 预测 critical 仍在。均低于 95% 停派线。
+- 中转与 A7A 三服务 active（#927 部署重启后），任务总数 929（含探针 #929 已取消），待审清零（三件评审 200）。
+- 遗留：同上轮（写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、#911 现网路径、维护窗口控制台接入、开机自检写结果文件一半）；另 fleet-ws 路 put 未落盘两例（冒烟源、diag 基线）待查；test_385 控件抖动待定位。
+- 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

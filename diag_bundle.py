@@ -27,6 +27,11 @@
                      findings 明细（文件/行号/sha 前缀/命中值）一律不进
                      包；无扫描结果时该节标 unknown 并写明原因类别，
                      导出照常成功、不影响退出码（见下）
+  smoke.json         最近一次冒烟双向核对结果（约定文件
+                     smoke-latest.json）：成员、判定时间、源/回写字节数
+                     与 sha256、verdict（pass/fail）；冒烟正文不进包，
+                     只带字节数与 sha；无结果时该节标 unknown 并写明
+                     原因类别，导出照常成功、不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -92,6 +97,23 @@ round_check2.txt 写明原因，包照常生成。
   行号、sha 前缀、命中值原文）一律不进包；进包前与其它件同样过
   redact_obj 脱敏。
 
+冒烟双向核对结果的取法（只读文件，不跑冒烟、不改源/回写文件）：
+  --smoke-file <路径> 指向冒烟结果约定文件（对象：member 成员名 /
+  at ISO 判定时间 / sourceBytes 源字节数 / sourceSha256 源 sha256 /
+  replyBytes 回写字节数 / replySha256 回写 sha256 / verdict
+  pass|fail）。未给 --smoke-file 时自动探测约定文件名
+  smoke-latest.json：先当前工作目录，再本脚本同目录，存在才读
+  （与 audit-scan 节取数方式一致）。显式给了就只认该路径，不回退
+  自动探测。文件缺失/不存在/JSON 坏/字段缺失或形状不对时 smoke.json
+  标 status=unknown 并写 reason_category（missing / invalid_json /
+  invalid_shape / unreadable / forbidden_filename），manifest 的
+  smoke_verdict 为 null；这是可选节，不抛栈、不改变退出码口径
+  （不因此变 1）。verdict 与 sha 自洽校验：sourceSha256 /
+  replySha256 非 64 位十六进制时标 unknown（invalid_shape），不当
+  pass；verdict 非 pass/fail 同样标 unknown。包内只带成员、时间、
+  字节数与 sha，冒烟正文不进包；已校验的 64 位 sha 原样保留
+  （不被长串脱敏打码），其余字段照常过 redact_obj 脱敏。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -109,6 +131,7 @@ round_check2.txt 写明原因，包照常生成。
         [--round-check round_check2.py] [--cooccur anomaly-cooccur-latest.json]
         [--retention-result history-retention-latest.json]
         [--audit-scan audit-sensitive-latest.json]
+        [--smoke-file smoke-latest.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -154,6 +177,7 @@ REDACTED = "***REDACTED***"
 COOCCUR_LATEST_NAME = "anomaly-cooccur-latest.json"
 RETENTION_LATEST_NAME = "history-retention-latest.json"
 AUDIT_SCAN_LATEST_NAME = "audit-sensitive-latest.json"
+SMOKE_LATEST_NAME = "smoke-latest.json"
 RETENTION_CATEGORIES = ("events", "alerts", "audit", "usage", "probe")
 FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
 
@@ -231,6 +255,8 @@ class Config:
     retention_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     audit_scan_path: str = None  # None = 自动探测 audit-sensitive-latest.json
     audit_scan_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
+    smoke_path: str = None  # None = 自动探测 smoke-latest.json
+    smoke_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -824,6 +850,131 @@ def load_audit_scan(cfg):
     except ValueError:
         return _audit_scan_unknown("invalid_shape", source), False
 
+def _smoke_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "member": None, "at": None, "at_jst": None,
+        "sourceBytes": None, "sourceSha256": None,
+        "replyBytes": None, "replySha256": None,
+        "verdict": None,
+        "summary": "冒烟双向核对结果未知（%s）" % reason_category,
+    }
+
+
+_SMOKE_SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _smoke_count(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("smoke %s 不是非负整数" % field_name)
+    return value
+
+
+def summarize_smoke(data, source=None):
+    """冒烟约定文件 smoke-latest.json -> 包内 smoke 节摘要。
+
+    约定形状：{member, at, sourceBytes, sourceSha256, replyBytes,
+    replySha256, verdict}，verdict 只认 pass/fail。只带成员、判定
+    时间、源/回写字节数与 sha 进包，冒烟正文不进包。字段缺失、类型
+    不对、sha 非 64 位十六进制、verdict 非法时抛 ValueError（标
+    invalid_shape / unknown，不当 pass）。fail 判定原样带出：
+    status=ok（结果可读）、verdict=fail，与 unknown 区分。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("smoke JSON 不是对象")
+    for field_name in ("member", "at", "sourceBytes", "sourceSha256",
+                       "replyBytes", "replySha256", "verdict"):
+        if field_name not in data:
+            raise ValueError("smoke 缺字段 %s" % field_name)
+    member = data["member"]
+    if not isinstance(member, str) or not member.strip():
+        raise ValueError("smoke member 不是非空字符串")
+    at = data["at"]
+    if not isinstance(at, str) or not at.strip():
+        raise ValueError("smoke at 不是非空字符串")
+    for field_name in ("sourceSha256", "replySha256"):
+        value = data[field_name]
+        if not isinstance(value, str) or not _SMOKE_SHA_RE.match(value):
+            raise ValueError("smoke %s 不是 64 位十六进制 sha256"
+                             % field_name)
+    verdict = data["verdict"]
+    if not isinstance(verdict, str) or verdict.strip().lower() not in (
+            "pass", "fail"):
+        raise ValueError("smoke verdict 不是 pass/fail")
+    verdict = verdict.strip().lower()
+    source_bytes = _smoke_count(data["sourceBytes"], "sourceBytes")
+    reply_bytes = _smoke_count(data["replyBytes"], "replyBytes")
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source,
+        "member": _trunc(member, 80),
+        "at": _trunc(at, 80),
+        "at_jst": _jst_iso(at),
+        "sourceBytes": source_bytes,
+        "sourceSha256": data["sourceSha256"].lower(),
+        "replyBytes": reply_bytes,
+        "replySha256": data["replySha256"].lower(),
+        "verdict": verdict,
+        "summary": "冒烟双向核对：%s，成员 %s，源 %d 字节、回写 %d 字节"
+                   % (verdict, _trunc(member, 80),
+                      source_bytes, reply_bytes),
+    }
+
+
+def load_smoke(cfg):
+    """读最近一次冒烟双向核对结果；缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --smoke-file 只认该路径；未给时在约定目录
+    里探测 smoke-latest.json（先 cwd 再脚本同目录），存在才读。
+    """
+    path = cfg.smoke_path
+    if not path:
+        dirs = cfg.smoke_auto_dirs or (os.getcwd(), HERE)
+        for d in dirs:
+            cand = os.path.join(d, SMOKE_LATEST_NAME)
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if not path:
+            return _smoke_unknown("missing"), False
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _smoke_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _smoke_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _smoke_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _smoke_unknown("invalid_json", source), False
+    try:
+        return summarize_smoke(data, source=source), True
+    except ValueError:
+        return _smoke_unknown("invalid_shape", source), False
+
+
+def _smoke_json_piece(obj, cfg):
+    """smoke 节序列化：照常脱敏，但已校验的 64 位 sha 原样保留。
+
+    sha256 是 64 位十六进制，会被 redact 的 40+ 长串规则打码；它
+    不是令牌，且任务要求包内 sha 可核对，故脱敏后把 summarize_smoke
+    已校验（64 位十六进制）的 sourceSha256/replySha256 定点恢复。
+    unknown 节 sha 为 null，不恢复任何东西。
+    """
+    redacted = redact_obj(obj, cfg.known_secrets)
+    if obj.get("status") == "ok":
+        for field_name in ("sourceSha256", "replySha256"):
+            value = obj.get(field_name)
+            if isinstance(value, str) and _SMOKE_SHA_RE.match(value):
+                redacted[field_name] = value
+    text = json.dumps(redacted, ensure_ascii=False, indent=2) + "\n"
+    return text.encode("utf-8")
+
 
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
@@ -944,6 +1095,15 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             "审计敏感值扫描结果未知（%s），可选节，不影响退出码"
             % audit_scan["reason_category"]}
 
+    # 冒烟双向核对节（可选节：未知不影响退出码，不置 partial）
+    smoke, smoke_ok = load_smoke(cfg)
+    pieces["smoke.json"] = _smoke_json_piece(smoke, cfg)
+    availability["smoke.json"] = {
+        "ok": smoke_ok,
+        "note": "" if smoke_ok else
+            "冒烟双向核对结果未知（%s），可选节，不影响退出码"
+            % smoke["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -967,6 +1127,9 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
         "audit_scan_status": audit_scan["status"],
         "audit_scan_finding_count": audit_scan["finding_count"],
         "audit_scan_file_count": audit_scan["scanned_file_count"],
+        "smoke_status": smoke["status"],
+        "smoke_verdict": smoke["verdict"],
+        "smoke_member": smoke["member"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -1062,6 +1225,12 @@ def main(argv=None, transport=None):
                          "先当前目录、再脚本同目录；缺失/坏数据时包内"
                          "该节标 unknown，不影响退出码；包内只带计数，"
                          "findings 明细不进包）")
+    ap.add_argument("--smoke-file", default=None,
+                    help="冒烟双向核对约定文件路径（默认自动探测 "
+                         "smoke-latest.json：先当前目录、再脚本同目录；"
+                         "缺失/坏数据/sha 格式坏时包内该节标 unknown，"
+                         "不影响退出码；包内只带字节数与 sha，"
+                         "冒烟正文不进包）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -1082,6 +1251,7 @@ def main(argv=None, transport=None):
         cooccur_path=args.cooccur,
         retention_path=args.retention_result,
         audit_scan_path=args.audit_scan,
+        smoke_path=args.smoke_file,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:
