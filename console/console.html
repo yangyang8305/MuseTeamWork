@@ -492,7 +492,8 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
 
         <div class="page is-active" data-pane="overview">
           <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
-          <div class="text-dim" id="ov-dep-cooldown" style="margin:0 0 16px">依赖冷却判定读取中…</div>
+          <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
+          <div class="text-dim" id="ov-boot-tunnel" style="margin:0 0 16px">开机自检读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -3432,6 +3433,79 @@ async function loadDepCooldown(){
   renderDepCooldownLine();
   renderExceptionZone();
 }
+
+/* #920 开机自检结果进总览：经现有 /api/ws/file 读固定文件
+   boot-tunnel-latest.json（开机自检脚本最近一次判定汇总，只读，
+   字段约定 {at, result, summary}，result 只认 PASS/FAIL 大小写不敏感），
+   总览异常区下方加一行显示判定时间（JST）＋结果＋脱敏截断摘要；
+   FAIL 进异常区计数，PASS 不进。文件缺失/坏 JSON/字段缺失或 result
+   非法一律按未知显示，不报错、不阻断总览其他部分。
+   不新增服务端接口，不改自检脚本。 */
+/* boot-tunnel-920:start */
+const BOOT_TUNNEL_PATH = 'boot-tunnel-latest.json';
+const BOOT_TUNNEL_SUMMARY_MAX = 120;
+function bootTunnelJst(iso){
+  const ms = Date.parse(iso);
+  if (!isFinite(ms)) return null;
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+    ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + ' JST';
+}
+function bootTunnelRedact(summary){
+  let out = String(summary == null ? '' : summary);
+  out = out.replace(/Bearer\s+[^\s"',;]+/gi, 'Bearer ***');
+  out = out.replace(/((?:token|key|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)/gi, '$1***');
+  if (out.length > BOOT_TUNNEL_SUMMARY_MAX) out = out.slice(0, BOOT_TUNNEL_SUMMARY_MAX) + '…';
+  return out;
+}
+function bootTunnelModel(data){
+  const unknown = { known: false, at: null, atJst: null, result: null,
+    summary: '', exception: false, exceptionCount: 0 };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown;
+  if (typeof data.at !== 'string' || typeof data.result !== 'string' ||
+      typeof data.summary !== 'string') return unknown;
+  const result = data.result.trim().toUpperCase();
+  if (result !== 'PASS' && result !== 'FAIL') return unknown;
+  const atJst = bootTunnelJst(data.at);
+  if (!atJst) return unknown;
+  const exception = result === 'FAIL';
+  return { known: true, at: data.at, atJst, result,
+    summary: bootTunnelRedact(data.summary),
+    exception, exceptionCount: exception ? 1 : 0 };
+}
+function bootTunnelParse(text){
+  try { return bootTunnelModel(JSON.parse(text)); }
+  catch (e) { return bootTunnelModel(null); }
+}
+function bootTunnelLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model ? model : bootTunnelModel(model);
+  if (!m.known) return '开机自检未知';
+  return '开机自检 ' + m.atJst + ' · ' + m.result + (m.summary ? ' · ' + m.summary : '');
+}
+/* boot-tunnel-920:end */
+let bootTunnelRaw = null;
+let bootTunnelReq = 0;
+function renderBootTunnelLine(){
+  const box = $('ov-boot-tunnel');
+  if (box) box.textContent = bootTunnelLineText(bootTunnelModel(bootTunnelRaw));
+}
+async function loadBootTunnel(){
+  const req = ++bootTunnelReq;
+  try {
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(BOOT_TUNNEL_PATH));
+    if (req !== bootTunnelReq) return;
+    if (!r.ok) { bootTunnelRaw = null; }
+    else {
+      const text = await r.text();
+      if (req !== bootTunnelReq) return;
+      try { bootTunnelRaw = JSON.parse(text); } catch (e) { bootTunnelRaw = null; }
+    }
+  } catch (e) { if (req === bootTunnelReq) bootTunnelRaw = null; }
+  if (req !== bootTunnelReq) return;
+  renderBootTunnelLine();
+  renderExceptionZone();
+}
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
    口径（与服务端 v105 同源，只读现有接口，不新增接口）：
    - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
@@ -3447,8 +3521,9 @@ const EXC_CATS = [
   { key: 'review', label: '待审积压', tab: 'review', badge: 'badge--warn' },
   { key: 'smoke', label: '失败冒烟', tab: 'alerts', badge: 'badge--bad' },
   { key: 'depCooldown', label: '依赖冷却', tab: 'workspace', badge: 'badge--warn' },
+  { key: 'bootTunnel', label: '开机自检', tab: 'workspace', badge: 'badge--bad' },
 ];
-function computeExceptionZone(st, alerts, reviewPending, depCooldown){
+function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel){
   const now = Date.now();
   const s = st || {};
   const claimed = Array.isArray(s.claimed) ? s.claimed : [];
@@ -3466,10 +3541,14 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown){
     .map(x => ({ title: x.title || '', agent: x.agent || '', taskId: x.taskId != null ? x.taskId : null }));
   const dcModel = depCooldownModel(depCooldown);
   const depCount = dcModel.exception ? dcModel.exceptionCount : 0;
-  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount;
+  const btModel = typeof bootTunnelModel === 'function' ? bootTunnelModel(bootTunnel)
+    : { known: false, exception: false, exceptionCount: 0 };
+  const btCount = btModel.exception ? btModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
     depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
+    bootTunnel: { count: btCount, items: btModel.known ? [btModel] : [], known: btModel.known, model: btModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -3478,6 +3557,7 @@ function excDetail(key, item){
   if (key === 'silent') return item.items.length ? `${item.items[0].name}（${item.items[0].minutes == null ? '无最后出现记录' : '静默 ' + item.items[0].minutes + ' 分钟'}）` + (n > 1 ? ` 等 ${n} 人` : '') : `静默 ${n} 人`;
   if (key === 'review') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}` + (n > 1 ? ` 等 ${n} 项` : '') : `待审 ${n} 项`;
   if (key === 'depCooldown') return item.items.length ? `待冷却 ${item.items[0].pendingCooldown} · 缺依据 ${item.items[0].exceptionMissingBasis}（判定 ${item.items[0].checkedAtJst}）` : `依赖冷却异常 ${n} 项`;
+  if (key === 'bootTunnel') return item.items.length ? `FAIL${item.items[0].summary ? ' · ' + item.items[0].summary : ''}（判定 ${item.items[0].atJst}）` : `开机自检异常 ${n} 项`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
 }
@@ -3486,11 +3566,11 @@ function renderExceptionZone(){
   if (!box) return;
   if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
   const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
-  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw);
+  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw);
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known));
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -4126,7 +4206,7 @@ async function refresh(){
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadDepCooldown(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
