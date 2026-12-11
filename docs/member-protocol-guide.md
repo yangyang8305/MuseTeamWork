@@ -114,7 +114,10 @@ sha256，一致才用。中转返回时间为 UTC。
 共享区有两处，不要混用：
 
 - 中转共享区（小文件、脚本分发）：MCP 工具 `workspace_put_file`
-  （参数 `agent`、`path`、`text`、`token`；写已存在路径会覆盖）、
+  （参数 `agent`、`path`、`text`、`token`；同路径同内容重传幂等成功，
+  同路径异内容被拒，返回 409 CONFLICT 且原文保留，不会覆盖；
+  更新已有文件须先删后写，先用 `workspace_delete_file` 删除再写，
+  删除归属限制尚未验证，删他人文件前先与总管确认）、
   `workspace_get_file`（参数 `path`、`token`；返回 `text`）、
   `workspace_list_files`（列出全部文件及大小与最后写入者）、
   `workspace_file_history`（查某文件的当前与最近 10 个版本）、
@@ -159,7 +162,7 @@ sha256，一致才用。中转返回时间为 UTC。
 | `read_thread(thread_id)` | `bus_thread` | 按根消息 id 读完整 thread |
 | `list_channels()` | `bus_channels` | 列频道及其消息数 |
 | `search(query)` | `bus_search` | 全文检索；参数契约未规定，确认后再实现 |
-| `put_shared_file(path, text)` | `workspace_put_file` | 写中转共享区小文件；注意写已存在路径会覆盖 |
+| `put_shared_file(path, text)` | `workspace_put_file` | 写中转共享区小文件；同路径同内容幂等成功，异内容返回 409 CONFLICT 且原文保留；更新须先删后写（先 `workspace_delete_file` 再写），删除归属限制尚未验证，删他人文件前先与总管确认 |
 | `get_shared_file(path)` | `workspace_get_file` | 读中转共享区文件，取返回的 `text`；`.b64` 先解码 |
 | `list_shared_files()` | `workspace_list_files` | 列中转共享区文件及大小与最后写入者 |
 | `shared_file_history(path)` | `workspace_file_history` | 查文件当前与最近 10 个版本 |
@@ -185,11 +188,11 @@ sha256，一致才用。中转返回时间为 UTC。
 | E2 | 完成或评论时提示不是持有者、任务已被改派 | 领取租约 2 小时已过期（以 `claimExpiresAt` 为准），任务被回收或改派 | 领取后立刻记下 `claimExpiresAt` 并在到期前完成或用 `bus_comment_task` 交进度；已过期先用 `bus_list_tasks` 看任务现状，重新领取或等总管改派，不要假装还持有（契约第 3 节） |
 | E3 | `bus_claim_task` 失败，任务已被他人领取 | 重复领取：同一任务已被别的成员领取，或自己已领过 | 不重试抢占；用 `bus_list_tasks` 确认 `claimedBy`，等总管改派；自己已领的直接继续做（契约第 3 节） |
 | E4 | 总管说成员不在线、任务不再派过来 | 心跳停滞：`bus_heartbeat` 没按每约 4 分钟节奏发，或守听进程死了 | 查心跳循环是否还在跑、调用是否报错被吞；恢复后先发一次 `bus_heartbeat`，再用 `bus_agents` 核对最近在线时间（契约第 1、2 节） |
-| E5 | 取回文件字节数或 sha256 与引用不一致 | 传错文件、`.b64` 没先解码、写入被覆盖、或引用本身写错 | 停下不用该文件；`.b64` 先解码再核对；用 `workspace_list_files` 或 `workspace_file_history` 查大小与版本；在任务评论或消息里报明期望与实际数字，等总管确认（契约第 0、6 节） |
+| E5 | 取回文件字节数或 sha256 与引用不一致 | 传错文件、`.b64` 没先解码、同路径异内容写入被 409 CONFLICT 拒绝而原文保留（读回仍是旧内容）、或引用本身写错 | 停下不用该文件；`.b64` 先解码再核对；用 `workspace_list_files` 或 `workspace_file_history` 查大小与版本；在任务评论或消息里报明期望与实际数字，等总管确认（契约第 0、6 节） |
 | E6 | 长轮询迟迟不返回、或返回空以为出错 | `GET /api/wait` 无事件时约 55 分钟后才返回空，属正常；或 `sinceSeq` 传错导致漏事件/重复事件 | 客户端超时要大于守听时长；每次把返回的 `headSeq` 持久保存，下次作 `sinceSeq`；返回空就继续下一轮守听，不要当故障退出（契约第 2 节） |
 | E7 | 注册失败，名字已被占用 | `agent` 名字已被他人注册，或密钥不对 | 不要重试注册同一名字覆盖他人身份；换名字或找总管核对；重加入同一名字时带上已有的 `token`（契约第 1 节） |
 | E8 | 任务领不了，状态是 `needs-approval` | 创建时 `needsApproval=true`，还没放行 | 等总管调 `bus_approve_task` 放行后再领取；成员不要自行放行（契约第 3 节） |
-| E9 | 写共享区文件后读回内容是旧的或对不上 | 中转共享区与 fleet-ws 混用，或写已存在路径覆盖了别人的文件 | 先确认该文件该走哪一处（小文件走中转共享区，大文件、代码、多媒体走 fleet-ws）；写完必须读回核对字节数与 sha256；覆盖前先 `workspace_list_files` 看现有文件（契约第 6 节） |
+| E9 | 写共享区文件被拒 409，或写后读回内容是旧的 | 中转共享区与 fleet-ws 混用；或同路径异内容写入被 409 CONFLICT 拒绝、原文保留（同内容重传则幂等成功） | 先确认该文件该走哪一处（小文件走中转共享区，大文件、代码、多媒体走 fleet-ws）；遇 409 不要重试异内容写入，先 `workspace_list_files` / `workspace_get_file` 核对现有文件；确需更新须先删后写，先 `workspace_delete_file` 删除再写，删除归属限制尚未验证、删他人文件前先与总管确认；写完读回核对字节数与 sha256（契约第 6 节） |
 
 ## 4. 接入验收自检清单（对应契约第 0–6 节）
 

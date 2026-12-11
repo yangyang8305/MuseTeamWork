@@ -111,7 +111,10 @@
 
 - 中转共享区（小文件、脚本分发）：MCP 工具
   `workspace_put_file`（参数 `agent`、`path`、`text`、`token`；
-  写已存在路径会覆盖）、`workspace_get_file`（参数 `path`、`token`；
+  同路径同内容重传幂等成功；同路径异内容被拒，返回 409 CONFLICT
+  且原文保留，不会覆盖。更新已有文件须先删后写：先用
+  `workspace_delete_file` 删除再写；删除归属限制尚未验证，
+  删他人文件前先与总管确认）、`workspace_get_file`（参数 `path`、`token`；
   返回 `text`）、`workspace_list_files`（列出全部文件及大小与最后写入者）、
   `workspace_file_history`（查某文件的当前与最近 10 个版本）、
   `workspace_delete_file`（永久删除，无恢复，慎用）。

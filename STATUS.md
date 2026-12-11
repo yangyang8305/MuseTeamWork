@@ -4332,3 +4332,18 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws（If-Range 版）、fleet-console（html v116 / server v111）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），任务总数 894，待审 pending 0。
 - 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；控制台 If-Range 一半待跟进；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 11:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh PASS，round_check2 8/10（④总管用量过期、⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7396，任务总数 894（done 805、cancelled 89、open 0），待审 pending 0，控制台 seq 与中转一致，自动改派 enabled=true。当日计数轮初：UI 6/6 达标、功能 5、可靠性与缺陷 3、测试 11、性能 5、安全与权限 2、文档与接入 3，本轮优先性能收尾与文档。交付清单审计：v160 各项有证据，v106 视觉/代码审查补派仍未补（如实记），本轮写 v161。
+- 本轮新派 3 件（两号在岗，守门通过；派发守门台账值 worker-01 56%/worker-02 50%，08:29 自报实际 72%/65%，均低于 80% 告警线与 95% 停派线），本轮内全部完成、核对实际产出、部署/入库并过审（评审 200）：
+  - #895 → worker-01 性能：控制台文件读取 If-Range 条件分段（新功能队列项控制台一半，基线 server-v111.mjs.b64 核对通过）：交付 server.mjs 391815 字节 sha f687ba75… 与回报一致，diff 只动 serveWsFile 与文件头注释，ETag "<size>-<mtimeMs>" 与 fleet-ws 同格式；新测试总管独立复跑 12/12、v111 基线 3/12，node --check 通过。已部署服务端 v112（A7A 备份 server.mjs.bak-v112 为 v111，原子替换，重启后三服务 active，live sha 一致）；现网 /api/ws/file 全文 200 带 ETag、If-Range 命中 206 段字节正确、不命中 200 全文、无 If-Range Range 206、首页 200。仓库 server-v112.mjs、console/server.mjs 与 tests/test_console_ws_file_ifrange_895.mjs 入库（测试默认路径适配为 console 版优先，防仓库根旧 server.mjs 遮蔽），基线 server-v112.mjs.b64 双路已放。队列该项两半齐划 [x]。
+  - #896 → worker-02 文档与接入：成员协议 workspace_put_file 409 口径订正（#885 差距 N3）：交付 member-protocol.md 8012 字节 sha 6486a578…、member-protocol-guide.md 19635 字节 sha c07c3b88…、核对脚本 1442 字节，取回与共享区一致；diff 只动覆盖口径相关处（协议 §6、指南 §6/对照表/E5/E9）；核对脚本总管独立复跑订正版退出 0、基线版退出 1。两文档与脚本已入库，docs/member-protocol.md.b64 基线已刷新。
+  - #897 → worker-02 冒烟 20261211l：源 27 字节 sha 6734007e…（写入后读回曾连接被断，复核已落盘逐字一致），回写 86 字节 sha b5ec8f15… 总管取回与期望逐字一致，过审。
+- 新功能提案：文件版本指纹进预览弹层（#892/#895 续项），已写进 PRODUCT.md 新功能队列（说明＋验收标准）；本轮推进的新功能是已上线的 #895。
+- 全套测试（work/suite-1149.log，SUITE_EXIT=0）：Python 1073/1073、node-verify 408/408、tests-stubs 817/818（1 跳过 test_hang.mjs 预期夹具）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。注：全套跑在 #895/#896 入库前，新测试与核对脚本已单独复跑全过，下轮全套计入。/tmp 跑前 8 条、跑后 16 条。
+- 镜像同步：mirror_sync --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-11，轮末）：UI 6/6 达标、功能 5、可靠性与缺陷 3、测试 12（＋#897 冒烟）、性能 6（＋#895）、安全与权限 2、文档与接入 4（＋#896）。
+- 用量：总管 57%（旧值，轮末新鲜度检查报过期 25.04 小时）、worker-01 72%、worker-02 65%（08:29 自报）；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws（If-Range 版）、fleet-console（html v116 / server v112）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），任务总数 897，待审 pending 0。
+- 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

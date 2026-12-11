@@ -1,3 +1,9 @@
+// 任务 #895：控制台 /api/ws/file 文件读取 If-Range 条件分段（见
+//   serveWsFile）。200 与 206 响应带强 ETag "<size>-<mtimeMs>"（与
+//   #892 fleet-ws 同格式）；带 Range 且 If-Range 缺失或与当前 ETag
+//   逐字相等时按 #889 回 206；If-Range 不相等（含日期形式）时忽略
+//   Range 回 200 全文并带 ETag（不回 416）；不带 Range 除新增 ETag
+//   外行为不变。只改 serveWsFile 与本注释，不部署。
 // 任务 #889：控制台 /api/ws/file 文件读取 Range 分段（见
 //   parseWsFileRange、serveWsFile）。无 Range 回 200 全文并新增
 //   Accept-Ranges: bytes 与 Content-Length；单段 bytes=start-end /
@@ -2198,20 +2204,28 @@ function serveWsFile(req, res, relPath) {
   }
   const size = st.size;
   const contentType = MIME[path.extname(p).toLowerCase()] || "application/octet-stream";
-  const range = parseWsFileRange(req && req.headers ? req.headers.range : undefined, size);
+  // 任务 #895：强 ETag 与 fleet-ws 同格式 "<size>-<mtimeMs>"。
+  const etag = `"${size}-${Math.floor(st.mtimeMs)}"`;
+  const reqHeaders = req && req.headers ? req.headers : {};
+  let range = parseWsFileRange(reqHeaders.range, size);
+  // If-Range 与当前 ETag 不逐字相等（含日期形式）时忽略 Range 回
+  // 200 全文（不回 416）；缺失或相等时 Range 口径与 #889 一致。
+  if (typeof reqHeaders["if-range"] === "string" && reqHeaders["if-range"] !== etag) {
+    range = null;
+  }
   if (range && range.unsatisfiable) {
     res.writeHead(416, { "Content-Range": `bytes */${size}`,
       "Accept-Ranges": "bytes", "Content-Length": 0 });
     return res.end();
   }
   if (range) {
-    res.writeHead(206, { "Content-Type": contentType,
+    res.writeHead(206, { "Content-Type": contentType, ETag: etag,
       "Accept-Ranges": "bytes",
       "Content-Range": `bytes ${range.start}-${range.end}/${size}`,
       "Content-Length": range.end - range.start + 1 });
     return fs.createReadStream(p, { start: range.start, end: range.end }).pipe(res);
   }
-  res.writeHead(200, { "Content-Type": contentType,
+  res.writeHead(200, { "Content-Type": contentType, ETag: etag,
     "Accept-Ranges": "bytes", "Content-Length": size });
   return fs.createReadStream(p).pipe(res);
 }
