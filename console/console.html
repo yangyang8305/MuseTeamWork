@@ -133,6 +133,14 @@ textarea{line-height:1.5}
 .badge--warn{background:var(--warn-bg);color:var(--warn-ink)}
 .badge--bad{background:var(--bad-bg);color:var(--bad-ink)}
 .badge--accent{background:var(--surface-2);color:var(--text-2)}
+/* #954 告警等级色点＋文字双编码：色点 aria-hidden，等级文字常显可读屏；色值只用现有 --bad/--warn 变量 */
+.alert-level{display:inline-flex;align-items:center;gap:6px;border-radius:999px;font-size:12px;font-weight:600;line-height:20px;padding:0 8px;white-space:nowrap;vertical-align:middle}
+.alert-level--critical{background:var(--bad-bg);color:var(--bad-ink)}
+.alert-level--warning{background:var(--warn-bg);color:var(--warn-ink)}
+.alert-level__dot{flex:none;width:8px;height:8px;border-radius:50%}
+.alert-level--critical .alert-level__dot{background:var(--bad)}
+.alert-level--warning .alert-level__dot{background:var(--warn)}
+.notice .alert-level{margin-right:8px}
 .meter{position:relative;height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden;margin-top:4px}
 /* #694 总览用量迷你条阈值刻度：80% 告警线（注意色）、95% 停派线（告警色）；1px 细线克制不加粗，线下小字标 80／95 */
 .meter__tick{position:absolute;top:0;bottom:0;width:1px}
@@ -3897,6 +3905,11 @@ let currentAlerts = [];
    visiblePane() 一并删除。MutationObserver 仍保留：不经过 switchTab 的
    切页也会改 .page 的 is-active 类，监听到类变化就立即重渲染横幅。） */
 let alertbarOpen = false;
+/* #954 告警等级统一呈现：色点（aria-hidden）＋等级文字，颜色不是唯一信号 */
+function alertLevelHtml(level){
+  const crit = level === 'critical';
+  return `<span class="alert-level alert-level--${crit ? 'critical' : 'warning'}"><span class="alert-level__dot" aria-hidden="true"></span><span class="alert-level__text">${crit ? '严重' : '注意'}</span></span>`;
+}
 /* #428 #28：顶部横幅合并降权——多条告警只留一条瘦身汇总条（条数＋最高级别标题），点「展开全部」再看全部；严重级仍保持红色。 */
 function renderAlertbar(){
   const bar = $('alertbar');
@@ -3907,8 +3920,8 @@ function renderAlertbar(){
   const warn = shown.length - crit;
   const top = shown.find(x => x.level === 'critical') || shown[0];
   const counts = '当前告警 ' + shown.length + ' 条' + (crit ? '（严重 ' + crit + (warn ? ' · 注意 ' + warn : '') + '）' : '（注意 ' + warn + '）');
-  bar.innerHTML = `<div class="notice notice--summary ${crit ? 'notice--critical' : 'notice--warning'}"><span class="notice-level">${crit ? '严重' : '注意'}</span><strong>${counts}</strong><span class="text-dim"> — ${esc(top.title)}</span> <button class="link-button" id="alertbar-toggle">${alertbarOpen ? '收起' : '展开全部'}</button><div class="alertbar-all"${alertbarOpen ? '' : ' hidden'}>` +
-    shown.map(x => `<div class="line-item"><span class="badge ${x.level === 'critical' ? 'badge--bad' : 'badge--warn'}">${x.level === 'critical' ? '严重' : '注意'}</span> <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`).join('') + `</div></div>`;
+  bar.innerHTML = `<div class="notice notice--summary ${crit ? 'notice--critical' : 'notice--warning'}">${alertLevelHtml(crit ? 'critical' : 'warning')}<strong>${counts}</strong><span class="text-dim"> — ${esc(top.title)}</span> <button class="link-button" id="alertbar-toggle">${alertbarOpen ? '收起' : '展开全部'}</button><div class="alertbar-all"${alertbarOpen ? '' : ' hidden'}>` +
+    shown.map(x => `<div class="line-item">${alertLevelHtml(x.level)} <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`).join('') + `</div></div>`;
   const tgl = $('alertbar-toggle');
   if (tgl) tgl.onclick = () => { alertbarOpen = !alertbarOpen; renderAlertbar(); };
 }
@@ -3938,7 +3951,7 @@ function renderOvAlerts(){
   const crit = currentAlerts.filter(x => x.level === 'critical').length;
   const warn = currentAlerts.length - crit;
   const top = currentAlerts.find(x => x.level === 'critical') || currentAlerts[0];
-  const row = x => `<div class="line-item"><span class="badge ${x.level === 'critical' ? 'badge--bad' : 'badge--warn'}">${x.level === 'critical' ? '严重' : '注意'}</span> <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`;
+  const row = x => `<div class="line-item">${alertLevelHtml(x.level)} <strong>${esc(x.title)}</strong> <span class="text-dim">${esc(x.detail || '')}</span></div>`;
   const counts = '共' + currentAlerts.length + '条：' + (crit ? '严重' + crit : '') + (crit && warn ? '·' : '') + (warn ? '注意' + warn : '');
   const shown = ovAlertsOpen ? currentAlerts : [top];
   box.innerHTML = `<div style="margin:8px 0 8px"><span class="text-dim">${counts}</span>` +
@@ -4172,7 +4185,7 @@ function usageSpikeHtml(alerts){
     const detailHasPts = ptsText && !detailIsPts && detail.indexOf(ptsText) !== -1;
     /* #775：用量突增明细不再挂横幅——改为普通明细行（与顶部横幅展开列表同款行式），
        突增告警本身并入顶部唯一汇总条；成员、上涨点数、detail 文本与 #435 去重逻辑不变。 */
-    return `<div class="line-item"><span class="badge badge--warn">注意</span> <strong>用量突增：${esc(member)}</strong>` +
+    return `<div class="line-item">${alertLevelHtml('warning')} <strong>用量突增：${esc(member)}</strong>` +
       (ptsText && !detailHasPts ? `<br><span>${esc(ptsText)}</span>` : '') +
       (detail && !detailIsPts ? `<br><span class="text-dim">${esc(detail)}</span>` : '') + `</div>`;
   }).join('');
@@ -4233,7 +4246,7 @@ function alertKindLabel(kind){
     : `<strong>${esc(kind || '')}</strong>`;
 }
 function alertRowHtml(h, lastCell, extraCell){
-  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${fmtTs(h.firstSeen)}</td><td class="text-dim">最后 ${fmtTs(h.lastSeen)}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
+  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${alertLevelHtml(h.level)}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${fmtTs(h.firstSeen)}</td><td class="text-dim">最后 ${fmtTs(h.lastSeen)}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');

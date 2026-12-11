@@ -1,7 +1,7 @@
 // test_385_frontend_interaction.mjs — 任务 #385「v36 代码审查加全套测试」第 2 层：前端交互（真浏览器）。
 //
 // 用 /opt/meta-chromium/chrome headless + CDP 打开现网控制台，只读操作为主：
-//   1) 11 个 nav tab 逐个点开：不断言具体文案，只断言页面不白屏且对应 pane 可见；
+//   1) 12 个 nav tab 逐个点开（#930 新增 changelog 更新日志页，#955 补入）：不断言具体文案，只断言页面不白屏且对应 pane 可见；
 //      量取前等 pane 数据回填就绪（waitPaneReady，#532 加固：首屏异步数据
 //      未到时骨架文本仅 43 字会偶发失败；断言 textLen > 50 本身未动）；
 //   2) 抽屉开关（点任务卡片/消息打开，再点关闭与 Esc 关闭）；
@@ -41,7 +41,7 @@ import { pickFreePort } from "./stub_ports.mjs";
 
 const CONSOLE_URL = process.env.CONSOLE_URL || "http://100.126.115.63:8380";
 const TABS = ["overview", "alerts", "audit", "board", "review", "inbox",
-  "project", "outputs", "workspace", "usage", "diagnosis"];
+  "project", "outputs", "workspace", "usage", "diagnosis", "changelog"];
 const NAV_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 
@@ -400,7 +400,7 @@ async function main() {
     }
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
-    if (navCount !== 11) fail(`导航 tab 数量异常：期望 11，实际 ${navCount}`);
+    if (navCount !== 12) fail(`导航 tab 数量异常：期望 12，实际 ${navCount}`);
     console.log(`控制台已加载：title=${JSON.stringify(title)}，导航 tab 数=${navCount}`);
 
     // --- 逐页切换 ---
@@ -528,6 +528,22 @@ async function main() {
       }
       const label = await cdp.evalJs(`(document.querySelector('#inbox-page') || {}).textContent || ''`);
       return { exists: true, ...state0, labelAfter: label };
+    });
+
+    // #955：changelog 页（#930）除逐页检查（pane 可见/textLen>50）外，
+    // 按现有控件模式补页面级检查：刷新按钮/计数/说明区存在，点刷新
+    // （只读 GET /api/changelog）后不报错、列表区仍在。
+    await cdp.evalJs(`document.querySelector('[data-tab="changelog"]').click()`);
+    await sleep(1000);
+    await control("changelog-refresh button", async () => {
+      const state0 = await cdp.evalJs(`(function(){ return { refresh: !!document.querySelector('#changelog-refresh'),
+        counts: !!document.querySelector('#changelog-counts'), meta: !!document.querySelector('#changelog-meta'),
+        list: !!document.querySelector('#changelog-list') }; })()`);
+      if (!state0.refresh || !state0.counts || !state0.meta || !state0.list) return { exists: false, ...state0 };
+      await cdp.evalJs(`document.querySelector('#changelog-refresh').click()`);
+      await sleep(1000);
+      const listLen = await cdp.evalJs(`(document.querySelector('#changelog-list') || {}).innerText?.trim().length || 0`);
+      return { exists: true, ...state0, listTextLen: listLen };
     });
 
     // --- 汇总 ---

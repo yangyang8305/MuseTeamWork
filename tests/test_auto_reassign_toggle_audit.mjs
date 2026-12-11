@@ -164,7 +164,9 @@ function startServer() {
       CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt"),
       FLEET_WS_TOKEN: "stub-ws-token",
       FLEET_WS_URL: `http://127.0.0.1:${WS_PORT}/`,
-      AUTO_REASSIGN_INTERVAL_MS: "3600000" },
+      AUTO_REASSIGN_INTERVAL_MS: "3600000",
+      CONSOLE_WRITE_AUTH: "off",
+      CONSOLE_RATE_LIMIT_MAX: "100000" /* #952: 写限速(#904)默认 10/min 会把夹具连打的 run 挡成 429，限速本身由 904 件专测 */ /* #952: 写鉴权(#808)后旧夹具未带令牌会 401，与被测逻辑无关，仿 904 关鉴权 */ },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (c) => { childLog += c; });

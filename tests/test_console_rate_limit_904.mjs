@@ -30,8 +30,9 @@ const FIXTURE_DATA = JSON.stringify({ agents: [{ name: "worker-01", role: "worke
   lastSeenAt: NOW_ISO, joinedAt: NOW_ISO }],
   tasks: [], messages: [], events: [], files: {}, seq: 0 });
 
-// 全部 30 个写接口（方法＋路径）：W1–W28（WRITE_ROUTES）＋ ws/trash 两条。
-const WRITE_ROUTES_30 = [
+// 全部 31 个写接口（方法＋路径）：W1–W29（WRITE_ROUTES，W29=/api/message/send，#945 新增，
+// 已入 WRITE_ROUTES 故自动进限速清单；#952 核实非真缺口，旧期望 30 过期）＋ ws/trash 两条。
+const WRITE_ROUTES_31 = [
   ["POST", "/api/review"], ["POST", "/api/review/bulk"],
   ["POST", "/api/review/owner-decision"], ["POST", "/api/gate/1/release"],
   ["POST", "/api/channel/send"], ["POST", "/api/channel/x/thread/1/reply"],
@@ -46,6 +47,7 @@ const WRITE_ROUTES_30 = [
   ["PATCH", "/api/templates/1"], ["POST", "/api/templates/1/dispatch"],
   ["POST", "/api/tasks/bulk"], ["POST", "/api/tasks/1/reassign"],
   ["POST", "/api/ws/upload"], ["POST", "/api/ws/cleanup"],
+  ["POST", "/api/message/send"],
   ["POST", "/api/ws/trash/restore"], ["DELETE", "/api/ws/trash"],
 ];
 
@@ -124,13 +126,14 @@ const unitDir = makeRunDir(serverSrc);
 const unit = await import(path.join(unitDir, "server.mjs"));
 const has = (n) => typeof unit[n] === "function";
 
-check("U1 限速清单覆盖全部 30 个写接口、排除读接口",
+check("U1 限速清单覆盖全部 31 个写接口、排除读接口",
   has("isRateLimitedWriteRoute")
-  && WRITE_ROUTES_30.every(([m, p]) => unit.isRateLimitedWriteRoute(m, p))
-  && unit.RATE_LIMIT_WRITE_ROUTES.length === 30
+  && WRITE_ROUTES_31.every(([m, p]) => unit.isRateLimitedWriteRoute(m, p))
+  && unit.RATE_LIMIT_WRITE_ROUTES.length === 31
   && !unit.isRateLimitedWriteRoute("GET", "/api/review")
   && !unit.isRateLimitedWriteRoute("GET", "/api/alerts/silence")
   && !unit.isRateLimitedWriteRoute("GET", "/api/ws/trash")
+  && !unit.isRateLimitedWriteRoute("GET", "/api/message/send")
   && !unit.isRateLimitedWriteRoute("POST", "/api/unknown")
   && !unit.isRateLimitedWriteRoute("OPTIONS", "/api/review"),
   has("isRateLimitedWriteRoute") ? `routes=${unit.RATE_LIMIT_WRITE_ROUTES?.length}` : "导出缺失");

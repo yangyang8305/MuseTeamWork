@@ -283,7 +283,10 @@ function startServer() {
       CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt"),
       FLEET_WS_TOKEN: "fake-fleet-ws-token",
       FLEET_WS_URL: `http://127.0.0.1:${WS_PORT}/`,
-      AUTO_REASSIGN_INTERVAL_MS: "3600000" },
+      AUTO_REASSIGN_INTERVAL_MS: "3600000",
+      FLEET_CONSOLE_HOST: "127.0.0.1", /* #952: 服务端默认绑定组网地址(#786)，夹具须绑回环 */
+      CONSOLE_WRITE_AUTH: "off",
+      CONSOLE_RATE_LIMIT_MAX: "100000" /* #952: 写限速(#904)默认 10/min 会把夹具连打的 run 挡成 429，限速本身由 904 件专测 */ /* #952: 写鉴权(#808)后旧夹具未带令牌会 401，与被测逻辑无关，仿 904 关鉴权 */ },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (c) => { childLog += c; });
@@ -306,7 +309,12 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "fake-console-token");
   fs.mkdirSync(path.join(tmp, "ws"));
-  fs.copyFileSync(resolveServerSource(), serverFile);
+  const serverSrc952 = resolveServerSource();
+  fs.copyFileSync(serverSrc952, serverFile);
+  // #952: 现行服务端 import 同目录 server-usage-nudge-writeback.mjs，
+  // 旧夹具只拷服务端本体会在临时目录 ERR_MODULE_NOT_FOUND（仿 toggle_audit）。
+  const sibling952 = path.join(path.dirname(serverSrc952), "server-usage-nudge-writeback.mjs");
+  if (fs.existsSync(sibling952)) fs.copyFileSync(sibling952, path.join(tmp, "server-usage-nudge-writeback.mjs"));
   startServer();
   await waitReady();
 });

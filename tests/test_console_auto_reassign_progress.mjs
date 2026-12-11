@@ -269,7 +269,10 @@ function startServer() {
       CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt"),
       FLEET_WS_TOKEN: "fake-fleet-ws-token",
       FLEET_WS_URL: `http://127.0.0.1:${WS_PORT}/`,
-      AUTO_REASSIGN_INTERVAL_MS: "3600000" },
+      AUTO_REASSIGN_INTERVAL_MS: "3600000",
+      FLEET_CONSOLE_HOST: "127.0.0.1", /* #952: 服务端默认绑定组网地址(#786)，夹具须绑回环 */
+      CONSOLE_WRITE_AUTH: "off",
+      CONSOLE_RATE_LIMIT_MAX: "100000" /* #952: 写限速(#904)默认 10/min 会把夹具连打的 run 挡成 429，限速本身由 904 件专测 */ /* #952: 写鉴权(#808)后旧夹具未带令牌会 401，与被测逻辑无关，仿 904 关鉴权 */ },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (c) => { childLog += c; });
@@ -292,7 +295,12 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "stub-token");
   fs.mkdirSync(path.join(tmp, "ws"));
-  fs.copyFileSync(resolveServerSource(), serverFile);
+  const serverSrc952 = resolveServerSource();
+  fs.copyFileSync(serverSrc952, serverFile);
+  // #952: 现行服务端 import 同目录 server-usage-nudge-writeback.mjs，
+  // 旧夹具只拷服务端本体会在临时目录 ERR_MODULE_NOT_FOUND（仿 toggle_audit）。
+  const sibling952 = path.join(path.dirname(serverSrc952), "server-usage-nudge-writeback.mjs");
+  if (fs.existsSync(sibling952)) fs.copyFileSync(sibling952, path.join(tmp, "server-usage-nudge-writeback.mjs"));
   startServer();
   await waitReady();
 });
@@ -396,8 +404,9 @@ function setupLease(id, events = [], syncEvents = []) {
   return t;
 }
 // task-stuck 候选 + 问询已过期：#599 关卡会放行（等满 10 分钟无 file.put/message.send
-// 进度），预取消核查是最后一道关。recent 事件用 task.claim/task.complete 时关卡
-// 本来就不认，可直接测核查本身。
+// 进度）。#952 注：#819 起关卡同 tick 判 proceed 后不再做预取消暂缓核查（单次
+// 原子判定，防同 tick 两条相反结论），故 task.claim/task.complete 暂缓覆盖改走
+// lease-expiry 路径（不经问询关卡，核查照常），断言不变。
 function setupStuckExpiredInquiry(id, events = []) {
   setupBase();
   stub.liveSeen["worker-01"] = SILENT_SEEN;
@@ -469,15 +478,15 @@ test("2 缺口事件暂缓：快照无近期事件、bus_sync 有 3 分钟前 me
   assert.ok(auditHas(a, "auto-reassign.deferred", 802), JSON.stringify(a));
 });
 
-// 3. task-stuck + 问询已过期 + 近期 task.claim（他任务）=> 暂缓（#599 关卡不认 claim）
-test("3 近期 task.claim 暂缓：问询已过期、3 分钟前领了别的任务时暂缓", async () => {
+// 3. lease-expiry + 近期 task.claim（他任务）=> 暂缓（#952 改走租约路径，见上注）
+test("3 近期 task.claim 暂缓：租约到期、3 分钟前领了别的任务时暂缓", async () => {
   if (isBaselineServer()) {
-    setupStuckExpiredInquiry(803, [taskClaimEvent(999, 3)]);
+    setupLease(803, [taskClaimEvent(999, 3)]);
     const r = await runCheck();
     assert.equal(r.reassigned, 1, "基线不认 task.claim、应照常改派: " + JSON.stringify(r));
     return;
   }
-  setupStuckExpiredInquiry(803, [taskClaimEvent(999, 3)]);
+  setupLease(803, [taskClaimEvent(999, 3)]);
   const before = busCalls.length;
   const r = await runCheck();
   assert.equal(r.reassigned, 0, JSON.stringify(r));
@@ -523,15 +532,15 @@ test("5 旧进度不暂缓：15 分钟前 file.put 已出窗口时照常改派",
   assert.ok(busTasks.get(805).status === "cancelled", "原任务应已取消");
 });
 
-// 6. task-stuck + 问询已过期 + 近期 task.complete => 暂缓
-test("6 近期 task.complete 暂缓：问询已过期、3 分钟前完成事件时暂缓", async () => {
+// 6. lease-expiry + 近期 task.complete => 暂缓（#952 改走租约路径，见上注）
+test("6 近期 task.complete 暂缓：租约到期、3 分钟前完成事件时暂缓", async () => {
   if (isBaselineServer()) {
-    setupStuckExpiredInquiry(806, [taskCompleteEvent(806, 3)]);
+    setupLease(806, [taskCompleteEvent(806, 3)]);
     const r = await runCheck();
     assert.equal(r.reassigned, 1, "基线不认 task.complete、应照常改派: " + JSON.stringify(r));
     return;
   }
-  setupStuckExpiredInquiry(806, [taskCompleteEvent(806, 3)]);
+  setupLease(806, [taskCompleteEvent(806, 3)]);
   const before = busCalls.length;
   const r = await runCheck();
   assert.equal(r.reassigned, 0, JSON.stringify(r));

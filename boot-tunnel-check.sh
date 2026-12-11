@@ -134,7 +134,8 @@ data = open(sys.argv[1], "rb").read()
 base = os.environ.get("BOOT_TUNNEL_FLEET_WS_URL",
                       "http://100.126.115.63:8378").rstrip("/")
 hp = os.environ.get("HTTPS_PROXY", "")
-proxy = hp.rsplit(":", 1)[0] + ":3130" if hp else None
+_host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0].split("/")[0] if hp else ""
+proxy = "http://" + _host + ":3130" if _host else None
 opener = urllib.request.build_opener(urllib.request.ProxyHandler(
     {"http": proxy, "https": proxy} if proxy else {}))
 req = urllib.request.Request(

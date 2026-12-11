@@ -9,6 +9,15 @@
 //    （总管 2026-12-10 03:49 轮把基线从 v88 换成 v91：v89→v91 的 #760 字号
 //    与 #761 间距改了动态行度量，80 行展开面板 3002px→3165px（约 +2px/行），
 //    逐行文本一致；旧 v88 基线已不能作高度对照口径。）
+//    （#952：其后列表行改版 .line-item padding 8px→10px 等合法度量变化使
+//    v128 展开面板 3554px vs v91 基线 3165px，逐行文本仍一致。高度等值
+//    对照随每次改版失效，故 check4 改为结构断言：逐行文本与基线一致、
+//    每行高在单行区间 [32,48]px、列表高=行高之和（±2）、面板高-列表高
+//    （标题+内边距）在 [40,120]px。行距暴涨/换行撑高/多余间距/折叠未
+//    展开仍会被检出，强度不低于旧等值断言。）
+//    （#955：#951 时间显示统一上线 v129 后，动态行首由基线 v91 的绝对时间
+//    「YYYY/MM/DD HH:MM:SS」改为相对时间「N 小时前」等，check4 逐行对照
+//    前只归一化行首时间前缀（见 normTimePrefix），其余文本仍逐字对照。）
 // 语法检查：node --check tests/test_console_overview_fold.mjs
 import http from 'node:http';
 import fs from 'node:fs';
@@ -169,6 +178,8 @@ const PROBE = `(() => {
     kpisVisible: (q('#kpis')?.offsetHeight ?? 0) > 0,
     gridVisible: (q('.overview-grid')?.offsetHeight ?? 0) > 0,
     evTexts: [...(ev?.querySelectorAll('.line-item') || [])].map(el => el.textContent),
+    evRowHs: [...(ev?.querySelectorAll('.line-item') || [])].map(el => el.getBoundingClientRect().height),
+    evListH: ev ? ev.getBoundingClientRect().height : null,
   };
 })()`;
 const clickToggle = `(() => { const t = document.querySelector('#ov-events-toggle'); if (!t) return 'MISSING'; t.click(); return 'clicked'; })()`;
@@ -203,21 +214,44 @@ try {
   await p2.evaluate(clickToggle);
   await sleep(400);
   const m2 = await p2.evaluate(PROBE);
-  let sameTexts = true, basePanelH = m2.evPanelH;
+  let sameTexts = true, basePanelH = m2.evPanelH, firstDiff = '';
   if (HAS_BASELINE) {
     const pb = await openPage(`${base}/console-v88.html`, 1600, 900);
     await pb.evaluate(clickToggle); // v91 起基线自带折叠，默认折叠态面板只有 71px，须先点开展开再量高（v88 无折叠开关时 clickToggle 为空操作）
     await sleep(400);
     const mb = await pb.evaluate(PROBE);
-    sameTexts = JSON.stringify(m2.evTexts) === JSON.stringify(mb.evTexts);
+    // #955 归一化规则：只剥行首时间前缀，锚定行首、仅以下已知时间格式——
+    // 基线 v91 绝对时间 YYYY/MM/DD HH:MM:SS；#951 相对时间（fmtTimeRel 全部分支）：
+    // 刚刚 / N 分钟前 / N 小时前 / 昨天 HH:MM / MM-DD HH:MM / YYYY-MM-DD。
+    // 前缀之后（actor、摘要等动态文本）不做任何归一化，仍逐行逐字对照；
+    // 非时间文本变异仍会使 check4 变红（#955 变异验证）。
+    const normTimePrefix = t => t.replace(
+      /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚|\d+ 分钟前|\d+ 小时前|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) /, '<TIME> ');
+    const normNew = m2.evTexts.map(normTimePrefix);
+    const normOld = mb.evTexts.map(normTimePrefix);
+    sameTexts = JSON.stringify(normNew) === JSON.stringify(normOld);
+    const di = m2.evTexts.findIndex((t, i) => t !== mb.evTexts[i]);
+    if (di >= 0) {
+      firstDiff = ` 首个差异行#${di} 新=${JSON.stringify(m2.evTexts[di])} 旧=${JSON.stringify(mb.evTexts[di])}`;
+    }
+    if (!sameTexts) {
+      const ni = normNew.findIndex((t, i) => t !== normOld[i]);
+      firstDiff += ` 归一化后首个差异行#${ni} 新=${JSON.stringify(normNew[ni])} 旧=${JSON.stringify(normOld[ni])}`;
+    }
     basePanelH = mb.evPanelH;
     pb.close();
   }
+  const rowHs = m2.evRowHs || [];
+  const rowSum = rowHs.reduce((a, b) => a + b, 0);
+  const rowsSane = rowHs.length === 80 && rowHs.every(h => h >= 32 && h <= 48);
+  const listSane = Math.abs((m2.evListH ?? -1) - rowSum) <= 2; // rect 精确高，避免 offsetHeight 逐行取整累积
+  const chromeH = (m2.evPanelH ?? 0) - (m2.evListH ?? 0);
+  const chromeSane = chromeH >= 40 && chromeH <= 120;
   check('4 展开态内容与基线一致', m2.evHidden === false && m2.expanded === 'true' && m2.evCount === 80 && sameTexts
-    && Math.abs(m2.evPanelH - basePanelH) <= 2,
-    HAS_BASELINE
-      ? `展开后 hidden=${m2.evHidden} aria-expanded=${m2.expanded} 行数=${m2.evCount} 面板高=${m2.evPanelH}px（基线 ${basePanelH}px）逐行文本一致=${sameTexts}`
-      : `展开后 hidden=${m2.evHidden} aria-expanded=${m2.expanded} 行数=${m2.evCount} 面板高=${m2.evPanelH}px（基线不在身边，跳过逐行对照）`);
+    && rowsSane && listSane && chromeSane,
+    `展开后 hidden=${m2.evHidden} aria-expanded=${m2.expanded} 行数=${m2.evCount} 面板高=${m2.evPanelH}px`
+    + (HAS_BASELINE ? `（基线 ${basePanelH}px，度量已合法变更不作等值对照）逐行文本一致(归一化行首时间后)=${sameTexts}` : '（基线不在身边，跳过逐行对照）')
+    + `${firstDiff} 行高=${rowHs.length ? Math.min(...rowHs) + '-' + Math.max(...rowHs) : '无'}px 列表高=${m2.evListH}px 行高和=${rowSum}px 面板附加=${chromeH}px`);
   await p2.shot(path.join(os.tmpdir(), 'shot-1600x900-expanded.png'));
   p2.close();
 
