@@ -146,7 +146,7 @@ before(async () => {
   fs.copyFileSync(path.join(HERE, "..", "server-usage-nudge-writeback.mjs"),
     path.join(tmp, "server-usage-nudge-writeback.mjs"));
   child = spawn(process.execPath, [serverFile], {
-    env: { ...process.env,
+    env: { ...process.env, CONSOLE_RATE_LIMIT_MAX: "1000", // #904 限速适配：本套测催报不测限速，写请求多次同址
       GHOSTBUS_DATA: dataFile,
       FLEET_CONSOLE_PORT: String(PORT),
       FLEET_CONSOLE_HOST: "127.0.0.1",
@@ -343,7 +343,7 @@ test("定时器：4 分钟节拍（环境变量加速）自动触发，无需手
   fs.copyFileSync(path.join(HERE, "..", "server-usage-nudge-writeback.mjs"),
     path.join(tmp2, "server-usage-nudge-writeback.mjs"));
   const child2 = spawn(process.execPath, [serverFile2], {
-    env: { ...process.env,
+    env: { ...process.env, CONSOLE_RATE_LIMIT_MAX: "1000", // #904 限速适配：本套测催报不测限速，写请求多次同址
       GHOSTBUS_DATA: dataFile2,
       FLEET_CONSOLE_PORT: String(port2),
       FLEET_CONSOLE_HOST: "127.0.0.1",
@@ -395,7 +395,7 @@ test("基线检出：同套检查跑 v87 基线——无催报路由，静默也
   fs.copyFileSync(path.join(HERE, "..", "server-usage-nudge-writeback.mjs"),
     path.join(tmp3, "server-usage-nudge-writeback.mjs"));
   const child3 = spawn(process.execPath, [serverFile3], {
-    env: { ...process.env,
+    env: { ...process.env, CONSOLE_RATE_LIMIT_MAX: "1000", // #904 限速适配：本套测催报不测限速，写请求多次同址
       GHOSTBUS_DATA: dataFile3,
       FLEET_CONSOLE_PORT: String(port3),
       FLEET_CONSOLE_HOST: "127.0.0.1",

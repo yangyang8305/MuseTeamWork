@@ -11,6 +11,10 @@
   alerts.json        最近告警摘要（控制台 /api/alerts，只摘要、条数上限）
   audit.json         最近审计摘要（控制台 /api/audit，只摘要、条数上限）
   state-summary.json 控制台 /api/state 摘要（seq、任务计数、版本号来源）
+  cooccur.json       最近一次异常共现扫描（anomaly_cooccur_scan.py --json）
+                     摘要：共现窗数、最高种类数、每窗起止（JST）与种类
+                     清单；无扫描结果时该节标 unknown 并写明原因类别，
+                     导出照常成功、不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -28,6 +32,20 @@ round_check2 的取法：调用它（不改它本身）。默认找本脚本同�
 round_check2.py，也可用 --round-check 指定路径；找不到或跑不起来时
 round_check2.txt 写明原因，包照常生成。
 
+异常共现扫描结果的取法（只读文件，不调用扫描脚本、不改它）：
+  --cooccur <路径> 指向 anomaly_cooccur_scan.py --json 的输出文件
+  （结构化数组：每窗 start/end/kind_count/event_count/kinds/counts/
+  representatives）。未给 --cooccur 时自动探测约定文件名
+  anomaly-cooccur-latest.json：先当前工作目录（仓库根运行口径），
+  再本脚本同目录（共享区约定落点），存在才读。显式给了 --cooccur
+  就只认该路径，不回退自动探测。文件缺失/不存在/JSON 坏/形状不对时
+  cooccur.json 标 status=unknown 并写 reason_category
+  （missing / invalid_json / invalid_shape / unreadable /
+  forbidden_filename），manifest 的 cooccur_window_count 为 null；
+  这是可选节，不抛栈、不改变退出码口径（不因此变 1）。空数组是
+  有效结果（扫过、无共现）：status=ok、窗数 0，与 unknown 区分。
+  共现数据进包前与其它件同样过 redact_obj 脱敏，长文本截断。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -42,7 +60,7 @@ round_check2.txt 写明原因，包照常生成。
         [--fleet-ws-url http://100.126.115.63:8378]
         [--host 100.126.115.63] [--timeout 15]
         [--alert-limit 20] [--audit-limit 20]
-        [--round-check round_check2.py]
+        [--round-check round_check2.py] [--cooccur anomaly-cooccur-latest.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -85,6 +103,7 @@ EXIT_PARTIAL = 1
 EXIT_PARAM = 2
 
 REDACTED = "***REDACTED***"
+COOCCUR_LATEST_NAME = "anomaly-cooccur-latest.json"
 FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
 
 
@@ -155,6 +174,8 @@ class Config:
     alert_limit: int = 20
     audit_limit: int = 20
     round_check_path: str = None  # None = 本脚本同目录 round_check2.py
+    cooccur_path: str = None  # None = 自动探测 anomaly-cooccur-latest.json
+    cooccur_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -367,6 +388,129 @@ def _json_piece(obj, cfg):
     return text.encode("utf-8")
 
 
+def _jst_iso(value):
+    """ISO 时间串转 JST ISO；解析不了原样截断返回（不编造）。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return _trunc(text, 80)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TZ)
+    return dt.astimezone(TZ).isoformat()
+
+
+def _cooccur_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "window_count": None, "max_kind_count": None, "windows": [],
+        "summary": "异常共现扫描结果未知（%s）" % reason_category,
+    }
+
+
+def summarize_cooccur(data, source=None):
+    """anomaly_cooccur_scan.py --json 输出 -> 包内 cooccur 节摘要。
+
+    接受结构化数组（现行形状），也容忍 {"windows": [...]} /
+    {"results": [...]} 包裹；其它形状抛 ValueError（标 invalid_shape）。
+    只取摘要字段、截断长文本；脱敏在 _json_piece 的 redact_obj 里做。
+    """
+    if isinstance(data, dict):
+        rows = None
+        for key in ("windows", "results", "cooccur"):
+            if isinstance(data.get(key), list):
+                rows = data[key]
+                break
+        if rows is None:
+            raise ValueError("cooccur JSON 不是数组或含 windows/results 的对象")
+    elif isinstance(data, list):
+        rows = data
+    else:
+        raise ValueError("cooccur JSON 不是数组")
+    windows = []
+    for w in rows:
+        if not isinstance(w, dict):
+            raise ValueError("cooccur 窗条目不是对象")
+        kinds = w.get("kinds")
+        if not isinstance(kinds, list):
+            counts0 = w.get("counts")
+            kinds = sorted(counts0) if isinstance(counts0, dict) else []
+        kinds = [_trunc(k, 80) for k in kinds[:50]]
+        counts = w.get("counts") if isinstance(w.get("counts"), dict) else {}
+        counts = {_trunc(k, 80): v for k, v in list(counts.items())[:50]
+                  if isinstance(v, (int, float))}
+        kind_count = w.get("kind_count")
+        if not isinstance(kind_count, int) or kind_count < 0:
+            kind_count = len(kinds) or len(counts)
+        reps = []
+        for r in (w.get("representatives") or [])[:50]:
+            if isinstance(r, dict):
+                reps.append({
+                    "kind": _trunc(r.get("kind"), 80),
+                    "at_jst": _jst_iso(r.get("at")),
+                    "summary": _trunc(r.get("summary")),
+                })
+        windows.append({
+            "start_jst": _jst_iso(w.get("start")),
+            "end_jst": _jst_iso(w.get("end")),
+            "kind_count": kind_count,
+            "event_count": w.get("event_count")
+                if isinstance(w.get("event_count"), int) else None,
+            "kinds": kinds, "counts": counts, "representatives": reps,
+        })
+    max_kind = max((w["kind_count"] for w in windows), default=0)
+    lines = ["异常共现窗 %d 个，最高种类数 %d" % (len(windows), max_kind)]
+    for w in windows:
+        lines.append("- %s .. %s  %d 类：%s" % (
+            w["start_jst"], w["end_jst"], w["kind_count"],
+            ", ".join(w["kinds"])))
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source, "window_count": len(windows),
+        "max_kind_count": max_kind, "windows": windows,
+        "summary": "\n".join(lines),
+    }
+
+
+def load_cooccur(cfg):
+    """读最近一次共现扫描结果；任何缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --cooccur 只认该路径；未给时在约定目录里
+    探测 anomaly-cooccur-latest.json，存在才读。
+    """
+    path = cfg.cooccur_path
+    if not path:
+        dirs = cfg.cooccur_auto_dirs or (os.getcwd(), HERE)
+        for d in dirs:
+            cand = os.path.join(d, COOCCUR_LATEST_NAME)
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if not path:
+            return _cooccur_unknown("missing"), False
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _cooccur_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _cooccur_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _cooccur_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _cooccur_unknown("invalid_json", source), False
+    try:
+        return summarize_cooccur(data, source=source), True
+    except ValueError:
+        return _cooccur_unknown("invalid_shape", source), False
+
+
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
     参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
@@ -459,6 +603,15 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
     pieces["round_check2.txt"] = redact(
         body, cfg.known_secrets).encode("utf-8")
 
+    # 异常共现扫描节（可选节：未知不影响退出码，不置 partial）
+    cooccur, cooccur_ok = load_cooccur(cfg)
+    pieces["cooccur.json"] = _json_piece(cooccur, cfg)
+    availability["cooccur.json"] = {
+        "ok": cooccur_ok,
+        "note": "" if cooccur_ok else
+            "共现扫描结果未知（%s），可选节，不影响退出码"
+            % cooccur["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -474,6 +627,9 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
         "versions": versions,
         "task_counts": task_counts,
         "round_check_exit": round_check_exit,
+        "cooccur_status": cooccur["status"],
+        "cooccur_window_count": cooccur["window_count"],
+        "cooccur_max_kind_count": cooccur["max_kind_count"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -553,6 +709,11 @@ def main(argv=None, transport=None):
     ap.add_argument("--audit-limit", type=int, default=20)
     ap.add_argument("--round-check", default=None,
                     help="round_check2.py 路径（默认本脚本同目录）")
+    ap.add_argument("--cooccur", default=None,
+                    help="anomaly_cooccur_scan.py --json 输出文件路径"
+                         "（默认自动探测 anomaly-cooccur-latest.json："
+                         "先当前目录、再脚本同目录；缺失/坏数据时包内"
+                         "该节标 unknown，不影响退出码）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -570,6 +731,7 @@ def main(argv=None, transport=None):
         host=args.host, timeout=args.timeout,
         alert_limit=args.alert_limit, audit_limit=args.audit_limit,
         round_check_path=args.round_check,
+        cooccur_path=args.cooccur,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:
