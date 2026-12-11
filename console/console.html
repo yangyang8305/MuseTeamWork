@@ -189,18 +189,39 @@ span.avatar{border:1px solid var(--border)}
 .line-item .body-text:not(.is-open){display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .line-item.is-urgent{background:var(--bad-bg);border-radius:var(--radius-ctl);padding-left:8px;padding-right:8px}
 .line-item.is-unread{font-weight:500}
-/* #428 #14：收件箱行宽约束——列表项收成可读列，不再通栏拉满成文字墙（390 不受影响）。 */
+/* #428 #14：对话行宽约束——列表项收成可读列，不再通栏拉满成文字墙（390 不受影响）。 */
 #inbox .line-item{max-width:90ch}
 /* #588：折叠组的展开明细缩进，与行内文本区分。 */
 #inbox .group-items{margin:8px 0 8px 16px}
 #inbox .group-item{padding:8px 0;border-top:1px dashed var(--border)}
-/* #712 频道视图（收件箱内子视图）：复用 .panel/.toolbar/.chip/.btn/.line-item，仅补表单行与确认框。 */
+/* #712 频道视图（对话内子视图）：复用 .panel/.toolbar/.chip/.btn/.line-item，仅补表单行与确认框。 */
 .ch-field{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
 .ch-field>label{width:64px;flex:none;padding-top:5px;color:var(--text-2)}
 .ch-field>input,.ch-field>textarea{flex:1;min-width:0}
 .ch-confirm{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px 12px;margin-top:8px;background:var(--surface-2)}
 #inbox-channels-view .line-item{cursor:pointer}
 #inbox-channels-view .line-item.is-selected{background:var(--surface-2);border-radius:var(--radius-ctl);padding-left:8px;padding-right:8px}
+/* #941 对话整合：左对话列表 + 右消息流；两栏各自限高内部滚动，
+   页面高度不随消息数增长；390 宽上下排布、无横向溢出。 */
+.conv-layout{display:grid;grid-template-columns:minmax(240px,340px) minmax(0,1fr);gap:16px;align-items:start}
+.conv-list{max-height:720px;overflow-y:auto;min-width:0;border-right:1px solid var(--border);padding-right:12px}
+.conv-row{padding:8px;border-bottom:1px solid var(--border);cursor:pointer;border-radius:var(--radius-ctl);overflow-wrap:anywhere}
+.conv-row:hover{background:var(--surface-2)}
+.conv-row.is-selected{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--accent)}
+.conv-row-head{display:flex;align-items:baseline;gap:8px}
+.conv-row-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-row-time{margin-left:auto;flex:none;color:var(--text-3);font-size:12px;font-variant-numeric:tabular-nums}
+.conv-row-sum{color:var(--text-2);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv-row-meta{display:flex;gap:8px;align-items:center;color:var(--text-3);font-size:12px}
+.conv-thread{min-width:0}
+.conv-thread-head{display:flex;align-items:baseline;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--border)}
+.conv-msgs{max-height:680px;overflow-y:auto;min-width:0;padding-right:4px}
+@media (max-width:720px){
+  .conv-layout{grid-template-columns:minmax(0,1fr)}
+  .conv-list{max-height:300px;border-right:0;border-bottom:1px solid var(--border);padding-right:0}
+  .conv-msgs{max-height:560px}
+}
+
 .unread-mark{color:var(--bad-ink);font-size:12px;margin-right:8px;vertical-align:2px}
 .show-more-row{padding-top:12px;text-align:center}
 
@@ -215,6 +236,11 @@ span.avatar{border:1px solid var(--border)}
 @media (min-width:1000px){
   .table-scroll table.data-table.data-table--alerts{width:100%}
 }
+/* #936 问题13：用量台账表固定布局+合并时间列，1280/1600 不横滚、催报列常可见 */
+.table-scroll table.data-table.data-table--usage{width:100%;table-layout:fixed}
+.table-scroll table.data-table.data-table--usage th,.table-scroll table.data-table.data-table--usage td{padding:8px 8px;white-space:normal;overflow-wrap:anywhere}
+.table-scroll table.data-table.data-table--usage .ts-full{display:none}
+.table-scroll table.data-table.data-table--usage .ts-short{display:inline}
 /* #428 390 下用量台账右列被裁：与 #8/#9/#24/#26 同法收敛列宽——窄屏下用量表改固定布局、允许换行，390 内一次看全五列，不再横向滚动。 */
 @media (max-width:500px){
   .table-scroll table.data-table.data-table--usage{width:100%;table-layout:fixed}
@@ -459,6 +485,172 @@ canvas.chart{width:100%;display:block}
 .cmdk-empty{padding:16px;color:var(--text-2);font-size:14px}
 /* #850 搜索关键词高亮；#861 高亮非可点非关键数字，字色收敛为中性 --text-1（--border 底保留），不新增配色/令牌；行内元素不增高 */
 mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0 1px}
+/* #930 更新日志页：按 JST 日期分组、列表区内部滚动（限高，不撑长页面），
+   复用现有雾蓝灰令牌与面板/空态语汇，不新增配色。 */
+.changelog-meta{color:var(--text-2);font-size:12px;margin-bottom:12px}
+.changelog-scroll{max-height:min(640px,calc(100dvh - 280px));overflow-y:auto;padding-right:4px}
+.changelog-day{position:sticky;top:0;background:var(--surface-1);padding:8px 0 4px;margin:0;font-size:14px;font-weight:600;color:var(--text-2);z-index:1}
+.changelog-day .changelog-day-count{font-weight:400;color:var(--text-3);font-size:12px;margin-left:8px}
+.changelog-row{display:flex;align-items:baseline;gap:12px;padding:6px 0;border-bottom:1px solid var(--border);min-width:0}
+.changelog-row:last-child{border-bottom:0}
+.changelog-time{flex:0 0 auto;color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.changelog-title{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.changelog-hash{flex:0 0 auto;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:nowrap}
+@media (max-width:700px){
+  .changelog-row{flex-wrap:wrap;gap:4px 12px}
+  .changelog-title{flex-basis:100%;order:3}
+}
+
+/* ============================================================
+   #940 控制台 UI 设计语言整体提升（主人 2026-12-11 直接下令）
+   只动样式与布局呈现，不动功能逻辑、接口、DOM 结构与 id/事件绑定。
+   方向：保持浅色雾蓝灰 + 高信息密度；不用渐变/发光/堆阴影。
+   一套令牌贯穿全站：
+   - 字体阶梯：页标题 20 / 面板标题 15.5 / 正文 14 / 次要 13 / 标注 12
+   - 间距节奏：4/8 倍数（8/12/16/20/24）
+   - 圆角：卡片 14 / 控件 8 / 胶囊 999；边框一档、阴影一档克制
+   - 颜色：既定雾蓝灰色板 + 语义色，新增仅 accent 的浅底派生档
+   ============================================================ */
+:root{
+  --bg:#edf0f4;
+  --surface-2:#f2f5f8;
+  --shell:#f7f9fb;
+  --border:#d8e0ea;
+  --border-soft:#e4eaf1;
+  --text-1:#1f2833;
+  --text-2:#54657a;
+  --text-3:#7e8fa3;
+  --accent:#33587f;
+  --accent-soft:#e3ebf4;
+  --accent-softer:#eef3f9;
+  --radius-card:14px;
+  --shadow-card:0 1px 2px rgba(31,40,51,.05),0 4px 16px rgba(31,40,51,.04);
+  --shadow-hover:0 2px 4px rgba(31,40,51,.07),0 8px 24px rgba(31,40,51,.07);
+  --fs-page:20px; --fs-panel:15.5px; --fs-body:14px; --fs-sub:13px; --fs-note:12px;
+}
+body{font:var(--fs-body)/1.6 var(--font);-webkit-font-smoothing:antialiased}
+
+/* ---------- 外壳：导航层级与当前页指示 ---------- */
+.side-nav{width:240px;flex-basis:240px;background:var(--shell)}
+.brand{padding:20px 20px 16px}
+.brand-name{font-size:17px;font-weight:650;letter-spacing:.01em}
+.brand-sub{font-size:var(--fs-note);margin-top:2px}
+.nav-list{padding:12px;gap:2px}
+.nav-item{padding:9px 12px;border-radius:10px;font-size:14px;line-height:1.45;transition:background-color .15s ease,color .15s ease}
+.nav-item:hover{background:var(--accent-softer);color:var(--text-1)}
+.nav-item.is-active{background:var(--accent-soft);color:var(--accent);font-weight:600;box-shadow:none}
+.nav-badge{font-weight:600;padding:0 8px}
+.nav-foot{padding:14px 20px;font-size:var(--fs-sub)}
+.top-bar{height:60px;flex-basis:60px;padding:0 24px;background:var(--surface-1)}
+.top-bar-title{font-size:var(--fs-page);font-weight:650;letter-spacing:.01em}
+.top-bar-meta{font-size:var(--fs-note);color:var(--text-3)}
+.content{padding:20px 24px 28px}
+
+/* ---------- 面板与标题层级 ---------- */
+.page-grid{gap:20px}
+.panel{border-color:var(--border-soft);border-radius:var(--radius-card);padding:20px;box-shadow:var(--shadow-card)}
+.panel-title{font-size:var(--fs-panel);font-weight:650;letter-spacing:.01em;margin:0 0 16px;color:var(--text-1)}
+.panel-title-row{margin-bottom:16px}
+.sub-title{font-size:13.5px;font-weight:650;color:var(--text-1);margin:20px 0 10px}
+.empty-note{border-radius:10px;padding:16px;background:var(--surface-2);color:var(--text-2)}
+.text-dim{color:var(--text-2)}
+
+/* ---------- 控件：按钮/胶囊/输入同一套状态 ---------- */
+.btn{background:var(--surface-1);border:1px solid var(--border);border-radius:8px;padding:6px 14px;font-size:13.5px;font-weight:500;line-height:1.45;box-shadow:0 1px 1px rgba(31,40,51,.04)}
+.btn:not(:disabled):not([disabled]):hover{background:var(--accent-softer);border-color:var(--accent);color:var(--accent)}
+.btn--primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);box-shadow:none}
+.btn--primary:not(:disabled):not([disabled]):hover{background:var(--accent);color:var(--accent-ink);opacity:.92}
+.btn--small{padding:3px 10px;font-size:var(--fs-note)}
+.chip{background:var(--surface-1);border:1px solid var(--border);padding:4px 14px;font-size:13.5px;font-weight:500;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+.chip:not(.is-on):hover{border-color:var(--accent);color:var(--accent);background:var(--accent-softer)}
+.chip.is-on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+input[type="text"],input[type="search"],input[type="number"],select,textarea{
+  background:var(--surface-1);border:1px solid var(--border);border-radius:8px;
+  padding:7px 11px;font-size:13.5px;line-height:1.5;transition:border-color .15s ease,box-shadow .15s ease}
+input:not(.cmdk-input):focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);outline:none}
+.toolbar{gap:8px;margin-bottom:16px}
+.badge{font-size:var(--fs-note);font-weight:600;line-height:20px;padding:0 8px}
+.badge--accent{background:var(--accent-soft);color:var(--accent)}
+
+/* ---------- 告警条 ---------- */
+.notice{border-color:var(--border-soft);border-left-width:3px;background:var(--surface-1);border-radius:10px;padding:12px 16px;box-shadow:var(--shadow-card)}
+.notice--summary{padding:10px 14px}
+#alertbar{margin-bottom:20px}
+
+/* ---------- KPI 与成员卡：数字层级拉开 ---------- */
+.kpi-strip{gap:16px;margin-bottom:20px}
+.kpi-card{border-color:var(--border-soft);border-radius:var(--radius-card);padding:16px 18px;box-shadow:var(--shadow-card)}
+.kpi-card__value{font-size:26px;font-weight:650;line-height:1.15;letter-spacing:-.01em}
+.kpi-card__label{font-size:var(--fs-sub);margin-top:4px}
+.kpi-card.is-warn{border-color:var(--warn);background:#fdfaf3}
+.member-grid{gap:16px}
+.member-card{border-color:var(--border-soft);border-radius:var(--radius-card);padding:18px;background:var(--surface-1);transition:box-shadow .15s ease}
+.member-card:hover{box-shadow:var(--shadow-hover)}
+.member-card__name{font-size:15.5px;font-weight:650}
+.member-card__head .badge{font-size:var(--fs-note);font-weight:600;line-height:20px}
+.member-card__seen{font-size:13.5px;font-weight:600}
+.member-card__usage{font-size:var(--fs-note);line-height:1.6}
+.meter{height:7px;border-radius:999px;background:var(--accent-soft)}
+.meter>i{border-radius:999px}
+
+/* ---------- 列表行与对话 ---------- */
+.line-item{padding:10px 0;border-bottom-color:var(--border-soft)}
+.conv-row{padding:10px;border-bottom-color:var(--border-soft)}
+.conv-row:hover{background:var(--accent-softer)}
+.conv-row.is-selected{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.conv-thread-head{padding-bottom:12px;border-bottom-color:var(--border-soft)}
+
+/* ---------- 表格：表头带、行高与对齐统一 ---------- */
+table.data-table{font-size:13.5px;font-variant-numeric:tabular-nums}
+table.data-table th{color:var(--text-3);font-size:var(--fs-note);font-weight:600;letter-spacing:.04em;padding:9px 12px;background:var(--surface-2);border-bottom:1px solid var(--border)}
+table.data-table td{padding:9px 12px;border-bottom-color:var(--border-soft)}
+table.data-table tr:nth-child(even) td{background:transparent}
+table.data-table tbody tr:hover td{background:var(--accent-softer)}
+table.data-table tr.is-clickable:hover td{background:var(--accent-soft)}
+table.kv-table{font-size:13.5px}
+table.kv-table th{font-weight:600;color:var(--text-2);padding:9px 16px 9px 0;border-bottom-color:var(--border-soft)}
+table.kv-table td{padding:9px 0;border-bottom-color:var(--border-soft)}
+table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{background:transparent}
+
+/* ---------- 看板：列底色分层、卡片悬停 ---------- */
+.board-grid{gap:16px}
+.board-column{border-color:var(--border-soft);border-radius:var(--radius-card);background:var(--surface-2);padding:16px}
+.board-column__title{font-size:14px;font-weight:650;color:var(--text-1);margin:0 0 12px}
+.board-column__count{background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:0 8px;line-height:20px;display:inline-block;font-size:var(--fs-note)}
+.task-card{border-color:var(--border-soft);border-radius:10px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 2px rgba(31,40,51,.04);transition:box-shadow .15s ease,border-color .15s ease,transform .15s ease}
+.task-card:hover{border-color:var(--accent);box-shadow:var(--shadow-hover);transform:translateY(-1px)}
+.task-card__title .t{font-weight:600;font-size:13.5px}
+.task-card__meta{font-size:var(--fs-note);margin-top:8px}
+.task-card__result{font-size:var(--fs-sub);margin-top:8px;color:var(--text-2)}
+
+/* ---------- 抽屉与空状态 ---------- */
+.drawer{box-shadow:-12px 0 32px rgba(31,40,51,.14)}
+.drawer-head{padding:18px 20px}
+.drawer-head .t{font-size:15.5px;font-weight:650}
+.drawer-body{padding:20px}
+.empty-state{padding:44px 24px;text-align:center}
+.empty-state__title{font-size:15px;font-weight:650;margin:10px 0 6px}
+.empty-state__text{color:var(--text-2);font-size:13.5px}
+
+/* ---------- 窄屏：间距收一档，层级不丢 ---------- */
+@media (max-width:720px){
+  .content{padding:14px 14px 20px}
+  .panel{padding:16px}
+  .top-bar{padding:0 16px}
+  .top-bar-title{font-size:18px}
+  .kpi-card__value{font-size:22px}
+  .board-column{padding:12px}
+}
+
+/* 移动端外壳恢复（与基线 767 断点同口径，避免桌面覆盖层撑高导航） */
+@media (max-width:767px){
+  .side-nav{width:auto;flex:none;border-right:0;border-bottom:1px solid var(--border)}
+  .brand{display:none}
+  .nav-list{flex-direction:row;overflow-x:auto;overflow-y:hidden;padding:8px;gap:4px}
+  .nav-item{width:auto;white-space:nowrap;flex:0 0 auto;padding:7px 12px}
+  .nav-foot{display:none}
+  .content{padding:14px 14px 20px}
+}
 </style>
 </head>
 <body>
@@ -472,12 +664,13 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
         <button class="nav-item" data-tab="audit">审计</button>
         <button class="nav-item" data-tab="board">任务看板</button>
         <button class="nav-item" data-tab="review">待审区<span class="nav-badge is-zero" id="review-bdg">0</span></button>
-        <button class="nav-item" data-tab="inbox">收件箱</button>
+        <button class="nav-item" data-tab="inbox">对话</button>
         <button class="nav-item" data-tab="project">项目</button>
         <button class="nav-item" data-tab="outputs">产出库</button>
         <button class="nav-item" data-tab="workspace">共享工作区</button>
         <button class="nav-item" data-tab="usage">用量与动态</button>
         <button class="nav-item" data-tab="diagnosis">诊断快照</button>
+        <button class="nav-item" data-tab="changelog">更新日志</button>
       </div>
       <div class="nav-foot"><span class="conn-dot" id="dot"></span><span id="ws">连接中…</span></div>
     </nav>
@@ -497,7 +690,7 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
-            <section class="panel"><h2 class="panel-title">当前告警</h2><div>当前告警 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条 <button class="link-button" id="alert-goto">查看告警 →</button></div><div id="ov-alert-list"></div></section>
+            <section class="panel"><h2 class="panel-title">当前告警</h2><div>当前 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条，详情只在告警页 <button class="link-button" id="alert-goto">去告警页 →</button></div></section>
           </div>
           <section class="panel" id="ov-events-panel"><h2 class="panel-title"><button class="fold-toggle" id="ov-events-toggle" aria-expanded="false" aria-controls="ov-events"><span class="fold-toggle__chev" aria-hidden="true">▸</span><span class="fold-toggle__label">最近动态</span><span class="fold-toggle__count" id="ov-events-count"></span></button></h2><div id="ov-events" hidden>—</div></section>
         </div>
@@ -538,9 +731,7 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
                 <input type="search" id="board-q" placeholder="搜标题 / 正文">
                 <span class="text-dim" id="board-counts"></span>
                 <span class="spacer"></span>
-                <span class="text-dim">导出：</span><select id="report-format-board"><option value="json">JSON</option><option value="csv">CSV</option></select>
-                <button class="btn" id="report-btn-board">导出报表</button>
-                <span class="text-dim" id="report-msg-board"></span>
+                <span class="text-dim">周报表（任务与用量汇总）在用量页导出：</span><button class="link-button" data-goto="usage">去用量页导出 →</button>
               </div>
               <div class="toolbar" id="bd-bulk-bar" style="display:none">
                 <span class="text-dim" id="bd-bulk-count"></span>
@@ -620,8 +811,8 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
         </div>
 
         <div class="page" data-pane="inbox">
-          <section class="panel"><h2 class="panel-title">收件箱（紧急在前，同组按时间倒序）</h2>
-            <div class="toolbar"><span class="pager"><button class="chip is-on" data-inboxview="msgs">消息</button><button class="chip" data-inboxview="channels">频道</button></span></div>
+          <section class="panel"><h2 class="panel-title">对话（按参与者整合，点开一条看全部消息）</h2>
+            <div class="toolbar"><span class="pager"><button class="chip is-on" data-inboxview="msgs">对话</button><button class="chip" data-inboxview="channels">频道</button></span></div>
             <div id="inbox-msgs-view">
             <div class="toolbar"><span id="inbox-counts" class="text-dim">—</span>
               <span class="pager"><button class="chip is-on" data-inbfilter="">全部</button><button class="chip" data-inbfilter="urgent">仅紧急</button><button class="btn" id="inbox-readall">全部标为已读</button></span>
@@ -734,7 +925,6 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
               <button class="btn" id="ws-clean-cancel">取消</button></div>
             </section>
             <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
-            <section class="panel panel--wide"><h2 class="panel-title">最近动态</h2><div id="events">—</div><div id="events-pager" class="pager" style="margin-top:8px"></div></section>
           </div>
         </div>
 
@@ -742,6 +932,14 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
           <section class="panel"><h2 class="panel-title">诊断快照（点一行看全文）</h2>
             <div class="toolbar"><button class="btn" id="diag-refresh">刷新</button><span class="text-dim" id="diag-counts"></span></div>
             <div id="diag-list">—</div>
+          </section>
+        </div>
+
+        <div class="page" data-pane="changelog">
+          <section class="panel"><h2 class="panel-title">更新日志</h2>
+            <div class="toolbar"><button class="btn" id="changelog-refresh">刷新</button><span class="text-dim" id="changelog-counts"></span></div>
+            <div class="changelog-meta" id="changelog-meta">最近 7 天的 GitHub 提交，最多 150 条，时间均为 JST（Asia/Tokyo）。</div>
+            <div id="changelog-list"><span class="text-dim">读取中…</span></div>
           </section>
         </div>
 
@@ -933,16 +1131,17 @@ const urgencyOf = m => (m && m.urgency === 'urgent') ? 'urgent' : 'normal';
 const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge badge--bad">紧急</span>' : '';
 
 /* ---------- 导航 ---------- */
-const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'收件箱', project:'项目', outputs:'产出库', workspace:'共享工作区', usage:'用量与动态', diagnosis:'诊断快照', member:'成员详情' };
+const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'对话', project:'项目', outputs:'产出库', workspace:'共享工作区', usage:'用量与动态', diagnosis:'诊断快照', changelog:'更新日志', member:'成员详情' };
 function switchTab(name){
   activeTab = name;
   document.querySelectorAll('.nav-item').forEach(t => t.classList.toggle('is-active', t.dataset.tab === name));
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('is-active', p.dataset.pane === name));
   $('page-title').textContent = PAGE_TITLES[name] || name;
   if (name !== 'member') detailMember = null;
-  if (name === 'usage') { loadUsageHistory(); loadWsUsage(); loadUsageSpike(); loadUsageForecast(); }
+  if (name === 'usage') { redrawUsageCharts(); loadUsageHistory(); loadWsUsage(); loadUsageSpike(); loadUsageForecast(); }
   if (name === 'workspace') { loadWsTrash(); loadWsCleanupPlan(); }
   if (name === 'audit') loadAuditLog();
+  if (name === 'changelog') loadChangelog();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
 }
@@ -1160,6 +1359,7 @@ function renderAgents(){
     const posTag = a.position ? `<span class="badge badge--accent">${esc(a.position)}</span>` : '';
     const pauseTag = a.dispatchPaused ? '<span class="badge badge--warn">停派中</span>' : '';
     return `<div class="member-card"><div class="member-card__head">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="member-card__name" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="badge ${a.present ? 'badge--ok' : 'badge--bad'}">${a.present ? '在岗' : '离线'}</span><span class="badge">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}</div>
+      <div class="text-dim" style="margin-top:8px;font-size:12px">账号：${esc((a.account && a.account.accountName) || '未记录')} · 助手：${esc((a.account && a.account.assistantName) || '未记录')}</div>
       <div class="member-card__seen" style="margin-top:8px">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</div>
       <div class="member-card__tasks">${tasks}</div>
       ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
@@ -1198,11 +1398,6 @@ function renderEventsPager(total, pages){
 }
 function renderEvents(){
   const all = state.events.slice().reverse();
-  const pages = Math.max(1, Math.ceil(all.length / EVENTS_PAGE_SIZE));
-  if (eventsPage > pages - 1) eventsPage = pages - 1;
-  if (eventsPage < 0) eventsPage = 0;
-  $('events').innerHTML = all.slice(eventsPage * EVENTS_PAGE_SIZE, (eventsPage + 1) * EVENTS_PAGE_SIZE).map(eventLine).join('') || '<span class="text-dim">无</span>';
-  renderEventsPager(all.length, pages);
   const ov = $('ov-events');
   if (ov) ov.innerHTML = all.slice(0, 80).map(eventLine).join('') || '<span class="text-dim">无</span>';
   const cnt = $('ov-events-count');
@@ -1273,6 +1468,16 @@ async function loadMemberDetail(name, quiet){
     if (!quiet) box.innerHTML = '读取失败：' + esc(e.message);
   }
 }
+function accountInfoHtml(m, prof){
+  const acc = (prof && (prof.accountName !== undefined || prof.assistantName !== undefined))
+    ? prof : (m.account || {});
+  const v = (k) => esc(acc[k] || '未记录');
+  const mail = acc.museMail ? esc(acc.museMail) + (acc.museMailStatus ? '（' + esc(acc.museMailStatus) + '）' : '')
+    : (acc.museMailStatus ? esc(acc.museMailStatus) : '未记录');
+  return `<div class="detail-block detail-block--wide"><h3 class="sub-title">账号信息</h3>` +
+    `<div>账号名：${v('accountName')} · 助手名：${v('assistantName')} · Muse Mail：${mail}</div>` +
+    `<div class="text-dim" style="margin-top:4px">浏览器 profile/端口：${v('browserProfile')} · 加入日期：${v('joinedDate')}</div></div>`;
+}
 function profileEditHtml(m, prof){
   const cur = (prof && prof.position) || m.position || '';
   const isPreset = profilePositions.includes(cur);
@@ -1283,6 +1488,12 @@ function profileEditHtml(m, prof){
     `<label>显示名<input id="profile-displayname" value="${esc((prof && prof.displayName) || (m.displayName !== m.name ? m.displayName : ''))}" placeholder="未填则显示系统名" style="width:180px"></label>` +
     `<label>职位<select id="profile-position">${opts}</select><input id="profile-position-custom" value="${esc(cur && !isPreset ? cur : '')}" placeholder="自定义职位" style="width:120px;${cur && !isPreset ? '' : 'display:none'}"></label>` +
     `<label>职责<input id="profile-duty" value="${esc(prof && prof.duty ? prof.duty : '')}" placeholder="一句话职责" style="width:280px"></label>` +
+    `<label>账号名<input id="profile-account-name" value="${esc((m.account && m.account.accountName) || '')}" placeholder="登录邮箱或账号显示名，未确认留空" style="width:240px"></label>` +
+    `<label>助手名<input id="profile-assistant-name" value="${esc((m.account && m.account.assistantName) || '')}" placeholder="如 Muse" style="width:140px"></label>` +
+    `<label>Muse Mail<input id="profile-muse-mail" value="${esc((m.account && m.account.museMail) || '')}" placeholder="未开通留空" style="width:240px"></label>` +
+    `<label>邮箱状态<select id="profile-muse-mail-status"><option value="">未记录</option><option value="已开通"${m.account && m.account.museMailStatus === '已开通' ? ' selected' : ''}>已开通</option><option value="未开通"${m.account && m.account.museMailStatus === '未开通' ? ' selected' : ''}>未开通</option></select></label>` +
+    `<label>浏览器 profile/端口<input id="profile-browser" value="${esc((m.account && m.account.browserProfile) || '')}" placeholder="如 9223/6080" style="width:140px"></label>` +
+    `<label>加入日期<input id="profile-joined" value="${esc((m.account && m.account.joinedDate) || '')}" placeholder="YYYY-MM-DD" style="width:140px"></label>` +
     `<button class="btn btn--primary" id="profile-save">保存档案</button> <span id="profile-msg" class="text-dim">${esc(msg)}</span></div></div>`;
 }
 async function saveProfile(name){
@@ -1294,7 +1505,14 @@ async function saveProfile(name){
   if (msg) msg.textContent = '保存中…';
   try {
     const r = await apiFetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, displayName: dn || null, position: (pos || '').trim() || null, duty: (($('profile-duty') || {}).value || '').trim() || null }) });
+      body: JSON.stringify({ name, displayName: dn || null, position: (pos || '').trim() || null,
+        duty: (($('profile-duty') || {}).value || '').trim() || null,
+        accountName: (($('profile-account-name') || {}).value || '').trim() || null,
+        assistantName: (($('profile-assistant-name') || {}).value || '').trim() || null,
+        museMail: (($('profile-muse-mail') || {}).value || '').trim() || null,
+        museMailStatus: (($('profile-muse-mail-status') || {}).value || '').trim() || null,
+        browserProfile: (($('profile-browser') || {}).value || '').trim() || null,
+        joinedDate: (($('profile-joined') || {}).value || '').trim() || null }) });
     if (!r.ok) throw new Error('保存失败（' + r.status + '）');
     await r.json();
     profileSavedMsg = '已保存（显示名/职位变化已记审计 profile.updated）';
@@ -1467,6 +1685,7 @@ function renderMemberDetail(d, prof, soul){
     `<div class="detail-head">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag}<span class="badge ${presentNow ? 'badge--ok' : 'badge--bad'}">${presentNow ? '在岗' : '离线'}</span><span class="badge">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? `<span class="badge badge--accent">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? '<span class="badge badge--warn">停派中</span>' : ''}</div>` +
     `<div class="text-dim" style="margin-bottom:12px">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）${duty ? `<br>职责：${esc(duty)}` : ''}</div>` +
     `<div class="toolbar"><button class="btn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button><span id="dp-msg" class="text-dim">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
+    accountInfoHtml(m, prof) +
     `<div class="detail-grid">` +
     profileEditHtml(m, prof) +
     avatarUploadHtml(m) +
@@ -1476,11 +1695,11 @@ function renderMemberDetail(d, prof, soul){
     `<div class="detail-block"><h3 class="sub-title">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block"><h3 class="sub-title">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block detail-block--wide"><h3 class="sub-title">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="line-item"><span class="text-dim">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="text-dim">无</span>') + '</div>' +
-    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
+    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><div class="text-dim" id="member-usage-chart-note" style="margin-bottom:8px">读取用量历史…</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
     heartbeatTimelineHtml(d) +
     diagnosisSnapshotsHtml(d) +
     `</div>`;
-  drawUsageChart(historySeries(u.history || []), 'member-usage-chart');
+  loadMemberUsageChart(m.name || detailMember);
   $('member-detail').querySelectorAll('[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   const posSel = $('profile-position'), posCust = $('profile-position-custom');
   if (posSel && posCust) posSel.onchange = () => { posCust.style.display = posSel.value === '__custom' ? '' : 'none'; };
@@ -1877,7 +2096,7 @@ async function toggleAutoReassign(){
 }
 $('ar-toggle').onclick = () => toggleAutoReassign();
 
-/* ---------- 收件箱 ---------- */
+/* ---------- 对话 ---------- */
 const INBOX_PAGE_SIZE = 50;
 const INBOX_WINDOW_LIMIT = 500;
 const INBOX_SINCE_STEP = 501;
@@ -1895,7 +2114,7 @@ function inboxOrder(a, b){
   if (ca !== cb) return ca < cb ? 1 : -1;
   return (b.id || 0) - (a.id || 0);
 }
-/* #588：收件箱重复消息折叠——同一发送人、10 分钟内、正文完全相同的消息
+/* #588：对话重复消息折叠——同一发送人、10 分钟内、正文完全相同的消息
    折成一行。只折叠已按紧急度、时间倒序排好的相邻连续串；一字之差、不同
    发送人、间隔超 10 分钟、时间解析不到的都不折叠。组内时间以最新一条为
    锚点：每条与最新一条间隔 ≤ 10 分钟才并入该组。 */
@@ -1922,6 +2141,58 @@ function toggleInboxGroup(key){
   else inboxExpandedGroups.add(key);
   renderInbox();
 }
+
+/* #941 对话分组（纯函数，测试直接抽取）：两人直发消息按参与者组合归为
+   一条对话（方向不分，成员名不写死，未知新成员同样成组）；无收件人的
+   频道消息按频道名各成一条（channel 缺省按 general）。对话内消息按
+   时间正序，对话列表按最后一条消息时间倒序。 */
+/* #941-grouping-start */
+function conversationKeyOf(m){
+  const from = String((m && m.from) || '');
+  const to = m && m.to ? String(m.to) : '';
+  if (to) return 'pair:' + [from, to].sort().join('\u0001');
+  const channel = m && m.channel ? String(m.channel) : 'general';
+  return 'channel:' + channel;
+}
+function groupConversations(list){
+  const byKey = new Map();
+  for (const m of list || []) {
+    if (!m) continue;
+    const key = conversationKeyOf(m);
+    let conv = byKey.get(key);
+    if (!conv) {
+      if (key.startsWith('pair:')) {
+        const participants = key.slice(5).split('\u0001');
+        conv = { key, kind: 'pair', participants,
+                 title: participants[0] === participants[1] ? participants[0] : participants.join(' ↔ '),
+                 messages: [] };
+      } else {
+        const channel = key.slice(8);
+        conv = { key, kind: 'channel', channel, title: '#' + channel, messages: [] };
+      }
+      byKey.set(key, conv);
+    }
+    conv.messages.push(m);
+  }
+  const convs = [...byKey.values()];
+  for (const conv of convs) {
+    conv.messages.sort((a, b) => {
+      const ta = inboxMsgTime(a), tb = inboxMsgTime(b);
+      if (ta !== tb) return (ta == null ? -Infinity : ta) - (tb == null ? -Infinity : tb);
+      return (a.id || 0) - (b.id || 0);
+    });
+    conv.last = conv.messages[conv.messages.length - 1] || null;
+    conv.lastTime = conv.last ? inboxMsgTime(conv.last) : null;
+    conv.count = conv.messages.length;
+  }
+  convs.sort((a, b) => {
+    if (a.lastTime !== b.lastTime) return (b.lastTime == null ? -Infinity : b.lastTime) - (a.lastTime == null ? -Infinity : a.lastTime);
+    return ((b.last && b.last.id) || 0) - ((a.last && a.last.id) || 0);
+  });
+  return convs;
+}
+/* #941-grouping-end */
+let inboxSelectedConv = ''; /* #941：当前点开的对话 key */
 function inboxView(){ return inboxWindow.filter(m => !inboxFilter || urgencyOf(m) === 'urgent'); }
 function mergeInbox(msgs){
   const known = new Set(inboxWindow.map(m => Number(m.id)));
@@ -1934,23 +2205,23 @@ function mergeInbox(msgs){
 }
 async function fetchInboxFirst(){
   const r = await apiFetch('/api/inbox');
-  if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
+  if (!r.ok) throw new Error('对话读取失败（' + r.status + '）');
   const d = await r.json();
   return Array.isArray(d.messages) ? d.messages : [];
 }
 async function fetchInboxWindow(since){
   const q = '/api/inbox?limit=' + INBOX_WINDOW_LIMIT + (since != null ? '&since=' + encodeURIComponent(since) : '');
   const r = await apiFetch(q);
-  if (!r.ok) throw new Error('收件箱读取失败（' + r.status + '）');
+  if (!r.ok) throw new Error('对话读取失败（' + r.status + '）');
   const d = await r.json();
   return Array.isArray(d.messages) ? d.messages : [];
 }
 function setInboxPageMsg(t){ const el = $('inbox-page-msg'); if (el) el.textContent = t || ''; }
 async function ensureInboxPage(k){
   if (!inboxWindow.length) {
-    const first = await fetchInboxFirst();
+    const first = await fetchInboxWindow(null);
     mergeInbox(first);
-    if (first.length < INBOX_PAGE_SIZE) inboxEnd = true;
+    if (first.length < INBOX_WINDOW_LIMIT) inboxEnd = true;
   }
   let since = inboxWindow.length ? Math.min(...inboxWindow.map(m => Number(m.id))) - 1 - INBOX_SINCE_STEP : null;
   let guard = 0;
@@ -1962,16 +2233,16 @@ async function ensureInboxPage(k){
   }
 }
 async function goInboxPage(k){
-  if (inboxLoading || k < 0 || k === inboxPage) return;
+  /* #941：对话视图下分页改为「加载更早一页消息并入各对话」；
+     已加载消息全量参与分组，列表与消息流各自限高滚动。 */
+  if (inboxLoading || k <= inboxPage) return;
   inboxLoading = true; renderInbox();
-  const prevPage = inboxPage;
+  const before = inboxView().length;
   try {
     await ensureInboxPage(k);
-    inboxPage = k;
-    const slice = inboxView().slice(k * INBOX_PAGE_SIZE, (k + 1) * INBOX_PAGE_SIZE);
-    if (!slice.length) { inboxPage = prevPage; setInboxPageMsg('没有更多消息'); }
-    else setInboxPageMsg('');
-  } catch (e) { inboxPage = prevPage; setInboxPageMsg('翻页失败：' + e.message); }
+    if (inboxView().length <= before) { inboxEnd = true; setInboxPageMsg('没有更多消息'); }
+    else { inboxPage = k; setInboxPageMsg(''); }
+  } catch (e) { setInboxPageMsg('加载失败：' + e.message); }
   inboxLoading = false;
   renderInbox();
 }
@@ -1982,18 +2253,17 @@ async function jumpInboxToId(){
   if (inboxLoading) return;
   inboxLoading = true; renderInbox();
   try {
-    let idx = inboxView().findIndex(m => Number(m.id) === id);
-    if (idx < 0 && inboxWindow.some(m => Number(m.id) === id)) {
+    let m = inboxView().find(x => Number(x.id) === id);
+    if (!m && inboxWindow.some(x => Number(x.id) === id)) {
       setInboxPageMsg('该消息被当前筛选过滤掉了'); inboxLoading = false; renderInbox(); return;
     }
-    if (idx < 0) {
+    if (!m) {
       mergeInbox(await fetchInboxWindow(id - 1));
-      idx = inboxView().findIndex(m => Number(m.id) === id);
+      m = inboxView().find(x => Number(x.id) === id);
     }
-    if (idx < 0) { setInboxPageMsg('消息 #' + id + ' 不在最近 500 条可见消息内'); }
+    if (!m) { setInboxPageMsg('消息 #' + id + ' 不在最近 500 条可见消息内'); }
     else {
-      inboxPage = Math.floor(idx / INBOX_PAGE_SIZE);
-      await ensureInboxPage(inboxPage);
+      inboxSelectedConv = conversationKeyOf(m);
       setInboxPageMsg('');
       renderInbox();
       let el = document.querySelector('#inbox .line-item[data-msg="' + id + '"], #inbox .line-item[data-msgs~="' + id + '"]');
@@ -2011,42 +2281,64 @@ async function jumpInboxToId(){
 async function refreshInbox(){
   try {
     if (!inboxWindow.length) {
-      const first = await fetchInboxFirst();
+      /* #941：首载取满 500 条窗口，对话分组才完整（原首载 50 条会把
+         同一对话截断）；更早消息仍由「下一页」继续加载并入。 */
+      const first = await fetchInboxWindow(null);
       mergeInbox(first);
-      if (first.length < INBOX_PAGE_SIZE) inboxEnd = true;
+      if (first.length < INBOX_WINDOW_LIMIT) inboxEnd = true;
     } else if (inboxPage === 0) {
       mergeInbox(await fetchInboxFirst());
     }
     renderInbox();
-  } catch (e) { $('inbox').innerHTML = '<span class="text-dim">收件箱读取失败：' + esc(e.message) + '</span>'; }
+  } catch (e) { $('inbox').innerHTML = '<span class="text-dim">对话读取失败：' + esc(e.message) + '</span>'; }
 }
 function renderInbox(){
   const view = inboxView();
-  const pages = Math.max(1, Math.ceil(view.length / INBOX_PAGE_SIZE));
-  if (inboxPage > pages - 1 && inboxEnd) inboxPage = pages - 1;
-  const list = view.slice(inboxPage * INBOX_PAGE_SIZE, (inboxPage + 1) * INBOX_PAGE_SIZE);
+  const convs = groupConversations(view);
+  if (!convs.some(c => c.key === inboxSelectedConv)) inboxSelectedConv = convs.length ? convs[0].key : '';
+  const sel = convs.find(c => c.key === inboxSelectedConv) || null;
   const read = readSet();
-  const unread = list.filter(m => !read.has(Number(m.id)));
+  const unread = view.filter(m => !read.has(Number(m.id)));
   const unreadUrgent = unread.filter(m => urgencyOf(m) === 'urgent');
-  $('inbox-counts').textContent = `第 ${inboxPage + 1} 页 · 本页 ${list.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}${inboxEnd ? ' · 已到最早' : ''}`;
+  $('inbox-counts').textContent = `对话 ${convs.length} 条 · 已加载消息 ${view.length} 条 · 未读 ${unread.length}，其中紧急 ${unreadUrgent.length}${inboxEnd ? ' · 已到最早' : ''}`;
   inboxText = {};
-  const groups = foldInboxMessages(list);
-  $('inbox').innerHTML = groups.length ? groups.map((g, i) => {
-    const latest = g.messages[0];
-    const n = g.messages.length;
-    const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
-    const body = g.body;
-    const chars = Array.from(body);
-    const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
-    inboxText['inb-' + i] = {full: body, summary};
-    if (n === 1) {
-      return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}"><span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${latest.to ? ' → ' + esc(latest.to) : ''}${urgencyBadge(latest)}：</span><span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
-    }
-    const key = 'g' + latest.id;
-    const open = inboxExpandedGroups.has(key);
-    const ids = g.messages.map(m => m.id).join(' ');
-    return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}" data-msgs="${ids}" data-group="${key}"><span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${latest.to ? ' → ' + esc(latest.to) : ''}${urgencyBadge(latest)}：</span>${inboxDedupBadge(n)} <span class="body-text" id="inb-${i}">${esc(summary)}</span> <button class="link-button" data-group-toggle="${key}">${open ? '收起' : '展开全部（' + n + ' 条）'}</button>${open ? `<div class="group-items">${g.messages.map(m => `<div class="group-item"><span class="text-dim">${jst(m.at || m.createdAt)}</span> <span class="body-text is-open">${esc(String(m.body || ''))}</span></div>`).join('')}</div>` : ''}</div>`;
-  }).join('') : '<span class="text-dim">空</span>';
+  if (!convs.length) {
+    $('inbox').innerHTML = '<span class="text-dim">空</span>';
+  } else {
+    const rows = convs.map(c => {
+      const cUnread = c.messages.filter(m => !read.has(Number(m.id))).length;
+      const cUrgent = c.messages.some(m => urgencyOf(m) === 'urgent');
+      const lastBody = String((c.last && c.last.body) || '').replace(/\s+/g, ' ');
+      const sumChars = Array.from(lastBody);
+      const summary = (c.last ? c.last.from + '：' : '') + (sumChars.length > 60 ? sumChars.slice(0, 60).join('') + '…' : lastBody);
+      return `<div class="conv-row${c.key === inboxSelectedConv ? ' is-selected' : ''}" data-conv="${esc(c.key)}" role="option" aria-selected="${c.key === inboxSelectedConv}"><div class="conv-row-head"><span class="conv-row-title">${esc(c.title)}</span>${cUrgent ? '<span class="badge badge--bad">紧急</span>' : ''}<span class="conv-row-time">${c.last ? jst(c.last.at || c.last.createdAt) : ''}</span></div><div class="conv-row-sum">${esc(summary)}</div><div class="conv-row-meta"><span>${c.count} 条消息</span>${cUnread ? `<span class="unread-mark">●</span><span>未读 ${cUnread}</span>` : ''}</div></div>`;
+    }).join('');
+    /* 重复折叠保留：对时间倒序副本折叠后翻回正序展示（组内正序）。 */
+    const groups = foldInboxMessages([...sel.messages].reverse()).reverse();
+    const msgs = groups.map((g, i) => {
+      const latest = g.messages[0];
+      const n = g.messages.length;
+      const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
+      const body = g.body;
+      const chars = Array.from(body);
+      const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
+      inboxText['inb-' + i] = {full: body, summary};
+      const head = `<span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${urgencyBadge(latest)}：</span>`;
+      if (n === 1) {
+        return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}">${head}<span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
+      }
+      const key = 'g' + latest.id;
+      const open = inboxExpandedGroups.has(key);
+      const ids = g.messages.map(m => m.id).join(' ');
+      const asc = [...g.messages].reverse();
+      return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}" data-msgs="${ids}" data-group="${key}">${head}${inboxDedupBadge(n)} <span class="body-text" id="inb-${i}">${esc(summary)}</span> <button class="link-button" data-group-toggle="${key}">${open ? '收起' : '展开全部（' + n + ' 条）'}</button>${open ? `<div class="group-items">${asc.map(m => `<div class="group-item"><span class="text-dim">${jst(m.at || m.createdAt)}</span> <span class="body-text is-open">${esc(String(m.body || ''))}</span></div>`).join('')}</div>` : ''}</div>`;
+    }).join('');
+    $('inbox').innerHTML = `<div class="conv-layout"><div class="conv-list" role="listbox" aria-label="对话列表">${rows}</div><div class="conv-thread"><div class="conv-thread-head"><strong>${esc(sel.title)}</strong><span class="text-dim">${sel.count} 条消息 · 按时间正序</span></div><div class="conv-msgs">${msgs}</div></div></div>`;
+  }
+  document.querySelectorAll('#inbox .conv-row[data-conv]').forEach(el => el.onclick = () => {
+    inboxSelectedConv = el.dataset.conv;
+    renderInbox();
+  });
   document.querySelectorAll('#inbox .line-item[data-msg]').forEach(el => el.onclick = ev => {
     if (ev.target.dataset.expand || ev.target.dataset.groupToggle) return;
     if (el.dataset.group) { toggleInboxGroup(el.dataset.group); return; }
@@ -2055,9 +2347,9 @@ function renderInbox(){
   bindExpand();
   document.querySelectorAll('[data-group-toggle]').forEach(a => a.onclick = ev => { ev.stopPropagation(); toggleInboxGroup(a.dataset.groupToggle); });
   const prev = $('inbox-prev'), next = $('inbox-next'), label = $('inbox-page');
-  if (prev) prev.disabled = inboxPage <= 0 || inboxLoading;
-  if (next) next.disabled = inboxLoading || (inboxEnd && (inboxPage + 1) * INBOX_PAGE_SIZE >= view.length);
-  if (label) label.textContent = `第 ${inboxPage + 1} 页${inboxEnd ? ' / 共 ' + pages + ' 页' : ''}`;
+  if (prev) { prev.disabled = true; prev.title = '对话已按参与者整合，消息在右侧限高滚动'; }
+  if (next) next.disabled = inboxLoading || inboxEnd;
+  if (label) label.textContent = inboxEnd ? '已到最早' : '下一页加载更早消息';
 }
 function showMessage(id){
   const m = inboxWindow.find(x => Number(x.id) === id);
@@ -2701,8 +2993,8 @@ function usageFreshnessBadge(asof){
 }
 function renderUsage(){
   const u = state.usage;
-  $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置时间</th><th>数据时间</th><th>催报</th></tr>` +
-    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></td><td><span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
+  $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><colgroup><col style="width:20%"><col style="width:18%"><col style="width:22%"><col style="width:26%"><col style="width:14%"></colgroup><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置 / 数据时间</th><th>催报</th></tr>` +
+    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><div>重置 <span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></div><div class="text-dim">数据 <span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</div></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
   document.querySelectorAll('#usage [data-nudge]').forEach(b => { b.onclick = () => nudgeUsage(b.dataset.nudge); });
 }
 /* #430 用量页催报：每成员一行「催报」按钮，点后 POST /api/usage/nudge {member}；
@@ -2871,7 +3163,7 @@ $('ws-clean-confirm').onclick = () => submitWsCleanup();
 $('ws-clean-cancel').onclick = () => cancelWsCleanup();
 
 /* ---------- 用量历史曲线（纯 canvas） ---------- */
-const CHART_COLORS = { 'worker-01': '#3f6188', 'worker-02': '#3e7a5f' };
+const CHART_COLORS = { 'chovy': '#7a4a8c', 'worker-01': '#3f6188', 'worker-02': '#3e7a5f' };
 const CHART_FALLBACK = ['#a87f35', '#ac4b3e', '#3f6188'];
 function historySeries(h){
   const series = {};
@@ -2900,12 +3192,33 @@ function historySeries(h){
   for (const k of Object.keys(series)) series[k].sort((a, b) => a.t - b.t);
   return series;
 }
+function memberHistorySeries(h, name){
+  const all = historySeries(h);
+  return (name && all[name] && all[name].length) ? { [name]: all[name] } : {};
+}
+function memberUsageEmptyText(name){
+  return '暂无 ' + name + ' 的用量历史数据（/api/usage/history 无该成员采样点）';
+}
+const usageChartState = {};
+function redrawUsageCharts(){
+  for (const [id, st] of Object.entries(usageChartState)) {
+    const cv = $(id);
+    if (cv && cv.clientWidth) drawUsageChart(st.series, id, st.emptyText);
+  }
+}
+window.addEventListener('resize', redrawUsageCharts);
 function colorFor(name, i){ return CHART_COLORS[name] || CHART_FALLBACK[i % CHART_FALLBACK.length]; }
-function drawUsageChart(series, cvId){
-  const cv = $(cvId || 'usage-chart');
-  if (!cv) return;
+function drawUsageChart(series, cvId, emptyText){
+  const id = cvId || 'usage-chart';
+  usageChartState[id] = { series, emptyText };
+  const cv = $(id);
+  if (!cv) return false;
+  /* #932：标签页隐藏时 clientWidth 为 0，此时按 600 假宽绘制会在切回后
+     被 CSS width:100% 拉伸变形；改为只记状态、切回可见时 redrawUsageCharts
+     按真实宽度重绘。 */
+  if (!cv.clientWidth) return false;
   const dpr = window.devicePixelRatio || 1;
-  const W = cv.clientWidth || 600, H = cv.clientHeight || 220;
+  const W = cv.clientWidth, H = cv.clientHeight || 220;
   cv.width = W * dpr; cv.height = H * dpr;
   const ctx = cv.getContext('2d');
   ctx.scale(dpr, dpr);
@@ -2922,7 +3235,7 @@ function drawUsageChart(series, cvId){
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
     ctx.fillText(p + '%', 4, y + 4);
   }
-  if (!names.length) { ctx.fillStyle = '#5f6d7e'; ctx.fillText('暂无历史数据', padL + 8, padT + plotH / 2); return; }
+  if (!names.length) { ctx.fillStyle = '#5f6d7e'; ctx.fillText(emptyText || '暂无历史数据', padL + 8, padT + plotH / 2); return true; }
   let t0 = Infinity, t1 = -Infinity;
   for (const n of names) for (const pt of series[n]) { t0 = Math.min(t0, pt.t); t1 = Math.max(t1, pt.t); }
   if (t1 <= t0) t1 = t0 + 1;
@@ -2954,6 +3267,33 @@ function drawUsageChart(series, cvId){
     ctx.fillText(n, lx + 14, padT + 4);
     lx += 14 + ctx.measureText(n).width + 18;
   });
+  return true;
+}
+async function loadMemberUsageChart(name){
+  const note = $('member-usage-chart-note');
+  if (!name || !note) return;
+  try {
+    const r = await apiFetch('/api/usage/history');
+    if (!r.ok) throw new Error('接口返回 ' + r.status);
+    const h = await r.json();
+    if (detailMember !== name || !$('member-usage-chart')) return;
+    const series = memberHistorySeries(h, name);
+    const pts = series[name] || [];
+    if (!pts.length) {
+      const msg = memberUsageEmptyText(name);
+      note.textContent = msg;
+      drawUsageChart({}, 'member-usage-chart', msg);
+      return;
+    }
+    note.textContent = '共 ' + pts.length + ' 个采样点 · 最近采样 ' +
+      new Date(Math.max(...pts.map(p => p.t))).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
+    drawUsageChart(series, 'member-usage-chart');
+  } catch (e) {
+    if (detailMember !== name) return;
+    const msg = '用量历史读取失败：' + e.message + '（暂无 ' + name + ' 可绘制数据）';
+    note.textContent = msg;
+    drawUsageChart({}, 'member-usage-chart', '用量历史读取失败');
+  }
 }
 async function loadUsageHistory(){
   try {
@@ -2964,15 +3304,22 @@ async function loadUsageHistory(){
     const total = names.reduce((s, n) => s + series[n].length, 0);
     const chartPanel = $('usage-chart') ? $('usage-chart').closest('.panel') : null;
     if (!total) {
-      /* P1P2 #393 #22：无历史数据时收起空态卡片，不留空坐标轴框 */
+      /* #932：note 在面板内，整面板 display:none 会连空状态文案一起藏掉；
+         改为面板保持可见、只藏画布，空状态明确可见。 */
       $('usage-chart-note').textContent = '暂无历史数据（usage.json 尚无 history 数组）';
-      if (chartPanel) chartPanel.style.display = 'none';
+      if (chartPanel) chartPanel.style.display = '';
+      if ($('usage-chart')) $('usage-chart').style.display = 'none';
       return;
     }
     if (chartPanel) chartPanel.style.display = '';
+    if ($('usage-chart')) $('usage-chart').style.display = '';
     $('usage-chart-note').textContent = `共 ${total} 个采样点（${names.join('、')}）· 最近采样 ${new Date(Math.max(...names.flatMap(n => series[n].map(p => p.t)))).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false })}`;
     drawUsageChart(series);
-  } catch (e) { $('usage-chart-note').textContent = '历史曲线读取失败：' + e.message; }
+  } catch (e) {
+    const chartPanel = $('usage-chart') ? $('usage-chart').closest('.panel') : null;
+    if (chartPanel) chartPanel.style.display = '';
+    $('usage-chart-note').textContent = '历史曲线读取失败：' + e.message;
+  }
 }
 
 /* ---------- 报表导出 ---------- */
@@ -3020,7 +3367,6 @@ async function exportReport(btnId, fmtId, msgId){
   } catch (e) { msg.classList.add('text-err'); msg.textContent = '导出失败：' + e.message; }
   finally { btn.disabled = false; }
 }
-$('report-btn-board').onclick = () => exportReport('report-btn-board', 'report-format-board', 'report-msg-board');
 $('report-btn-usage').onclick = () => exportReport('report-btn-usage', 'report-format-usage', 'report-msg-usage');
 
 /* ---------- 项目与产出 ---------- */
@@ -3406,9 +3752,9 @@ function depCooldownParse(text){
 }
 function depCooldownLineText(model){
   const m = model && typeof model === 'object' && 'known' in model ? model : depCooldownModel(model);
-  if (!m.known) return '依赖冷却判定未知';
-  return '依赖冷却判定 ' + m.checkedAtJst + ' · 待冷却 ' + m.pendingCooldown +
-    ' · 可采用 ' + m.adoptable + ' · 缺依据 ' + m.exceptionMissingBasis;
+  if (!m.known) return '旧文件清理核查：暂无判定结果（不影响派活，核查脚本跑过后这里会显示）';
+  return '旧文件清理核查（' + m.checkedAtJst + '）：待观察 ' + m.pendingCooldown +
+    ' · 可清理 ' + m.adoptable + ' · 缺依据 ' + m.exceptionMissingBasis;
 }
 /* dep-cooldown-910:end */
 let depCooldownRaw = null;
@@ -3480,7 +3826,7 @@ function bootTunnelParse(text){
 }
 function bootTunnelLineText(model){
   const m = model && typeof model === 'object' && 'known' in model ? model : bootTunnelModel(model);
-  if (!m.known) return '开机自检未知';
+  if (!m.known) return '开机自检：暂无结果（设备重启后自检脚本会写这里，不影响使用）';
   return '开机自检 ' + m.atJst + ' · ' + m.result + (m.summary ? ' · ' + m.summary : '');
 }
 /* boot-tunnel-920:end */
@@ -3616,7 +3962,8 @@ function usageForecastLine(f){
   if (f == null || typeof f.current !== 'number') return `${f.member}：无当前用量`;
   const cur = `当前 ${f.current}%`;
   if (f.status === 'reset-passed') return `${f.member}：${cur} · 重置时间已过，不预测`;
-  if (f.status === 'no-reset') return `${f.member}：${cur} · 无重置时间，不预测`;
+  if (f.status === 'no-reset') return `${f.member}：${cur} · 台账无重置时间，不预测`;
+  if (f.status === 'reset-unparseable') return `${f.member}：${cur} · 重置时间格式无法解析（${f.reset || ''}），不预测`;
   if (f.status === 'insufficient-history') return `${f.member}：${cur} · 24 小时内历史不足两点，不预测`;
   if (f.status === 'no-growth') return `${f.member}：${cur} · 增速 ${f.ratePerHour} 点/小时 · 重置时约 ${f.forecast}% · 不触线`;
   if (f.status === 'ok') {
@@ -3650,8 +3997,18 @@ let alertHistory = null;
 let silences = null;
 let silKind = '';
 let histReq = 0, silReq = 0;
+const ALERT_KIND_ZH = { 'usage-near': '用量接近警戒线', 'usage-line': '用量到警戒线',
+  'usage-forecast': '用量预测触线', '用量突增': '用量突增', '用量增速': '用量增速',
+  'task-stuck': '任务停滞', 'task-queued-long': '任务排队过久', 'member-silent': '成员静默',
+  'lease-expiring': '领取将过期', 'thread-stale': '对话串停滞',
+  'scan.secret-hit': '共享区疑似密钥', 'workspace-quota': '共享区配额', 'smoke-failed': '冒烟检查失败' };
+function alertKindLabel(kind){
+  const zh = ALERT_KIND_ZH[kind];
+  return zh ? `<strong>${esc(zh)}</strong><div class="text-dim" style="font-size:11px">${esc(kind)}</div>`
+    : `<strong>${esc(kind || '')}</strong>`;
+}
 function alertRowHtml(h, lastCell, extraCell){
-  return `<tr><td class="ident"><strong>${esc(h.kind || '')}</strong></td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
+  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');
@@ -3881,6 +4238,109 @@ async function openDiagnosisSnapshot(file){
   } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">快照读取失败：' + esc(e.message) + '</span>'; }
 }
 $('diag-refresh').onclick = () => loadDiagnosis();
+
+/* ---------- 更新日志（任务 #930） ---------- */
+/* changelog-930:start */
+/* 数据来自 GET /api/changelog（服务端读同目录 changelog.json，由
+   gen_changelog.py 从 git log 生成：最近 7 天、最多 150 条）。
+   纯函数块：分组/链接/文案/HTML 拼装不碰 DOM，便于单测抽取；
+   标题一律 esc 后拼入，哈希链接只认十六进制哈希。 */
+const CHANGELOG_COMMIT_BASE = 'https://github.com/yangyang8305/MuseTeamWork/commit/';
+function changelogEntries(data){
+  const list = Array.isArray(data) ? data
+    : (data && Array.isArray(data.entries) ? data.entries : []);
+  return list.filter(e => e && typeof e === 'object' && (e.hash || e.shortHash));
+}
+function changelogHashUrl(hash){
+  const h = String(hash || '').trim();
+  return /^[0-9a-f]{7,64}$/i.test(h) ? CHANGELOG_COMMIT_BASE + h : '';
+}
+function changelogDateOf(e){
+  if (e && /^\d{4}-\d{2}-\d{2}$/.test(String(e.dateJst || ''))) return e.dateJst;
+  const t = String((e && (e.timeJst || e.time)) || '');
+  return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : '日期未知';
+}
+function changelogTimeText(e){
+  const t = String((e && (e.timeJst || e.time)) || '');
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return t.slice(11, 16) + ' JST';
+  return jst(t || null);
+}
+function changelogGroups(data){
+  const sorted = changelogEntries(data).slice().sort((a, b) =>
+    String(b.timeJst || b.time || '').localeCompare(String(a.timeJst || a.time || '')));
+  const groups = [];
+  for (const e of sorted) {
+    const date = changelogDateOf(e);
+    let g = groups.length && groups[groups.length - 1].date === date
+      ? groups[groups.length - 1] : null;
+    if (!g) { g = { date, items: [] }; groups.push(g); }
+    g.items.push(e);
+  }
+  return groups;
+}
+function changelogMetaText(data){
+  const n = changelogEntries(data).length;
+  const gen = data && data.generatedAt ? String(data.generatedAt) : '';
+  const genText = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(gen)
+    ? gen.slice(0, 10) + ' ' + gen.slice(11, 16) + ' JST' : (gen || '未知');
+  return '共 ' + n + ' 条 · 数据生成于 ' + genText +
+    ' · 最近 7 天、最多 150 条，时间均为 JST（Asia/Tokyo）';
+}
+function changelogEmptyHtml(title, text){
+  return '<div class="empty-state"><div class="empty-state__icon">◎</div>' +
+    '<p class="empty-state__title">' + esc(title) + '</p>' +
+    '<p class="empty-state__text">' + esc(text) + '</p></div>';
+}
+function changelogHtml(data){
+  const entries = changelogEntries(data);
+  if (!entries.length) {
+    if (data && data.error)
+      return changelogEmptyHtml('更新日志加载失败',
+        '服务端没有可用的 changelog.json（' + String(data.error) +
+        '）。请先用 gen_changelog.py 生成数据，再刷新本页。');
+    return changelogEmptyHtml('暂无更新日志',
+      '最近 7 天没有可显示的提交记录。生成 changelog.json 后刷新本页即可看到。');
+  }
+  return '<div class="changelog-scroll">' + changelogGroups(data).map(g =>
+    '<h3 class="changelog-day">' + esc(g.date) +
+    '<span class="changelog-day-count">' + g.items.length + ' 条</span></h3>' +
+    g.items.map(e => {
+      const url = changelogHashUrl(e.hash);
+      const short = esc(e.shortHash || String(e.hash || '').slice(0, 7));
+      const hashHtml = url
+        ? '<a class="changelog-hash" href="' + esc(url) +
+          '" target="_blank" rel="noopener noreferrer">' + short + '</a>'
+        : '<span class="changelog-hash">' + short + '</span>';
+      return '<div class="changelog-row"><span class="changelog-time">' +
+        esc(changelogTimeText(e)) + '</span><span class="changelog-title">' +
+        esc(e.title || '（无标题）') + '</span>' + hashHtml + '</div>';
+    }).join('')
+  ).join('') + '</div>';
+}
+/* changelog-930:end */
+let changelogReq = 0;
+async function loadChangelog(){
+  const my = ++changelogReq;
+  const box = $('changelog-list');
+  try {
+    const r = await apiFetch('/api/changelog');
+    if (!r.ok) throw new Error('更新日志读取失败（' + r.status + '）');
+    const d = await r.json();
+    if (my !== changelogReq) return;
+    $('changelog-counts').textContent =
+      changelogEntries(d).length ? '共 ' + changelogEntries(d).length + ' 条' : '';
+    $('changelog-meta').textContent = changelogMetaText(d);
+    box.innerHTML = changelogHtml(d);
+  } catch (e) {
+    if (my !== changelogReq) return;
+    $('changelog-counts').textContent = '';
+    box.innerHTML = changelogEmptyHtml('更新日志加载失败',
+      String(e && e.message || e) + '。请确认控制台服务在运行，再点刷新重试。');
+  }
+}
+if (typeof document !== 'undefined' && document.getElementById('changelog-refresh'))
+  document.getElementById('changelog-refresh').onclick = () => loadChangelog();
+
 
 /* ---------- 任务模板 ---------- */
 const TPL_MEMBERS = ['worker-01', 'worker-02'];
@@ -4198,8 +4658,9 @@ async function refresh(){
     state = await r.json();
     (state.agents || []).forEach(a => { avatarCache[a.name] = a.avatarUrl || null; });
     if (keepDir) state.wsCurrent = keepDir;
-    $('ws').textContent = `中转 seq ${state.seq} · 任务 ${state.counts.total}（排队 ${state.counts.queued} / 进行中 ${state.counts.claimed} / 已完成 ${state.counts.done} / 已取消 ${state.counts.cancelled}）`;
-    $('top-meta').textContent = `中转 seq ${state.seq}`;
+    $('ws').textContent = '已连接';
+    $('top-meta').textContent = `数据序号 ${state.seq}`;
+    $('top-meta').title = '中转事件序号，数字在涨说明数据在同步';
     $('dot').style.background = 'var(--ok)';
     $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
