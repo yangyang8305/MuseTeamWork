@@ -1,3 +1,10 @@
+// 任务 #904：控制台写接口尝试限速（见 RATE_LIMIT_MAX、checkWriteRateLimit、
+//   enforceWriteRateLimit）。全部 30 个写接口（WRITE_ROUTES 的 W1–W28，
+//   外加 POST /api/ws/trash/restore 与 DELETE /api/ws/trash）按来源地址
+//   滑动窗口限速：60 秒内超过 10 次写尝试，第 11 次起回 429 并记审计
+//   write.rate-limit；限速在令牌鉴权之前判定（尝试频率与有没有令牌是
+//   两件事，本任务不改令牌鉴权口径，WRITE_ROUTES 清单不变）。读接口
+//   不计数、不受限；正常频率下写接口行为与响应形状不变。不部署。
 // 任务 #895：控制台 /api/ws/file 文件读取 If-Range 条件分段（见
 //   serveWsFile）。200 与 206 响应带强 ETag "<size>-<mtimeMs>"（与
 //   #892 fleet-ws 同格式）；带 Range 且 If-Range 缺失或与当前 ETag
@@ -5194,6 +5201,88 @@ function requireWriteToken(req, res, pathname) {
   res.end('{"error":"unauthorized"}');
   return false;
 }
+// 任务 #904：控制台写接口尝试限速。覆盖全部写接口：WRITE_ROUTES（W1–W28，
+// 令牌鉴权清单，本任务不改）外加两条未进鉴权清单的写接口
+// POST /api/ws/trash/restore、DELETE /api/ws/trash，合 30 条；限速清单与
+// 鉴权清单分开维护，扩限速覆盖不顺带扩鉴权范围。
+const RATE_LIMIT_MAX = 10;
+const RATE_LIMIT_WINDOW_MS = 60000;
+const RATE_LIMIT_WRITE_ROUTES = [
+  ...WRITE_ROUTES,
+  ["POST", /^\/api\/ws\/trash\/restore$/],
+  ["DELETE", /^\/api\/ws\/trash$/],
+];
+function isRateLimitedWriteRoute(method, pathname) {
+  return RATE_LIMIT_WRITE_ROUTES.some(([m, re]) => m === method && re.test(pathname));
+}
+// 来源地址归一：去空白、转小写、剥 IPv4-mapped IPv6 的 ::ffff: 前缀，
+// 使 ::ffff:1.2.3.4 与 1.2.3.4 同桶；空地址归 "unknown" 同桶。
+function normalizeRateLimitIp(ip) {
+  let v = typeof ip === "string" ? ip.trim().toLowerCase() : "";
+  if (v.startsWith("::ffff:")) v = v.slice("::ffff:".length);
+  return v || "unknown";
+}
+// 阈值与窗口：常量为默认，环境变量 CONSOLE_RATE_LIMIT_MAX /
+// CONSOLE_RATE_LIMIT_WINDOW_MS 可覆盖；非正整数（非数字、小数、≤0、空）
+// 一律回退默认。env 参数供测试注入，缺省读 process.env。
+function resolveRateLimitConfig(env = process.env) {
+  const pick = (raw, fallback) => {
+    if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : fallback;
+  };
+  return {
+    max: pick(env && env.CONSOLE_RATE_LIMIT_MAX, RATE_LIMIT_MAX),
+    windowMs: pick(env && env.CONSOLE_RATE_LIMIT_WINDOW_MS, RATE_LIMIT_WINDOW_MS),
+  };
+}
+// 滑动窗口判定（可测纯函数，store 由调用方传入的 Map<ip, 时间戳[]>）：
+// 先清理全部过期条目（每次写尝试都扫一遍，空桶删除，防内存无限涨）；
+// 窗口内已有 max 次时拒绝（不把被拒尝试记进窗口，窗口到期自动恢复），
+// 回 {allowed:false, count: 窗口内次数+1, retryAfterSec}；未超限则记下
+// 本次并放行，回 {allowed:true, count: 记后窗口内次数, retryAfterSec:0}。
+function checkWriteRateLimit(store, ip, now = Date.now(), config = resolveRateLimitConfig()) {
+  const max = Number.isInteger(config && config.max) && config.max > 0 ? config.max : RATE_LIMIT_MAX;
+  const windowMs = Number.isInteger(config && config.windowMs) && config.windowMs > 0
+    ? config.windowMs : RATE_LIMIT_WINDOW_MS;
+  const cutoff = now - windowMs;
+  for (const [key, stamps] of store) {
+    const kept = stamps.filter((t) => t > cutoff);
+    if (kept.length) store.set(key, kept); else store.delete(key);
+  }
+  const bucket = normalizeRateLimitIp(ip);
+  const stamps = store.get(bucket) || [];
+  if (stamps.length >= max) {
+    const retryAfterSec = Math.max(1, Math.ceil((stamps[0] + windowMs - now) / 1000));
+    return { allowed: false, count: stamps.length + 1, retryAfterSec, ip: bucket, max, windowMs };
+  }
+  stamps.push(now);
+  store.set(bucket, stamps);
+  return { allowed: true, count: stamps.length, retryAfterSec: 0, ip: bucket, max, windowMs };
+}
+// 进程内计数表（重启清零；限速只管尝试频率，不落盘）。
+const writeRateLimitStore = new Map();
+// enforceWriteRateLimit：写接口入口限速中间件。放行返回 true；超限时记审计
+// write.rate-limit（来源地址、路径、窗口内次数；不记请求体、不记令牌值），
+// 回 429 JSON {error, retryAfterSec} 并带 Retry-After 头，返回 false。
+// deps 供测试注入 {now, store, config, audit}，缺省走进程计数表与 appendAudit。
+function enforceWriteRateLimit(req, res, pathname, deps = {}) {
+  const now = typeof deps.now === "number" ? deps.now : Date.now();
+  const store = deps.store || writeRateLimitStore;
+  const config = deps.config || resolveRateLimitConfig();
+  const audit = typeof deps.audit === "function" ? deps.audit : appendAudit;
+  const r = checkWriteRateLimit(store, clientIp(req), now, config);
+  if (r.allowed) return true;
+  audit("write.rate-limit", pathname,
+    `写接口尝试限速：来源 ${r.ip}，路径 ${req.method} ${pathname}，` +
+    `${Math.round(r.windowMs / 1000)} 秒窗口内第 ${r.count} 次（上限 ${r.max}），返回 429`, "system");
+  res.writeHead(429, { "Content-Type": "application/json",
+    "Retry-After": String(r.retryAfterSec) });
+  res.end(JSON.stringify({
+    error: "too many write requests (rate limit exceeded), retry later",
+    retryAfterSec: r.retryAfterSec }));
+  return false;
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   // 任务 #879：/api JSON 响应 gzip 包装须在写接口鉴权 401 之前安装，
@@ -5205,6 +5294,10 @@ const server = http.createServer((req, res) => {
   const isWrite = isConsoleWriteRoute(req.method, url.pathname);
   if (!isWrite && !(req.method === "OPTIONS" && isConsoleWriteRoutePath(url.pathname)))
     res.setHeader("Access-Control-Allow-Origin", "*");
+  // 任务 #904：写尝试先过限速（30 条写接口全覆盖，含未进鉴权清单的两条
+  // ws/trash 写接口），超限 429；未超限再走原令牌鉴权，顺序与形状不变。
+  if (isRateLimitedWriteRoute(req.method, url.pathname)
+    && !enforceWriteRateLimit(req, res, url.pathname)) return;
   if (isWrite && !requireWriteToken(req, res, url.pathname)) return;
   if (url.pathname === "/api/review" && req.method === "POST") {
     let body = "";
@@ -6784,6 +6877,11 @@ export { API_JSON_GZIP_MIN_BYTES, isApiJsonContentType, shouldGzipApiJson,
 // 任务 #889：导出 /api/ws/file Range 纯解析与发送入口供
 // tests/test_console_ws_file_range_889.mjs 断言。
 export { parseWsFileRange, serveWsFile };
+// 任务 #904：导出写接口限速常量、清单与纯判定/入口供
+// tests/test_console_rate_limit_904.mjs 断言。
+export { RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_WRITE_ROUTES,
+  isRateLimitedWriteRoute, normalizeRateLimitIp, resolveRateLimitConfig,
+  checkWriteRateLimit, enforceWriteRateLimit };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

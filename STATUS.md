@@ -4401,3 +4401,18 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v117 / server v112）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），headSeq 7493，任务总数 903（done 814、cancelled 89、open 0），待审 pending 0（#901/#902/#903 已过审）。
 - 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 15:49 轮（建造轮；当日考察轮已于 13:49 轮完成）
+- 轮初 ensure_tunnel.sh PASS，round_check2 8/10（④总管用量过期 28.88 小时、⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7506，任务总数 903（done 814、cancelled 89、open 0），待审 pending 0，控制台 seq 与中转一致，自动改派 enabled=true。当日计数轮初：UI 6/6 达标、功能 6、可靠性与缺陷 4、测试 14、性能 6、安全与权限 3、文档与接入 5，本轮优先安全与可靠性两类低计数。交付清单审计：v164 各项有证据，v106 视觉/代码审查补派仍未补（如实记），本轮写 v165。
+- 本轮新派 3 件（两号在岗：worker-01 静默 164 秒、worker-02 静默 31 秒；派发守门台账值 worker-01 56%/worker-02 50%，08:29 自报实际 72%/65%，均低于 80% 告警线与 95% 停派线），本轮内全部完成、核对实际产出、部署/入库并过审（评审 200）：
+  - #904 → worker-01 安全与权限：控制台写接口尝试限速（均衡清单项，13:49 考察轮新增）：交付 server.mjs 397687 字节 sha df1f9ac6…、新测试 15504 字节，取回与 README 一致；30 条写接口全覆盖（WRITE_ROUTES W1–W28 外加 ws/trash 两条未进鉴权清单者，限速清单与鉴权清单分开）、同地址 60 秒滑动窗第 11 次回 429 带 retryAfterSec、超限记审计 write.rate-limit、环境变量可覆盖阈值；新测试总管独立复跑 13/13、v112 基线 2 通过 11 失败，node --check 通过。已部署服务端 v113（A7A 备份 server.mjs.bak-v113 为 v112 sha f687ba75…，原子替换，重启后三服务 active，live sha 一致）；现网验证：连发 11 次无效评审写请求前 10 次 400、第 11 次 429（retryAfterSec 55）、审计有 write.rate-limit 记录（来源/路径/次数齐全）、首页 200 263665 字节读不受限。仓库 server-v113.mjs、console/server.mjs、tests/test_console_rate_limit_904.mjs 入库（测试缺省路径适配 console 版优先），基线 server-v113.mjs.b64 双路已放。均衡清单该项划 [x]。
+  - #905 → worker-02 可靠性与缺陷：异常共现时刻扫描（均衡清单项，13:49 考察轮新增）：交付 anomaly_cooccur_scan.py 12784 字节 sha 24313fa9…、测试 8455 字节、docs 3790 字节，取回与 README 一致；真实数据演示（告警历史 171 条＋任务 906 件）扫出 5 个共现窗，最高 4 类；新测试总管独立复跑 12/12，缺参退出 2。脚本、测试、说明已入库，均衡清单该项划 [x]。
+  - #906 → worker-01 冒烟 20261211o：源 23 字节 sha fb06b392… 双路已放（fleet-ws 一路总管补放 .b64），回写 32 字节 sha 9e5a9ef6… 总管经 fleet-ws 取回与期望逐字一致，过审。
+- 新功能提案：异常共现扫描结果进故障诊断包（#901＋#905 续项），已写进 PRODUCT.md 新功能队列（说明＋验收标准）；本轮推进的新功能是已上线的 #904 与入库的 #905。
+- 全套测试（work/suite-1549.log 首跑 SUITE_EXIT=1）：Python 1109/1110（1 失败 test_proxy_no_userinfo 活树残留——#901 入库的 diag_bundle.py 代理推导带 userinfo 旧式，14:49 轮全套跑在入库前未暴露）、node-verify 408/408、tests-stubs 819/820（1 跳过 test_hang.mjs 预期夹具）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。已修 diag_bundle.py 代理推导为只取 host，相关两组测试 21/21，Python 腿复跑 1122/1122（work/suite-1549-python-rerun.log，含 #905 新测试 12 项；#904 新测试已单独复跑 13/13，下轮全套计入），四腿全绿。/tmp 跑前 9 条、清理本轮测试残留后 9 条。
+- 镜像同步：mirror_sync --repo-dir . --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-11，轮末）：UI 6/6 达标、功能 6、可靠性与缺陷 5（＋#905）、测试 15（＋#906 冒烟）、性能 6、安全与权限 4（＋#904）、文档与接入 5。
+- 用量：总管 57%（旧值，轮末新鲜度检查报过期 29.12 小时）、worker-01 72%、worker-02 65%（08:29 自报）；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v117 / server v113）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），headSeq 7542，任务总数 906（done 817、cancelled 89、open 0），待审 pending 0（#904/#905/#906 已过审）。
+- 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

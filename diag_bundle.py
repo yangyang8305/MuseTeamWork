@@ -164,9 +164,10 @@ class Config:
 def tunnel_proxy():
     """组网代理：从 HTTPS_PROXY 取 host、端口改 3130（与 round_check2 一致）。"""
     hp = os.environ.get("HTTPS_PROXY", "")
-    if not hp:
+    host = urllib.parse.urlparse(hp).hostname if hp else None
+    if not host:
         return None
-    return hp.rsplit(":", 1)[0] + ":3130"
+    return "http://%s:3130" % host
 
 
 class RealTransport:
