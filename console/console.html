@@ -2534,13 +2534,62 @@ async function restoreWsVersion(rel, name, versionName){
     await showWsVersions(rel, name, versionName);
   } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">取回失败：' + esc(e.message) + '</span>'; }
 }
+/* __PREVIEW_FP_898_START__ */
+/* #898 文件版本指纹进预览弹层：ETag "<size>-<mtimeMs>"（#895）。
+   文本类复用既有 fetch 的响应头；图片/视频/下载类发 Range: bytes=0-0
+   轻量请求取头（服务端 serveWsFile 未对 HEAD 做专门处理、会走全文
+   发送路径，故不用 HEAD；Range 命中回 206 一字节并带 ETag 与
+   Content-Range 总长）。取指纹失败只显示「版本指纹未知」，不阻断预览。 */
+const previewFingerprints = new Map();
+function parsePreviewEtag(etag, contentRange){
+  if (!etag) return null;
+  const raw = String(etag).trim();
+  const m = raw.replace(/^W\//, '').replace(/^"|"$/g, '').match(/^(\d+)-(\d+)$/);
+  let size = m ? Number(m[1]) : null;
+  const cr = String(contentRange || '').match(/\/(\d+)\s*$/);
+  if (cr) size = Number(cr[1]);
+  return { etag: raw, size, mtimeMs: m ? Number(m[2]) : null };
+}
+function previewFingerprintHtml(relPath, info){
+  if (!info || !info.etag) return '<div class="text-dim" data-preview-fingerprint="' + esc(relPath) + '">版本指纹未知</div>';
+  const prev = previewFingerprints.get(relPath);
+  const changed = prev != null && prev !== info.etag;
+  previewFingerprints.set(relPath, info.etag);
+  const when = info.mtimeMs != null ? jst(new Date(info.mtimeMs).toISOString()) : '—';
+  const size = info.size != null ? info.size + ' 字节' : '大小未知';
+  return '<div class="text-dim" data-preview-fingerprint="' + esc(relPath) + '">版本指纹 ' + esc(info.etag)
+    + ' · 修改时间 ' + esc(when) + ' · ' + esc(size)
+    + (changed ? ' <span class="badge">文件已更新（指纹已变化）</span>' : '') + '</div>';
+}
+function previewFingerprintPlaceholder(relPath){
+  return '<div class="text-dim" data-preview-fingerprint="' + esc(relPath) + '">版本指纹读取中…</div>';
+}
+function updatePreviewFingerprint(box, relPath, info){
+  const els = box.querySelectorAll ? box.querySelectorAll('[data-preview-fingerprint]') : [];
+  for (const el of els) {
+    if (el.dataset && el.dataset.previewFingerprint === relPath) {
+      el.outerHTML = previewFingerprintHtml(relPath, info);
+      return;
+    }
+  }
+}
+async function fetchPreviewFingerprint(url){
+  try {
+    const r = await apiFetch(url, { headers: { Range: 'bytes=0-0' } });
+    if (r.body && r.body.cancel) { try { await r.body.cancel(); } catch (e) {} }
+    if (!r.ok) return null;
+    return parsePreviewEtag(r.headers.get('etag'), r.headers.get('content-range'));
+  } catch (e) { return null; }
+}
+/* __PREVIEW_FP_898_END__ */
 function previewInto(box, relPath, name){
   const ext = name.split('.').pop().toLowerCase();
   const url = '/api/ws/file?path=' + encodeURIComponent(relPath);
-  if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) box.innerHTML = `<div class="text-dim">${esc(name)}</div><img src="${url}" alt="${esc(name)}">`;
-  else if (['mp4', 'webm', 'mov'].includes(ext)) box.innerHTML = `<div class="text-dim">${esc(name)}</div><video src="${url}" controls></video>`;
-  else if (['txt', 'md', 'py', 'js', 'mjs', 'json'].includes(ext)) { box.innerHTML = '<span class="text-dim">读取中…</span>'; apiFetch(url).then(r => r.text()).then(t => box.innerHTML = `<div class="text-dim">${esc(name)}</div><pre class="plain">${esc(t.slice(0, 20000))}</pre>`); }
-  else box.innerHTML = `<div class="text-dim">${esc(name)}</div><a href="${url}" target="_blank">下载查看</a>`;
+  const head = `<div class="text-dim">${esc(name)}</div>` + previewFingerprintPlaceholder(relPath);
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) { box.innerHTML = head + `<img src="${url}" alt="${esc(name)}">`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
+  else if (['mp4', 'webm', 'mov'].includes(ext)) { box.innerHTML = head + `<video src="${url}" controls></video>`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
+  else if (['txt', 'md', 'py', 'js', 'mjs', 'json'].includes(ext)) { box.innerHTML = '<span class="text-dim">读取中…</span>'; apiFetch(url).then(async r => { const info = r.ok ? parsePreviewEtag(r.headers.get('etag'), r.headers.get('content-range')) : null; const t = await r.text(); box.innerHTML = head + `<pre class="plain">${esc(t.slice(0, 20000))}</pre>`; updatePreviewFingerprint(box, relPath, info); }).catch(() => { box.innerHTML = head + '<span class="text-dim">读取失败</span>'; updatePreviewFingerprint(box, relPath, null); }); }
+  else { box.innerHTML = head + `<a href="${url}" target="_blank">下载查看</a>`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
 }
 function preview(relPath, name){
   openDrawer(name, '<span class="text-dim">读取中…</span>');
