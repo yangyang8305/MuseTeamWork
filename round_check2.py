@@ -25,10 +25,14 @@
 十项判定只读；另把③三服务耗时自动落账到 probe-history.jsonl
 （与脚本同目录，$PROBE_HISTORY_FILE 可覆盖，--no-probe-history 关闭），
 并在输出末尾加一行 24 小时 p95/抖动汇总（复用 probe_history_stats 口径）。
-落账失败只在汇总行注明，不改十项判定与退出码。不派任务、不发邮件。
+落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
+供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
+$PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
+--no-probe-history 时不生成也不上传汇总。落账/上传失败只在状态行注明，
+不改十项判定与退出码。不派任务、不发邮件。
 
 用法：
-    round_check2.py [--json] [--timeout 30] [--no-probe-history]
+    round_check2.py [--json] [--timeout 30] [--no-probe-history] [--no-probe-summary]
                     [--usage-file console/usage.json]
                     [--bus-url http://100.126.115.63:8377]
                     [--console-url http://100.126.115.63:8380]
@@ -888,6 +892,9 @@ def _has_console_replacement(by_id, task_id, failed_at):
 PROBE_SERVICES = ("ghostbus", "fleet-ws", "fleet-console")
 PROBE_HISTORY_ENV = "PROBE_HISTORY_FILE"
 PROBE_HISTORY_DEFAULT_NAME = "probe-history.jsonl"
+PROBE_SUMMARY_ENV = "PROBE_SUMMARY_FILE"
+PROBE_SUMMARY_DEFAULT_NAME = "probe-summary.json"
+PROBE_SUMMARY_REMOTE_PATH = "probe-summary.json"
 
 
 def probe_history_path(env=None):
@@ -1038,6 +1045,105 @@ def record_probe_history(results, path=None, now=None):
     return ok, line
 
 
+def probe_summary_path(env=None, history_path=None):
+    """本机汇总副本路径：$PROBE_SUMMARY_FILE 覆盖，否则与历史文件同目录。"""
+    env = os.environ if env is None else env
+    override = env.get(PROBE_SUMMARY_ENV)
+    if override:
+        return override
+    base_dir = (os.path.dirname(os.path.abspath(history_path))
+                if history_path else HERE)
+    return os.path.join(base_dir, PROBE_SUMMARY_DEFAULT_NAME)
+
+
+def build_probe_summary(path=None, now=None):
+    """用 probe_history_stats 既有口径（_load_probe_stats）生成汇总 dict。
+
+    字段名对齐任务约定：count/p95Ms/jitterMs/insufficient；样本不足时
+    insufficient=true 且 p95Ms/jitterMs 为 null。历史不可读时三服务均
+    count=0、insufficient=true（不编造数字）。
+    """
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    stats = _load_probe_stats(path, now)
+    services = {}
+    for name in PROBE_SERVICES:
+        s = (stats or {}).get(name) or {}
+        insufficient = (s.get("status") == "insufficient"
+                        or s.get("p95_ms") is None
+                        or s.get("jitter_ms") is None)
+        services[name] = {
+            "count": s.get("count", 0),
+            "p95Ms": None if insufficient else s.get("p95_ms"),
+            "jitterMs": None if insufficient else s.get("jitter_ms"),
+            "insufficient": bool(insufficient),
+        }
+    return {"generatedAt": now.isoformat(), "windowHours": 24,
+            "services": services}
+
+
+def upload_probe_summary(summary, fleet_ws_url=DEFAULT_FLEET_WS_URL,
+                         ws_token=None, opener=None, timeout=30):
+    """PUT 汇总到 fleet-ws 固定路径 probe-summary.json。
+
+    令牌口径与 fleet_ws.py 一致：调用方传入或 $FLEET_WS_TOKEN /
+    $FLEET_WS_TOKEN_FILE / 脚本旁 fleet-ws-token.txt；只读不打印，
+    不进返回值与报错。返回 (成功, 错误串或None)，永不抛异常。
+    """
+    try:
+        if ws_token is None:
+            ws_token = read_secret("FLEET_WS_TOKEN", "FLEET_WS_TOKEN_FILE",
+                                   "fleet-ws-token.txt")
+        data = json.dumps(summary, ensure_ascii=False).encode("utf-8")
+        url = (fleet_ws_url.rstrip("/") + "/files/"
+               + PROBE_SUMMARY_REMOTE_PATH)
+        req = urllib.request.Request(
+            url, data=data, method="PUT",
+            headers={"Content-Type": "application/json",
+                     "x-fleet-token": ws_token})
+        if opener is None:
+            proxy = tunnel_proxy()
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler(
+                    {"http": proxy, "https": proxy} if proxy else {}))
+        with opener.open(req, timeout=timeout) as r:
+            status = getattr(r, "status", 200)
+            if status and not (200 <= status < 300):
+                return False, f"HTTP {status}"
+        return True, None
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+
+
+def publish_probe_summary(history_path=None, summary_path=None, now=None,
+                          fleet_ws_url=DEFAULT_FLEET_WS_URL, ws_token=None,
+                          opener=None, timeout=30):
+    """生成汇总、写本机副本、上传 fleet-ws。返回 (成功, 一行状态, 汇总)。
+
+    任一步失败只反映在状态行，调用方不得据此改退出码。
+    """
+    history_path = history_path or probe_history_path()
+    summary_path = summary_path or probe_summary_path(
+        history_path=history_path)
+    now = now or datetime.now(timezone.utc)
+    summary = build_probe_summary(path=history_path, now=now)
+    errors = []
+    try:
+        with open(summary_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(summary, ensure_ascii=False) + "\n")
+    except OSError as e:
+        errors.append(f"local_write_failed={type(e).__name__}: {e}")
+    ok, err = upload_probe_summary(
+        summary, fleet_ws_url=fleet_ws_url, ws_token=ws_token,
+        opener=opener, timeout=timeout)
+    if not ok:
+        errors.append(f"upload_failed={err}")
+    if errors:
+        return False, "probe-summary: warning " + "; ".join(errors), summary
+    return True, (f"probe-summary: uploaded {PROBE_SUMMARY_REMOTE_PATH} "
+                  f"local={summary_path}"), summary
+
+
 CHECKS = [
     ("①", "中转 headSeq 与事件", "check_bus"),
     ("②", "中转任务计数", "check_tasks"),
@@ -1100,7 +1206,12 @@ def main(argv):
     ap.add_argument("--no-probe-history", action="store_true",
                     help="关闭③三服务耗时自动落账与 24h 汇总行"
                          "（缺省落账到脚本同目录 probe-history.jsonl，"
-                         "或 $PROBE_HISTORY_FILE 指定路径）")
+                         "或 $PROBE_HISTORY_FILE 指定路径；同时不生成"
+                         "也不上传 probe-summary.json）")
+    ap.add_argument("--no-probe-summary", action="store_true",
+                    help="关闭汇总写共享工作区 probe-summary.json"
+                         "（本机副本与历史文件同目录，"
+                         "或 $PROBE_SUMMARY_FILE 指定路径）")
     args = ap.parse_args(argv)
 
     try:
@@ -1119,15 +1230,29 @@ def main(argv):
     results = run_all(checker)
     probe_line = None
     probe_appended = None
-    if not args.no_probe_history:
+    probe_summary_line = None
+    if args.no_probe_history:
+        probe_summary_line = "probe-summary: skipped (--no-probe-history)"
+    else:
         probe_appended, probe_line = record_probe_history(
             checker.probe_results)
+        if args.no_probe_summary:
+            probe_summary_line = "probe-summary: skipped (--no-probe-summary)"
+        elif not probe_appended:
+            probe_summary_line = ("probe-summary: skipped "
+                                  "(probe history append failed)")
+        else:
+            _summary_ok, probe_summary_line, _summary = \
+                publish_probe_summary(
+                    fleet_ws_url=args.fleet_ws_url, ws_token=ws_token,
+                    timeout=args.timeout)
     passed = sum(1 for r in results if r["ok"])
     report = {"tool": "round_check2.py", "passed": passed,
               "total": len(results),
               "ok": passed == len(results), "checks": results,
               "probe_history_appended": probe_appended,
-              "probe_history_summary": probe_line}
+              "probe_history_summary": probe_line,
+              "probe_summary": probe_summary_line}
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -1141,6 +1266,8 @@ def main(argv):
               + (f" fail={','.join(failed)}" if failed else ""))
         if probe_line:
             print(probe_line)
+        if probe_summary_line:
+            print(probe_summary_line)
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
 
 
