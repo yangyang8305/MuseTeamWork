@@ -46,6 +46,13 @@
 // on /api/alerts plus a scan.secret-hit audit entry (see the server patch
 // delivered with this task). Scan/record failures are logged only and
 // never fail the write itself.
+// Range downloads (task #884): single-range GET on the raw-bytes routes
+// (/files/, /version, /onboard/) answers 206 with Content-Range /
+// Accept-Ranges / Content-Length; unsatisfiable start answers 416 with
+// Content-Range: bytes */total (empty files included). Invalid or
+// multi-range Range headers are ignored and the full 200 body is sent,
+// exactly as without a Range header. Auth and path protections run
+// before any range handling, unchanged.
 // Auth: header x-fleet-token must match FLEET_WS_TOKEN. Trash purge routes
 // also require x-fleet-admin-token matching FLEET_WS_ADMIN_TOKEN (#849).
 import http from "node:http";
@@ -331,6 +338,70 @@ function cleanupTrash(now = new Date()) {
 // live here; the script takes the workspace key as an argument.
 const ONBOARD_DIR = process.env.FLEET_WS_ONBOARD_DIR || "/home/radxa/onboard";
 
+// ---- Range downloads (task #884) ----
+// Parse a single Range header against total bytes. Returns:
+//   null                  -> ignore the header, serve the full 200 body
+//                            (absent, malformed, multi-range, empty suffix,
+//                            or end before start)
+//   { unsatisfiable: true } -> 416 (start at/past EOF, or any valid range
+//                            on an empty file)
+//   { start, end }        -> inclusive byte span, end clamped to EOF
+function parseRangeHeader(header, total) {
+  if (typeof header !== "string") return null;
+  const value = header.trim();
+  if (value.includes(",")) return null; // multi-range: not supported, ignore
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(value);
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") {
+    // Suffix form bytes=-N: last N bytes (whole file when N >= total).
+    const n = Number(m[2]);
+    if (n === 0) return null;
+    if (total === 0) return { unsatisfiable: true };
+    return { start: Math.max(total - n, 0), end: total - 1 };
+  }
+  const start = Number(m[1]);
+  if (m[2] !== "" && Number(m[2]) < start) return null;
+  if (total === 0 || start >= total) return { unsatisfiable: true };
+  const end = m[2] === "" ? total - 1 : Math.min(Number(m[2]), total - 1);
+  return { start, end };
+}
+
+// Serve a file's raw bytes, honoring a single Range header when present.
+// Without a (valid) Range this is byte-for-byte the legacy response:
+// 200, only the given Content-Type, full body streamed.
+function serveFileBytes(req, res, filePath, contentType) {
+  let range = null;
+  if (typeof req.headers.range === "string") {
+    let total = null;
+    try {
+      const st = fs.statSync(filePath);
+      if (st.isFile()) total = st.size;
+    } catch { /* fall through to the legacy full-body path */ }
+    if (total !== null) range = parseRangeHeader(req.headers.range, total);
+    if (range && range.unsatisfiable) {
+      const body = '{"error":"range not satisfiable"}';
+      res.writeHead(416, {
+        "Content-Type": "application/json",
+        "Content-Range": `bytes */${total}`,
+        "Accept-Ranges": "bytes",
+        "Content-Length": Buffer.byteLength(body),
+      });
+      return res.end(body);
+    }
+    if (range) {
+      res.writeHead(206, {
+        "Content-Type": contentType,
+        "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
+        "Accept-Ranges": "bytes",
+        "Content-Length": range.end - range.start + 1,
+      });
+      return fs.createReadStream(filePath, { start: range.start, end: range.end }).pipe(res);
+    }
+  }
+  res.writeHead(200, { "Content-Type": contentType });
+  return fs.createReadStream(filePath).pipe(res);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   if (req.method === "GET" && url.pathname.startsWith("/onboard/")) {
@@ -344,8 +415,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(404, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: "not found" }));
     }
-    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-    return fs.createReadStream(p).pipe(res);
+    return serveFileBytes(req, res, p, "text/plain; charset=utf-8");
   }
   if (req.headers["x-fleet-token"] !== TOKEN) {
     res.writeHead(403, { "Content-Type": "application/json" });
@@ -379,8 +449,7 @@ const server = http.createServer((req, res) => {
     if (!versionNameRe(path.basename(p)).test(name) || !fs.existsSync(vp) || !fs.statSync(vp).isFile()) {
       res.writeHead(404); return res.end('{"error":"not found"}');
     }
-    res.writeHead(200, { "Content-Type": "application/octet-stream" });
-    return fs.createReadStream(vp).pipe(res);
+    return serveFileBytes(req, res, vp, "application/octet-stream");
   }
   if (url.pathname === "/trash" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -497,8 +566,7 @@ const server = http.createServer((req, res) => {
     if (!p) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
     if (req.method === "GET") {
       if (!fs.existsSync(p)) { res.writeHead(404); return res.end('{"error":"not found"}'); }
-      res.writeHead(200, { "Content-Type": "application/octet-stream" });
-      return fs.createReadStream(p).pipe(res);
+      return serveFileBytes(req, res, p, "application/octet-stream");
     }
     if (req.method === "PUT") {
       if (isTrashPath(rel)) { res.writeHead(400); return res.end('{"error":"trash managed via /trash"}'); }
