@@ -21,6 +21,12 @@
                      最老时间、是否超保留，及超保留类数；无核查结果时
                      该节标 unknown 并写明原因类别，导出照常成功、
                      不影响退出码（见下）
+  audit-scan.json    最近一次审计敏感值扫描
+                     （audit_sensitive_scan.py --json）汇总：扫描文件数、
+                     命中总数、按类别计数、判定/生成时间；只带计数，
+                     findings 明细（文件/行号/sha 前缀/命中值）一律不进
+                     包；无扫描结果时该节标 unknown 并写明原因类别，
+                     导出照常成功、不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -69,6 +75,23 @@ round_check2.txt 写明原因，包照常生成。
   口径（不因此变 1）。包内只留摘要字段（不带源文件 path），进包前
   与其它件同样过 redact_obj 脱敏，长文本截断，不新增令牌类内容。
 
+审计敏感值扫描结果的取法（只读文件，不调用扫描脚本、不改它）：
+  --audit-scan <路径> 指向 audit_sensitive_scan.py --json 的输出文件
+  （对象：files 扫描文件数 / findings 命中数组 / counts 按类别计数，
+  findings 每条含文件/行号/类别/长度/sha 前 8 位、不含原文；判定/生成
+  时间字段 generated_at / checked_at / scanned_at 等有则带、无则标
+  未知）。未给 --audit-scan 时自动探测约定文件名
+  audit-sensitive-latest.json：先当前工作目录，再本脚本同目录，存在
+  才读。显式给了就只认该路径，不回退自动探测。文件缺失/不存在/JSON
+  坏/形状不对时 audit-scan.json 标 status=unknown 并写 reason_category
+  （missing / invalid_json / invalid_shape / unreadable /
+  forbidden_filename），manifest 的 audit_scan_finding_count 为 null；
+  这是可选节，不抛栈、不改变退出码口径（不因此变 1）。零命中是有效
+  结果：status=ok、命中数 0，与 unknown 区分。包内只留计数（扫描文件
+  数、命中总数、按类别计数）与判定/生成时间，findings 明细（文件路径、
+  行号、sha 前缀、命中值原文）一律不进包；进包前与其它件同样过
+  redact_obj 脱敏。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -85,6 +108,7 @@ round_check2.txt 写明原因，包照常生成。
         [--alert-limit 20] [--audit-limit 20]
         [--round-check round_check2.py] [--cooccur anomaly-cooccur-latest.json]
         [--retention-result history-retention-latest.json]
+        [--audit-scan audit-sensitive-latest.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -129,6 +153,7 @@ EXIT_PARAM = 2
 REDACTED = "***REDACTED***"
 COOCCUR_LATEST_NAME = "anomaly-cooccur-latest.json"
 RETENTION_LATEST_NAME = "history-retention-latest.json"
+AUDIT_SCAN_LATEST_NAME = "audit-sensitive-latest.json"
 RETENTION_CATEGORIES = ("events", "alerts", "audit", "usage", "probe")
 FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
 
@@ -204,6 +229,8 @@ class Config:
     cooccur_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     retention_path: str = None  # None = 自动探测 history-retention-latest.json
     retention_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
+    audit_scan_path: str = None  # None = 自动探测 audit-sensitive-latest.json
+    audit_scan_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -680,6 +707,124 @@ def load_retention(cfg):
         return _retention_unknown("invalid_shape", source), False
 
 
+def _audit_scan_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "scanned_file_count": None, "finding_count": None,
+        "counts_by_category": [],
+        "scanned_at": None, "scanned_at_jst": None,
+        "scanned_at_unknown": True,
+        "summary": "审计敏感值扫描结果未知（%s）" % reason_category,
+    }
+
+
+def _audit_scan_count(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("audit-scan %s 不是非负整数" % field_name)
+    return value
+
+
+def summarize_audit_scan(data, source=None):
+    """audit_sensitive_scan.py --json 输出 -> 包内 audit-scan 节摘要。
+
+    真实形状：{files, findings, counts}，files 为扫描文件数，findings
+    为命中数组（每条含文件/行号/类别/长度/sha 前 8 位、不含原文），
+    counts 为按类别计数。只取计数进包：扫描文件数、命中总数
+    （len(findings)）、按类别计数；findings 明细一律不复制。判定/生成
+    时间取源文件 generated_at / checked_at / scanned_at / judged_at /
+    at / timestamp 中先出现者（字符串才认），无则 scanned_at 为 null
+    且 scanned_at_unknown=true。必填字段缺失或类型不对抛 ValueError
+    （标 invalid_shape）。脱敏在 _json_piece 的 redact_obj 里做。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("audit-scan JSON 不是对象")
+    for field_name in ("files", "findings", "counts"):
+        if field_name not in data:
+            raise ValueError("audit-scan 缺字段 %s" % field_name)
+    files = data["files"]
+    if isinstance(files, list):
+        scanned_file_count = len(files)
+    else:
+        scanned_file_count = _audit_scan_count(files, "files")
+    findings = data["findings"]
+    if not isinstance(findings, list):
+        raise ValueError("audit-scan findings 不是数组")
+    for entry in findings:
+        if not isinstance(entry, dict):
+            raise ValueError("audit-scan findings 条目不是对象")
+    counts = data["counts"]
+    if not isinstance(counts, dict):
+        raise ValueError("audit-scan counts 不是对象")
+    # 列表形 [{category, count}] 而非 dict：类别名可能含 token/password
+    # 字样，dict 键会被 redact_obj 整值打码，计数就丢了；列表形只过
+    # 字符串脱敏，计数保真。
+    counts_by_category = []
+    for category in sorted(counts, key=lambda k: str(k))[:50]:
+        counts_by_category.append({
+            "category": _trunc(category, 80),
+            "count": _audit_scan_count(
+                counts[category], "counts[%s]" % category)})
+    scanned_at = None
+    for field_name in ("generated_at", "checked_at", "scanned_at",
+                       "judged_at", "at", "timestamp"):
+        value = data.get(field_name)
+        if isinstance(value, str) and value.strip():
+            scanned_at = _trunc(value, 80)
+            break
+    lines = ["审计敏感值扫描：扫描文件 %d 个，命中 %d 条"
+             % (scanned_file_count, len(findings))]
+    for item in counts_by_category:
+        lines.append("- %s %d 条" % (item["category"], item["count"]))
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source,
+        "scanned_file_count": scanned_file_count,
+        "finding_count": len(findings),
+        "counts_by_category": counts_by_category,
+        "scanned_at": scanned_at,
+        "scanned_at_jst": _jst_iso(scanned_at),
+        "scanned_at_unknown": scanned_at is None,
+        "summary": "\n".join(lines),
+    }
+
+
+def load_audit_scan(cfg):
+    """读最近一次审计敏感值扫描结果；缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --audit-scan 只认该路径；未给时在约定目录里
+    探测 audit-sensitive-latest.json，存在才读。
+    """
+    path = cfg.audit_scan_path
+    if not path:
+        dirs = cfg.audit_scan_auto_dirs or (os.getcwd(), HERE)
+        for d in dirs:
+            cand = os.path.join(d, AUDIT_SCAN_LATEST_NAME)
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if not path:
+            return _audit_scan_unknown("missing"), False
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _audit_scan_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _audit_scan_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _audit_scan_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _audit_scan_unknown("invalid_json", source), False
+    try:
+        return summarize_audit_scan(data, source=source), True
+    except ValueError:
+        return _audit_scan_unknown("invalid_shape", source), False
+
+
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
     参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
@@ -790,6 +935,15 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             "分层保留核查结果未知（%s），可选节，不影响退出码"
             % retention["reason_category"]}
 
+    # 审计敏感值扫描节（可选节：未知不影响退出码，不置 partial）
+    audit_scan, audit_scan_ok = load_audit_scan(cfg)
+    pieces["audit-scan.json"] = _json_piece(audit_scan, cfg)
+    availability["audit-scan.json"] = {
+        "ok": audit_scan_ok,
+        "note": "" if audit_scan_ok else
+            "审计敏感值扫描结果未知（%s），可选节，不影响退出码"
+            % audit_scan["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -810,6 +964,9 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
         "cooccur_max_kind_count": cooccur["max_kind_count"],
         "retention_status": retention["status"],
         "retention_over_count": retention["over_count"],
+        "audit_scan_status": audit_scan["status"],
+        "audit_scan_finding_count": audit_scan["finding_count"],
+        "audit_scan_file_count": audit_scan["scanned_file_count"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -899,6 +1056,12 @@ def main(argv=None, transport=None):
                          "（默认自动探测 history-retention-latest.json："
                          "先当前目录、再脚本同目录；缺失/坏数据时包内"
                          "该节标 unknown，不影响退出码）")
+    ap.add_argument("--audit-scan", default=None,
+                    help="audit_sensitive_scan.py --json 输出文件路径"
+                         "（默认自动探测 audit-sensitive-latest.json："
+                         "先当前目录、再脚本同目录；缺失/坏数据时包内"
+                         "该节标 unknown，不影响退出码；包内只带计数，"
+                         "findings 明细不进包）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -918,6 +1081,7 @@ def main(argv=None, transport=None):
         round_check_path=args.round_check,
         cooccur_path=args.cooccur,
         retention_path=args.retention_result,
+        audit_scan_path=args.audit_scan,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:
