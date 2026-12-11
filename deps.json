@@ -1,0 +1,1 @@
+{"dependencies":[],"inventory":{"checked":["fleet-ws 根目录（535 项）及 scripts/、docs/、tests/ 清单","中转共享区文件清单（1740 项）","server-v111.mjs、fleet-ws-v99.mjs、run_tests.py 的 import 语句"],"conclusion":"零第三方依赖：无 package.json/requirements/pyproject 等依赖清单文件，代表性源码仅 Node 内置模块、相对导入与 Python 标准库。证据见 docs/dep-cooldown.md 与 README-902.md。","date":"2026-12-11"}}

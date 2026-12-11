@@ -1,0 +1,590 @@
+#!/usr/bin/env python3
+"""diag_bundle.py - 故障诊断包一键导出（离线包，可带走）。
+
+一条命令生成诊断包（目录或 .zip），内含：
+  manifest.json      生成时间（JST）、包内每件文件名/字节数/sha256、
+                     控制台 html/server 版本号（能取到时）、任务计数
+  round_check2.txt   round_check2.py --json 的输出；取不到时写明原因
+  services.json      三服务（8377 ghostbus / 8378 fleet-ws / 8380
+                     fleet-console）端口监听、HTTP 状态与耗时，
+                     探针口径同 round_check2 ③
+  alerts.json        最近告警摘要（控制台 /api/alerts，只摘要、条数上限）
+  audit.json         最近审计摘要（控制台 /api/audit，只摘要、条数上限）
+  state-summary.json 控制台 /api/state 摘要（seq、任务计数、版本号来源）
+
+与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
+可带走、可附在工单里、可事后比对 manifest 的 sha256。
+
+脱敏：包内不得含任何令牌值、密钥文件内容、成员 token。
+  - 脚本不收集任何文件（不遍历目录），更不收集 *token* / *secret* /
+    *.key 文件；唯一会执行的外部文件是 round_check2.py 本身。
+  - 凭证只在运行时从文件读、只用于探针鉴权头，值不写进包；
+    且会作为已知秘密串从所有包内文本中精确抹除。
+  - 所有包内文本（manifest 除外，它由本脚本生成且只含哈希与计数）
+    写入前过脱敏过滤：token/secret/password/api-key 等键值对、
+    Bearer 串、以及 40 字符以上的疑似令牌长串一律打码。
+
+round_check2 的取法：调用它（不改它本身）。默认找本脚本同目录的
+round_check2.py，也可用 --round-check 指定路径；找不到或跑不起来时
+round_check2.txt 写明原因，包照常生成。
+
+只用标准库。连不上现网时仍生成包，对应件写明不可达。
+
+退出码（三者可区分）：
+  0  全部取到，包已生成
+  1  部分取不到（某件不可达/缺失），包已生成
+  2  参数错误（缺 --out、输出已存在且未加 --force、限额非法等），未生成
+
+用法：
+    python3 diag_bundle.py --out <目录或 .zip 路径> [--force]
+        [--console-url http://100.126.115.63:8380]
+        [--bus-url http://100.126.115.63:8377]
+        [--fleet-ws-url http://100.126.115.63:8378]
+        [--host 100.126.115.63] [--timeout 15]
+        [--alert-limit 20] [--audit-limit 20]
+        [--round-check round_check2.py]
+        [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
+
+凭证文件默认按 round_check2 口径找（环境变量优先）：
+  中转 key：$BUS_KEY_FILE 或脚本旁 relay-key.txt / bus-key.txt
+  成员 token：$BUS_TOKEN_FILE 或脚本旁 chovy-agent-token.txt / worker-token.txt
+  fleet-ws 令牌：$FLEET_WS_TOKEN_FILE 或脚本旁 fleet-ws-token.txt / ~/fleet-ws-token.txt
+找不到凭证不报错：探针不带鉴权头，HTTP 状态照实记录（如 401）。
+代理推导与 round_check2 一致：从 HTTPS_PROXY 取 host、走 3130 端口。
+"""
+
+import argparse
+import base64
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TZ = ZoneInfo("Asia/Tokyo")
+
+DEFAULT_HOST = "100.126.115.63"
+DEFAULT_BUS_URL = "http://100.126.115.63:8377"
+DEFAULT_FLEET_WS_URL = "http://100.126.115.63:8378"
+DEFAULT_CONSOLE_URL = "http://100.126.115.63:8380"
+
+EXIT_OK = 0
+EXIT_PARTIAL = 1
+EXIT_PARAM = 2
+
+REDACTED = "***REDACTED***"
+FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
+
+
+class ParamError(Exception):
+    """参数错误，退出码 2。"""
+
+
+class Unavailable(Exception):
+    """某件取不到（不可达/缺失），包仍生成，退出码 1。"""
+
+
+# ---------------------------------------------------------------------------
+# 脱敏
+# ---------------------------------------------------------------------------
+_KV_RE = re.compile(
+    r"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization|cookie)"
+    r"(\s*[:=]\s*)(\S+)")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
+_LONG_RE = re.compile(r"\b[A-Za-z0-9_\-+/=]{40,}\b")
+
+
+def is_forbidden_filename(name):
+    """*token* / *secret* / *.key 一律不收集（大小写不敏感）。"""
+    low = os.path.basename(str(name)).lower()
+    return any(fnmatch.fnmatch(low, pat) for pat in FORBIDDEN_PATTERNS)
+
+
+def redact(text, known_secrets=()):
+    """对疑似令牌长串打码；已知秘密串精确抹除。"""
+    if not isinstance(text, str):
+        text = str(text)
+    for secret in known_secrets:
+        if secret:
+            text = text.replace(secret, REDACTED)
+    text = _BEARER_RE.sub("Bearer " + REDACTED, text)
+    text = _KV_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED, text)
+    text = _LONG_RE.sub(REDACTED, text)
+    return text
+
+
+def redact_obj(obj, known_secrets=()):
+    """递归脱敏 JSON 结构里的所有字符串（键名疑似秘密时整值打码）。"""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if re.search(r"(?i)token|secret|password|api[_-]?key", str(k)):
+                out[k] = REDACTED
+            else:
+                out[k] = redact_obj(v, known_secrets)
+        return out
+    if isinstance(obj, list):
+        return [redact_obj(v, known_secrets) for v in obj]
+    if isinstance(obj, str):
+        return redact(obj, known_secrets)
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# 配置与传输层（真实实现走 urllib + 组网代理；测试用假传输替换）
+# ---------------------------------------------------------------------------
+@dataclass
+class Config:
+    console_url: str = DEFAULT_CONSOLE_URL
+    bus_url: str = DEFAULT_BUS_URL
+    fleet_ws_url: str = DEFAULT_FLEET_WS_URL
+    host: str = DEFAULT_HOST
+    timeout: int = 15
+    alert_limit: int = 20
+    audit_limit: int = 20
+    round_check_path: str = None  # None = 本脚本同目录 round_check2.py
+    bus_headers: dict = field(default_factory=dict)
+    fleet_ws_headers: dict = field(default_factory=dict)
+    credentials_available: dict = field(default_factory=dict)
+    known_secrets: tuple = ()
+
+
+def tunnel_proxy():
+    """组网代理：从 HTTPS_PROXY 取 host、端口改 3130（与 round_check2 一致）。"""
+    hp = os.environ.get("HTTPS_PROXY", "")
+    if not hp:
+        return None
+    return hp.rsplit(":", 1)[0] + ":3130"
+
+
+class RealTransport:
+    def __init__(self, timeout=15):
+        self.timeout = timeout
+        proxy = tunnel_proxy()
+        self.proxy = proxy
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(
+                {"http": proxy, "https": proxy} if proxy else {}))
+
+    def get_json(self, url, headers=None):
+        """返回 (http_status, parsed_json_or_None, ms)。连不上抛 Unavailable。"""
+        req = urllib.request.Request(url, headers=headers or {})
+        start = time.monotonic()
+        try:
+            with self.opener.open(req, timeout=self.timeout) as r:
+                body = r.read()
+                status = r.status
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            status = e.code
+        except Exception as e:
+            raise Unavailable(f"GET {url} 失败: {e}")
+        ms = int((time.monotonic() - start) * 1000)
+        try:
+            data = json.loads(body.decode())
+        except Exception:
+            data = None
+        return status, data, ms
+
+    def http_probe(self, url, headers=None):
+        """只取 HTTP 状态与耗时。连不上抛 Unavailable。"""
+        req = urllib.request.Request(url, headers=headers or {})
+        start = time.monotonic()
+        try:
+            with self.opener.open(req, timeout=self.timeout) as r:
+                r.read()
+                status = r.status
+        except urllib.error.HTTPError as e:
+            e.read()
+            status = e.code
+        except Exception as e:
+            raise Unavailable(f"GET {url} 失败: {e}")
+        return status, int((time.monotonic() - start) * 1000)
+
+    def tcp_probe(self, host, port):
+        """端口监听探测（经组网代理 CONNECT，口径同 round_check2 ③）。
+        返回 (listening, ms)，不抛异常。"""
+        start = time.monotonic()
+        ok = False
+        try:
+            if self.proxy:
+                pu = urllib.parse.urlparse(self.proxy)
+                sock = socket.create_connection(
+                    (pu.hostname, pu.port or 3130), timeout=self.timeout)
+                req = (f"CONNECT {host}:{port} HTTP/1.1\r\n"
+                       f"Host: {host}:{port}\r\n")
+                if pu.username:
+                    auth = base64.b64encode(
+                        f"{urllib.parse.unquote(pu.username)}:"
+                        f"{urllib.parse.unquote(pu.password or '')}"
+                        .encode()).decode()
+                    req += f"Proxy-Authorization: Basic {auth}\r\n"
+                req += "\r\n"
+                sock.sendall(req.encode())
+                resp = b""
+                while b"\r\n\r\n" not in resp:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                sock.close()
+                first = resp.split(b"\r\n", 1)[0].split()
+                ok = len(first) > 1 and first[1] == b"200"
+            else:
+                sock = socket.create_connection((host, port),
+                                                timeout=self.timeout)
+                sock.close()
+                ok = True
+        except Exception:
+            ok = False
+        return ok, int((time.monotonic() - start) * 1000)
+
+    def run_round_check(self, path, cfg):
+        """调用 round_check2.py --json，返回 (exit_code, 输出文本)。
+        文件不存在/跑不起来抛 Unavailable（写明原因）。"""
+        if not path or not os.path.isfile(path):
+            raise Unavailable(f"round_check2 脚本不存在: {path}")
+        if is_forbidden_filename(path):
+            raise Unavailable(f"拒绝执行疑似凭证文件: {path}")
+        cmd = [sys.executable, path, "--json",
+               "--timeout", str(cfg.timeout),
+               "--bus-url", cfg.bus_url,
+               "--console-url", cfg.console_url,
+               "--fleet-ws-url", cfg.fleet_ws_url]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=max(60, cfg.timeout * 6))
+        except Exception as e:
+            raise Unavailable(f"round_check2 执行失败: {e}")
+        out = r.stdout
+        if r.stderr.strip():
+            out += "\n[stderr]\n" + r.stderr
+        return r.returncode, out
+
+
+# ---------------------------------------------------------------------------
+# 各件采集（摘要化：只取需要的字段、截断长文本、条数上限）
+# ---------------------------------------------------------------------------
+def _trunc(value, limit=200):
+    s = "" if value is None else str(value)
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def parse_versions(ws_root):
+    """从共享区根目录清单里取 server-v<N> / console-v<N> 的最大 N 当版本号。
+    取不到返回 None（不编造）。"""
+    best = {"server": None, "console_html": None}
+    for entry in ws_root or []:
+        name = entry.get("name", "") if isinstance(entry, dict) else str(entry)
+        m = re.match(r"server-v(\d+)\.mjs\.b64$", name)
+        if m:
+            v = int(m.group(1))
+            if best["server"] is None or v > int(best["server"][1:]):
+                best["server"] = f"v{v}"
+        m = re.match(r"console-v(\d+)\.html\.b64$", name)
+        if m:
+            v = int(m.group(1))
+            if best["console_html"] is None or v > int(best["console_html"][1:]):
+                best["console_html"] = f"v{v}"
+    return best
+
+
+def summarize_alerts(data, limit):
+    alerts = (data or {}).get("alerts", []) if isinstance(data, dict) else []
+    items = [{
+        "level": a.get("level"), "kind": a.get("kind"),
+        "agent": a.get("agent"), "title": _trunc(a.get("title")),
+        "detail": _trunc(a.get("detail")), "at": a.get("at"),
+        "fingerprint": a.get("fingerprint"),
+    } for a in alerts[:limit] if isinstance(a, dict)]
+    return {
+        "total": (data or {}).get("count", len(alerts)),
+        "critical": (data or {}).get("critical"),
+        "warning": (data or {}).get("warning"),
+        "limit": limit, "shown": len(items), "alerts": items,
+    }
+
+
+def summarize_audit(data, limit):
+    rows = (data or {}).get("audit", []) if isinstance(data, dict) else []
+    items = [{
+        "at": r.get("at"), "actor": r.get("actor"),
+        "action": r.get("action"), "target": _trunc(r.get("target")),
+        "detail": _trunc(r.get("detail")),
+    } for r in rows[:limit] if isinstance(r, dict)]
+    return {"total_returned": len(rows), "limit": limit,
+            "shown": len(items), "audit": items}
+
+
+def collect_services(transport, cfg):
+    """三服务状态，探针口径同 round_check2 ③。返回 (dict, all_ok)。"""
+    probes = [
+        ("ghostbus", 8377, cfg.bus_url + "/api/events?limit=1",
+         cfg.bus_headers, 200),
+        ("fleet-ws", 8378,
+         cfg.fleet_ws_url + "/files/__round_check_probe__.txt",
+         cfg.fleet_ws_headers, 404),
+        ("fleet-console", 8380, cfg.console_url + "/api/state", None, 200),
+    ]
+    services = {}
+    all_ok = True
+    for name, port, url, headers, want in probes:
+        listening, tcp_ms = transport.tcp_probe(cfg.host, port)
+        entry = {"port": port, "listening": listening, "tcp_ms": tcp_ms,
+                 "http_url": url, "http_expected": want}
+        try:
+            status, http_ms = transport.http_probe(url, headers=headers)
+            entry["http_status"] = status
+            entry["http_ms"] = http_ms
+            entry["ok"] = bool(listening and status == want)
+        except Unavailable as e:
+            entry["http_status"] = None
+            entry["http_ms"] = None
+            entry["error"] = str(e)
+            entry["ok"] = False
+        if not entry["ok"]:
+            all_ok = False
+        services[name] = entry
+    return services, all_ok
+
+
+def _json_piece(obj, cfg):
+    text = json.dumps(redact_obj(obj, cfg.known_secrets),
+                      ensure_ascii=False, indent=2) + "\n"
+    return text.encode("utf-8")
+
+
+def build_bundle(out_path, transport, cfg, force=False, now=None):
+    """生成诊断包。返回 (exit_code, manifest_dict)。
+    参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
+    if cfg.alert_limit < 0 or cfg.audit_limit < 0:
+        raise ParamError("条数上限不能为负")
+    is_zip = out_path.lower().endswith(".zip")
+    if os.path.exists(out_path) and not force:
+        if is_zip or os.path.isdir(out_path) and os.listdir(out_path):
+            raise ParamError(
+                f"输出已存在: {out_path}（加 --force 才覆盖）")
+    if os.path.exists(out_path) and not is_zip and not os.path.isdir(out_path):
+        raise ParamError(f"输出路径是已存在的文件而非目录: {out_path}")
+
+    now = now or datetime.now(TZ)
+    pieces = {}       # name -> bytes
+    availability = {}  # name -> {"ok": bool, "note": str}
+    partial = False
+
+    # 控制台 state：版本号 + 任务计数 + seq
+    versions = {"server": None, "console_html": None}
+    task_counts = None
+    state_summary = {"available": False}
+    try:
+        status, data, ms = transport.get_json(cfg.console_url + "/api/state")
+        if status != 200 or not isinstance(data, dict):
+            raise Unavailable(f"控制台 /api/state HTTP {status}")
+        versions = parse_versions(data.get("wsRoot"))
+        task_counts = data.get("counts")
+        state_summary = {
+            "available": True, "http_status": status, "ms": ms,
+            "seq": data.get("seq"), "counts": task_counts,
+            "versions": versions,
+            "versions_source": "wsRoot 中 server-v<N>.mjs.b64 / "
+                               "console-v<N>.html.b64 的最大 N",
+            "relay_files": data.get("relayFiles"),
+            "agents": [{"name": a.get("name"), "online": a.get("online")}
+                       for a in data.get("agents", [])
+                       if isinstance(a, dict)],
+        }
+        availability["state-summary.json"] = {"ok": True, "note": ""}
+    except Unavailable as e:
+        partial = True
+        state_summary = {"available": False, "error": str(e)}
+        availability["state-summary.json"] = {"ok": False, "note": str(e)}
+    pieces["state-summary.json"] = _json_piece(state_summary, cfg)
+
+    # 三服务状态
+    services, services_ok = collect_services(transport, cfg)
+    if not services_ok:
+        partial = True
+    pieces["services.json"] = _json_piece(
+        {"host": cfg.host, "services": services}, cfg)
+    availability["services.json"] = {
+        "ok": services_ok,
+        "note": "" if services_ok else "有服务端口/HTTP 状态与预期不符，见包内明细"}
+
+    # 最近告警 / 审计摘要
+    for piece, path, summarizer, limit in (
+            ("alerts.json", "/api/alerts", summarize_alerts, cfg.alert_limit),
+            ("audit.json", "/api/audit", summarize_audit, cfg.audit_limit)):
+        try:
+            status, data, ms = transport.get_json(cfg.console_url + path)
+            if status != 200 or not isinstance(data, dict):
+                raise Unavailable(f"控制台 {path} HTTP {status}")
+            obj = summarizer(data, limit)
+            obj["available"] = True
+            obj["http_status"] = status
+            obj["ms"] = ms
+            availability[piece] = {"ok": True, "note": ""}
+        except Unavailable as e:
+            partial = True
+            obj = {"available": False, "error": str(e), "limit": limit}
+            availability[piece] = {"ok": False, "note": str(e)}
+        pieces[piece] = _json_piece(obj, cfg)
+
+    # round_check2 输出（调用它，不改它）
+    rc_path = cfg.round_check_path or os.path.join(HERE, "round_check2.py")
+    round_check_exit = None
+    try:
+        round_check_exit, text = transport.run_round_check(rc_path, cfg)
+        header = (f"# round_check2 输出（{rc_path} --json，"
+                  f"exit={round_check_exit}）\n")
+        body = header + text
+        availability["round_check2.txt"] = {
+            "ok": True, "note": f"exit={round_check_exit}"}
+    except Unavailable as e:
+        partial = True
+        body = f"# round_check2 输出取不到\n原因: {e}\n"
+        availability["round_check2.txt"] = {"ok": False, "note": str(e)}
+    pieces["round_check2.txt"] = redact(
+        body, cfg.known_secrets).encode("utf-8")
+
+    # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
+    files = []
+    for name in sorted(pieces):
+        data = pieces[name]
+        files.append({"name": name, "bytes": len(data),
+                      "sha256": hashlib.sha256(data).hexdigest()})
+    files.append({"name": "manifest.json", "bytes": None, "sha256": None,
+                  "note": "清单自身，自引用不自哈希；其余每件均可按 sha256 核对"})
+    manifest = {
+        "generated_at_jst": now.astimezone(TZ).isoformat(),
+        "generated_at_utc": now.astimezone(timezone.utc).isoformat(),
+        "tool": "diag_bundle.py",
+        "versions": versions,
+        "task_counts": task_counts,
+        "round_check_exit": round_check_exit,
+        "credentials_available": cfg.credentials_available,
+        "availability": availability,
+        "partial": partial,
+        "files": files,
+    }
+    pieces["manifest.json"] = (
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+
+    # 写出：目录或 zip。--force 覆盖时只覆写包内同名件，不删其他文件。
+    if is_zip:
+        parent = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(parent, exist_ok=True)
+        with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+            for name in sorted(pieces):
+                z.writestr(name, pieces[name])
+    else:
+        os.makedirs(out_path, exist_ok=True)
+        for name, data in pieces.items():
+            with open(os.path.join(out_path, name), "wb") as f:
+                f.write(data)
+
+    return (EXIT_PARTIAL if partial else EXIT_OK), manifest
+
+
+# ---------------------------------------------------------------------------
+# 凭证装配（只读值用于鉴权头 + 脱敏精确抹除，绝不写进包）
+# ---------------------------------------------------------------------------
+def _read_first(candidates):
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                with open(path) as f:
+                    return f.read().strip(), path
+            except OSError:
+                return "", path
+    return "", None
+
+
+def load_credentials(args):
+    bus_key, key_path = _read_first([
+        args.bus_key_file, os.environ.get("BUS_KEY_FILE"),
+        os.path.join(HERE, "relay-key.txt"),
+        os.path.join(HERE, "bus-key.txt")])
+    bus_token, token_path = _read_first([
+        args.bus_token_file, os.environ.get("BUS_TOKEN_FILE"),
+        os.path.join(HERE, "chovy-agent-token.txt"),
+        os.path.join(HERE, "worker-token.txt")])
+    ws_token, ws_path = _read_first([
+        args.fleet_ws_token_file, os.environ.get("FLEET_WS_TOKEN_FILE"),
+        os.path.join(HERE, "fleet-ws-token.txt"),
+        os.path.expanduser("~/fleet-ws-token.txt")])
+    bus_headers = {}
+    if bus_key:
+        bus_headers["x-bus-key"] = bus_key
+    if bus_token:
+        bus_headers["x-agent-token"] = bus_token
+    fleet_headers = {"x-fleet-token": ws_token} if ws_token else {}
+    available = {"bus_key": bool(bus_key), "bus_token": bool(bus_token),
+                 "fleet_ws_token": bool(ws_token)}
+    secrets = tuple(s for s in (bus_key, bus_token, ws_token) if s)
+    return bus_headers, fleet_headers, available, secrets
+
+
+def main(argv=None, transport=None):
+    ap = argparse.ArgumentParser(
+        description="故障诊断包一键导出（目录或 .zip，脱敏，离线可带走）")
+    ap.add_argument("--out", required=True, help="输出目录或 .zip 路径")
+    ap.add_argument("--force", action="store_true",
+                    help="输出已存在时覆盖包内同名件（默认拒绝覆盖）")
+    ap.add_argument("--console-url", default=DEFAULT_CONSOLE_URL)
+    ap.add_argument("--bus-url", default=DEFAULT_BUS_URL)
+    ap.add_argument("--fleet-ws-url", default=DEFAULT_FLEET_WS_URL)
+    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--timeout", type=int, default=15)
+    ap.add_argument("--alert-limit", type=int, default=20)
+    ap.add_argument("--audit-limit", type=int, default=20)
+    ap.add_argument("--round-check", default=None,
+                    help="round_check2.py 路径（默认本脚本同目录）")
+    ap.add_argument("--bus-key-file", default=None)
+    ap.add_argument("--bus-token-file", default=None)
+    ap.add_argument("--fleet-ws-token-file", default=None)
+    args = ap.parse_args(argv)  # 参数错误 argparse 以退出码 2 结束
+
+    if args.timeout <= 0:
+        print("diag_bundle: --timeout 必须为正", file=sys.stderr)
+        return EXIT_PARAM
+
+    bus_headers, fleet_headers, available, secrets = load_credentials(args)
+    cfg = Config(
+        console_url=args.console_url.rstrip("/"),
+        bus_url=args.bus_url.rstrip("/"),
+        fleet_ws_url=args.fleet_ws_url.rstrip("/"),
+        host=args.host, timeout=args.timeout,
+        alert_limit=args.alert_limit, audit_limit=args.audit_limit,
+        round_check_path=args.round_check,
+        bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
+        credentials_available=available, known_secrets=secrets)
+    try:
+        code, manifest = build_bundle(
+            args.out, transport or RealTransport(args.timeout), cfg,
+            force=args.force)
+    except ParamError as e:
+        print(f"diag_bundle: 参数错误: {e}", file=sys.stderr)
+        return EXIT_PARAM
+    print(f"diag_bundle: 包已生成 {args.out}"
+          f"（{'部分取不到' if code == EXIT_PARTIAL else '全部取到'}，"
+          f"exit={code}）")
+    for f in manifest["files"]:
+        print(f"  {f['name']} bytes={f['bytes']} sha256={f['sha256']}")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
