@@ -492,6 +492,7 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
 
         <div class="page is-active" data-pane="overview">
           <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
+          <div class="text-dim" id="ov-dep-cooldown" style="margin:0 0 16px">依赖冷却判定读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -3366,6 +3367,71 @@ function renderOvAlerts(){
   const tgl = $('ov-alerts-toggle');
   if (tgl) tgl.onclick = () => { ovAlertsOpen = !ovAlertsOpen; renderOvAlerts(); };
 }
+/* #910 依赖冷却判定进总览：经现有 /api/ws/file 读固定文件
+   dep-cooldown-latest.json（冷却核查脚本最近一次判定汇总，只读），
+   总览异常区下方加一行显示判定时间（JST）与待冷却/可采用/缺依据
+   三数；待冷却>0 或缺依据>0 时进异常区计数（见下方异常区接线）。
+   文件缺失/坏 JSON/字段缺失或类型不对一律按未知显示，不报错、
+   不阻断总览其他部分。不新增服务端接口，不改判定脚本。 */
+/* dep-cooldown-910:start */
+const DEP_COOLDOWN_PATH = 'dep-cooldown-latest.json';
+function depCooldownJst(iso){
+  const ms = Date.parse(iso);
+  if (!isFinite(ms)) return null;
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+    ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + ' JST';
+}
+function depCooldownModel(data){
+  const unknown = { known: false, checkedAt: null, checkedAtJst: null,
+    pendingCooldown: null, adoptable: null, exceptionMissingBasis: null,
+    exception: false, exceptionCount: 0 };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown;
+  const count = v => (typeof v === 'number' && Number.isInteger(v) && v >= 0) ? v : null;
+  const pendingCooldown = count(data.pendingCooldown);
+  const adoptable = count(data.adoptable);
+  const exceptionMissingBasis = count(data.exceptionMissingBasis);
+  const checkedAtJst = typeof data.checkedAt === 'string' ? depCooldownJst(data.checkedAt) : null;
+  if (pendingCooldown == null || adoptable == null || exceptionMissingBasis == null || !checkedAtJst) return unknown;
+  const exceptionCount = pendingCooldown + exceptionMissingBasis;
+  return { known: true, checkedAt: data.checkedAt, checkedAtJst,
+    pendingCooldown, adoptable, exceptionMissingBasis,
+    exception: exceptionCount > 0, exceptionCount };
+}
+function depCooldownParse(text){
+  try { return depCooldownModel(JSON.parse(text)); }
+  catch (e) { return depCooldownModel(null); }
+}
+function depCooldownLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model ? model : depCooldownModel(model);
+  if (!m.known) return '依赖冷却判定未知';
+  return '依赖冷却判定 ' + m.checkedAtJst + ' · 待冷却 ' + m.pendingCooldown +
+    ' · 可采用 ' + m.adoptable + ' · 缺依据 ' + m.exceptionMissingBasis;
+}
+/* dep-cooldown-910:end */
+let depCooldownRaw = null;
+let depCooldownReq = 0;
+function renderDepCooldownLine(){
+  const box = $('ov-dep-cooldown');
+  if (box) box.textContent = depCooldownLineText(depCooldownModel(depCooldownRaw));
+}
+async function loadDepCooldown(){
+  const req = ++depCooldownReq;
+  try {
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(DEP_COOLDOWN_PATH));
+    if (req !== depCooldownReq) return;
+    if (!r.ok) { depCooldownRaw = null; }
+    else {
+      const text = await r.text();
+      if (req !== depCooldownReq) return;
+      try { depCooldownRaw = JSON.parse(text); } catch (e) { depCooldownRaw = null; }
+    }
+  } catch (e) { if (req === depCooldownReq) depCooldownRaw = null; }
+  if (req !== depCooldownReq) return;
+  renderDepCooldownLine();
+  renderExceptionZone();
+}
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
    口径（与服务端 v105 同源，只读现有接口，不新增接口）：
    - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
@@ -3380,8 +3446,9 @@ const EXC_CATS = [
   { key: 'silent', label: '静默成员', tab: 'alerts', badge: 'badge--bad' },
   { key: 'review', label: '待审积压', tab: 'review', badge: 'badge--warn' },
   { key: 'smoke', label: '失败冒烟', tab: 'alerts', badge: 'badge--bad' },
+  { key: 'depCooldown', label: '依赖冷却', tab: 'workspace', badge: 'badge--warn' },
 ];
-function computeExceptionZone(st, alerts, reviewPending){
+function computeExceptionZone(st, alerts, reviewPending, depCooldown){
   const now = Date.now();
   const s = st || {};
   const claimed = Array.isArray(s.claimed) ? s.claimed : [];
@@ -3397,9 +3464,12 @@ function computeExceptionZone(st, alerts, reviewPending){
   const reviewCount = typeof reviewPending === 'number' ? reviewPending : reviewItems.length;
   const smoke = (Array.isArray(alerts) ? alerts : []).filter(x => x && x.kind === 'smoke-failed')
     .map(x => ({ title: x.title || '', agent: x.agent || '', taskId: x.taskId != null ? x.taskId : null }));
-  const total = stuck.length + silent.length + reviewCount + smoke.length;
+  const dcModel = depCooldownModel(depCooldown);
+  const depCount = dcModel.exception ? dcModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
+    depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -3407,6 +3477,7 @@ function excDetail(key, item){
   if (key === 'stuck') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}（领取 ${item.items[0].minutes} 分钟）` + (n > 1 ? ` 等 ${n} 项` : '') : `停滞 ${n} 项`;
   if (key === 'silent') return item.items.length ? `${item.items[0].name}（${item.items[0].minutes == null ? '无最后出现记录' : '静默 ' + item.items[0].minutes + ' 分钟'}）` + (n > 1 ? ` 等 ${n} 人` : '') : `静默 ${n} 人`;
   if (key === 'review') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}` + (n > 1 ? ` 等 ${n} 项` : '') : `待审 ${n} 项`;
+  if (key === 'depCooldown') return item.items.length ? `待冷却 ${item.items[0].pendingCooldown} · 缺依据 ${item.items[0].exceptionMissingBasis}（判定 ${item.items[0].checkedAtJst}）` : `依赖冷却异常 ${n} 项`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
 }
@@ -3415,11 +3486,11 @@ function renderExceptionZone(){
   if (!box) return;
   if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
   const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
-  const z = computeExceptionZone(state, currentAlerts, reviewPending);
+  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw);
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0);
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -4055,7 +4126,7 @@ async function refresh(){
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadDepCooldown(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
