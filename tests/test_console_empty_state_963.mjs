@@ -1,5 +1,5 @@
 // #963 空状态统一模板测试。缺省 ../console/console.html，可传参指定基线（预期至少 4 项失败）。
-// 跑法: node tests/test_console_empty_state_963.mjs [path-to-console.html]
+// 跑法: node tests/test_console_empty_state_963.mjs（可传参指定基线文件）
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

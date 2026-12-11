@@ -332,6 +332,75 @@ def _html_token_false_positive(text, m):
     return re.search(r"/\s*$", text[:m.start()]) is not None
 
 
+# 占位符口径（#957/#960 两例）：测试注释里写方括号占位符形式的
+# console 路径（如 [console-vNN.html]、[path/to/console-vNN.html]），
+# 那是给读者看的路径形状示例、不是真实夹具引用，旧预检却把其中的
+# .html 词当缺失夹具、全套未启动。口径：只忽略明显占位写法——
+# 方括号/尖括号/花括号包裹的路径、含 path-to（或 path_to）字样的
+# 占位名、引号串本身带方括号的写法；注释头注点名的真实夹具实名
+# （如 console-v80.html 这类带版本号的实名，未被占位括号包裹、
+# 不含 path-to）照旧认，不得一刀切忽略注释导致真缺失漏报。
+_PLACEHOLDER_MARKERS = ("path-to", "path_to")
+_PLACEHOLDER_PAIRS = (("[", "]"), ("<", ">"), ("{", "}"))
+
+
+def _is_placeholder_name(name):
+    """文件名本身是否为占位名（含 path-to/path_to 字样）。"""
+    lowered = name.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
+
+def _is_placeholder_reference(raw):
+    """引号串是否为占位写法：含 path-to 字样，或串内带方括号
+    （如 "[console-vNN.html]"、"../[server-vNN.mjs]"）。真实路径
+    字面量不含方括号，故不误伤；候选数组的方括号在引号外，不受
+    影响。"""
+    if _is_placeholder_name(raw):
+        return True
+    return "[" in raw or "]" in raw
+
+
+def _html_token_is_placeholder(text, m):
+    """注释行里的 .html 词是否为占位写法（#957/#960）。
+
+    两类不算引用：①词名含 path-to/path_to 字样（如
+    path-to-console-vNN.html）；②词被方括号/尖括号/花括号包裹
+    （如 [console-vNN.html]、[path/to/console-vNN.html]、
+    <console-vNN.html>）——包裹判定看词前最近的开括号与词后
+    最近的闭括号，中间不得再有同类括号。头注点名的真实实名
+    不在任何占位括号内，照旧认。
+    """
+    if _is_placeholder_name(m.group(0)):
+        return True
+    # 词前路径段含 path-to（如 path-to/console-vNN.html）：词前
+    # 紧邻的路径段是占位段，整串是占位路径形状。
+    before = text[:m.start()]
+    if re.search(r"path[-_]to/\s*$", before, re.IGNORECASE):
+        return True
+    after = text[m.end():]
+    for open_ch, close_ch in _PLACEHOLDER_PAIRS:
+        open_at = before.rfind(open_ch)
+        if open_at < 0:
+            continue
+        if close_ch in before[open_at:]:
+            continue
+        close_at = after.find(close_ch)
+        if close_at < 0:
+            continue
+        if open_ch in after[:close_at]:
+            continue
+        return True
+    return False
+
+
+def _ref_line_text(line):
+    """引用行原文（去首尾空白，截断到合理长度），供拦截时定位。"""
+    text = line.strip()
+    if len(text) > 160:
+        text = text[:157] + "..."
+    return text
+
+
 def _html_array_groups(line):
     """同一行里 .html 数组字面量的候选组（任务 #726）。
 
@@ -347,6 +416,8 @@ def _html_array_groups(line):
         for q in _QUOTED_STRING.finditer(m.group(1)):
             raw = q.group(1)
             if "${" in raw or raw.startswith(("http://", "https://")):
+                continue
+            if _is_placeholder_reference(raw):
                 continue
             if "/" in raw.replace("\\", "/"):
                 continue
@@ -491,6 +562,8 @@ def collect_fixture_references(root):
                     if "${" in raw or raw.startswith(("http://",
                                                       "https://")):
                         continue
+                    if _is_placeholder_reference(raw):
+                        continue
                     basename = _fixture_basename(raw)
                     if basename is None:
                         continue
@@ -502,7 +575,8 @@ def collect_fixture_references(root):
                         continue
                     seen.add(key)
                     refs.append({"test_file": rel, "line": lineno,
-                                 "reference": raw, "basename": basename})
+                                 "reference": raw, "basename": basename,
+                                 "line_text": _ref_line_text(line)})
             # —— 任务 #719：.html 夹具第二遍 ——
             # 任务 #726：多行候选数组（如 resolveUiSource 里
             # for (const cand of [ path.join(.., "console-v82.html"),
@@ -520,6 +594,10 @@ def collect_fixture_references(root):
                     for m in _HTML_TOKEN.finditer(text):
                         if _html_token_false_positive(text, m):
                             continue
+                        if _html_token_is_placeholder(text, m):
+                            # #957/#960：方括号占位符/path-to 占位名
+                            # 只是路径形状示例，不是夹具引用。
+                            continue
                         basename = m.group(0)
                         key = (rel, "html:" + basename)
                         if key in seen:
@@ -527,7 +605,8 @@ def collect_fixture_references(root):
                         seen.add(key)
                         ref = {"test_file": rel, "line": lineno,
                                "reference": basename,
-                               "basename": basename}
+                               "basename": basename,
+                               "line_text": _ref_line_text(line)}
                         refs.append(ref)
                         html_ref_by_key[key] = ref
                     continue
@@ -557,6 +636,8 @@ def collect_fixture_references(root):
                     if "${" in raw or raw.startswith(("http://",
                                                       "https://")):
                         continue
+                    if _is_placeholder_reference(raw):
+                        continue
                     basename = _html_basename(raw)
                     if basename is None:
                         continue
@@ -580,7 +661,8 @@ def collect_fixture_references(root):
                         continue
                     seen.add(key)
                     ref = {"test_file": rel, "line": lineno,
-                           "reference": raw, "basename": basename}
+                           "reference": raw, "basename": basename,
+                           "line_text": _ref_line_text(line)}
                     if alt is not None:
                         ref["alt_group"] = alt
                     refs.append(ref)
@@ -650,22 +732,28 @@ def check_fixtures(root):
         if resolved is None:
             if len(members) == 1:
                 ref = members[0]
-                message = ("缺失夹具文件 %s（被 %s 第 %d 行引用）"
+                message = ("缺失夹具文件 %s（被 %s 第 %d 行引用：%s）"
                            % (ref["basename"], ref["test_file"],
-                              ref["line"]))
+                              ref["line"],
+                              ref.get("line_text", "")))
             else:
                 rendered = "、".join(
-                    "%s（第 %d 行）" % (m["basename"], m["line"])
+                    "%s（第 %d 行：%s）"
+                    % (m["basename"], m["line"],
+                       m.get("line_text", ""))
                     for m in members)
                 message = ("缺失夹具文件：候选 %s 均不存在"
                            "（被 %s 引用）" % (rendered, test_file))
             problems.append({
                 "kind": "missing",
                 "test_file": test_file, "line": members[0]["line"],
+                "line_text": members[0].get("line_text", ""),
                 "reference": members[0]["reference"],
                 "candidates": [{"reference": m["reference"],
                                 "basename": m["basename"],
-                                "line": m["line"]} for m in members],
+                                "line": m["line"],
+                                "line_text": m.get("line_text", "")}
+                               for m in members],
                 "message": message})
             continue
         if len(members) == 1:
@@ -676,9 +764,11 @@ def check_fixtures(root):
                 problems.append({
                     "kind": "baseline_mismatch",
                     "test_file": ref["test_file"], "line": ref["line"],
+                    "line_text": ref.get("line_text", ""),
                     "reference": ref["reference"],
-                    "message": ("%s（被 %s 第 %d 行引用）"
-                                % (detail, ref["test_file"], ref["line"]))})
+                    "message": ("%s（被 %s 第 %d 行引用：%s）"
+                                % (detail, ref["test_file"], ref["line"],
+                                   ref.get("line_text", "")))})
     return problems
 
 

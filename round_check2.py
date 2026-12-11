@@ -22,10 +22,13 @@
      为 false 时判 FAIL 并写明 auto_reassign.json 的 mtime（服务端随
      enabled 一并返回的 mtime 字段）；为 true 时 PASS
 
-只读不写，不派任务、不发邮件、不改任何文件。
+十项判定只读；另把③三服务耗时自动落账到 probe-history.jsonl
+（与脚本同目录，$PROBE_HISTORY_FILE 可覆盖，--no-probe-history 关闭），
+并在输出末尾加一行 24 小时 p95/抖动汇总（复用 probe_history_stats 口径）。
+落账失败只在汇总行注明，不改十项判定与退出码。不派任务、不发邮件。
 
 用法：
-    round_check2.py [--json] [--timeout 30]
+    round_check2.py [--json] [--timeout 30] [--no-probe-history]
                     [--usage-file console/usage.json]
                     [--bus-url http://100.126.115.63:8377]
                     [--console-url http://100.126.115.63:8380]
@@ -52,6 +55,7 @@ A7A 服务状态走 SSH（与 a7a.sh 同款，不写密码，用默认密钥）�
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import socket
@@ -462,6 +466,7 @@ class Checker:
         self._review = None
         self._auto_reassign = None
         self._bus_tasks = None
+        self.probe_results = []  # ③三服务 (service, ms, ok)，供落账
 
     def bus_headers(self):
         return {"x-bus-key": self.key, "x-agent-token": self.token}
@@ -586,6 +591,7 @@ class Checker:
             detail[f"{name}_port"] = f"{port}:{'open' if listening else 'closed'}"
             detail[f"{name}_http"] = status
             detail[f"{name}_ms"] = ms
+            self.probe_results.append((name, ms, bool(listening and http_ok)))
             if not listening or not http_ok:
                 ok = False
         detail.update(self._ssh_service_status())
@@ -871,6 +877,167 @@ def _has_console_replacement(by_id, task_id, failed_at):
     return False
 
 
+# ---------------------------------------------------------------------------
+# 探针历史自动落账（任务 #966）：③三服务耗时 append 到 JSONL + 24h 汇总。
+# 行格式与 probe_history_stats.py 完全一致；统计优先复用该模块的
+# load_history/compute_stats（同目录可导入时），不可导入时用等价口径
+# （type-7 分位、成功笔数 <5 标 insufficient、ok=false 不计入分位）。
+# 本件边界：只做自动落账与轮检输出汇总；控制台总览抖动行因历史文件
+# 在总管机、控制台在 A7A，数据路径未定，不在本件做前端显示。
+# ---------------------------------------------------------------------------
+PROBE_SERVICES = ("ghostbus", "fleet-ws", "fleet-console")
+PROBE_HISTORY_ENV = "PROBE_HISTORY_FILE"
+PROBE_HISTORY_DEFAULT_NAME = "probe-history.jsonl"
+
+
+def probe_history_path(env=None):
+    env = os.environ if env is None else env
+    override = env.get(PROBE_HISTORY_ENV)
+    if override:
+        return override
+    return os.path.join(HERE, PROBE_HISTORY_DEFAULT_NAME)
+
+
+def _probe_ms(value):
+    try:
+        ms = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(ms) or ms < 0:
+        return 0.0
+    return ms
+
+
+def append_probe_history(results, path=None, now=None):
+    """把 [(service, ms, ok), ...] 追加写 JSONL。返回 (成功, 错误串或None)。"""
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    lines = []
+    for service, ms, ok in results:
+        if service not in PROBE_SERVICES:
+            continue
+        lines.append(json.dumps(
+            {"ts": now.isoformat(), "service": service,
+             "ms": _probe_ms(ms), "ok": bool(ok)}, ensure_ascii=False))
+    if not lines:
+        return False, "no probe results"
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError as e:
+        return False, f"{type(e).__name__}: {e}"
+    return True, None
+
+
+def _fallback_stats(rows, now, hours=24):
+    start = now - timedelta(hours=hours)
+    services = {}
+    for name in PROBE_SERVICES:
+        mine = [r for r in rows if start <= r[0] <= now and r[1] == name]
+        ok_ms = sorted(r[2] for r in mine if r[3])
+        entry = {"count": len(mine), "ok_count": len(ok_ms),
+                 "p95_ms": None, "jitter_ms": None,
+                 "status": "insufficient"}
+        if len(ok_ms) >= 5:
+            def pct(p):
+                if len(ok_ms) == 1:
+                    return float(ok_ms[0])
+                rank = p / 100.0 * (len(ok_ms) - 1)
+                lo, hi = math.floor(rank), math.ceil(rank)
+                if lo == hi:
+                    return float(ok_ms[int(rank)])
+                frac = rank - lo
+                return ok_ms[lo] * (1 - frac) + ok_ms[hi] * frac
+            median, p95 = pct(50), pct(95)
+            entry.update(p95_ms=round(p95, 1),
+                         jitter_ms=round(p95 - median, 1), status="ok")
+        services[name] = entry
+    return services
+
+
+def _load_probe_stats(path, now):
+    """返回 services dict；文件缺失/不可读/无有效行返回 None。"""
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import probe_history_stats as phs
+        rows, _bad = phs.load_history(path)
+        if not rows:
+            return None
+        services, _warnings, _n = phs.compute_stats(
+            rows, now, 24, phs.DEFAULT_P95_WARN_MS,
+            phs.DEFAULT_JITTER_WARN_MS)
+        return services
+    except FileNotFoundError:
+        return None
+    except Exception:
+        pass
+    # probe_history_stats 不可导入时等价口径读回（坏行跳过）
+    try:
+        rows = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    ts = datetime.fromisoformat(
+                        str(obj["ts"]).replace("Z", "+00:00"))
+                    if ts.tzinfo is None or obj["service"] not in PROBE_SERVICES:
+                        continue
+                    ms = obj["ms"]
+                    if isinstance(ms, bool) or not isinstance(ms, (int, float)):
+                        continue
+                    if not isinstance(obj["ok"], bool):
+                        continue
+                    rows.append((ts.astimezone(timezone.utc),
+                                 obj["service"], float(ms), obj["ok"]))
+                except Exception:
+                    continue
+        if not rows:
+            return None
+        return _fallback_stats(rows, now)
+    except OSError:
+        return None
+
+
+def probe_history_summary_line(path=None, now=None, append_error=None):
+    """一行 24h 汇总；历史缺失/坏行不报错，显示 unknown。"""
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    suffix = f" append_failed={append_error}" if append_error else ""
+    services = _load_probe_stats(path, now)
+    if services is None:
+        return f"probe-history 24h: unknown (no readable history){suffix}"
+    parts = []
+    for name in PROBE_SERVICES:
+        s = services.get(name) or {}
+        if s.get("status") == "insufficient" or s.get("p95_ms") is None:
+            parts.append(f"{name} count={s.get('count', 0)} insufficient")
+        else:
+            parts.append(
+                f"{name} count={s.get('count', 0)} "
+                f"p95={s['p95_ms']:.1f}ms jitter={s['jitter_ms']:.1f}ms")
+    return "probe-history 24h: " + "; ".join(parts) + suffix
+
+
+def record_probe_history(results, path=None, now=None):
+    """落账并生成汇总行。返回 (落账成功, 汇总行)；永不抛异常。"""
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    try:
+        ok, err = append_probe_history(results, path=path, now=now)
+    except Exception as e:  # 落账不得让轮检变红或崩
+        ok, err = False, f"{type(e).__name__}: {e}"
+    try:
+        line = probe_history_summary_line(
+            path=path, now=now, append_error=None if ok else err)
+    except Exception as e:
+        line = f"probe-history 24h: unknown append_failed={err or e}"
+    return ok, line
+
+
 CHECKS = [
     ("①", "中转 headSeq 与事件", "check_bus"),
     ("②", "中转任务计数", "check_tasks"),
@@ -930,6 +1097,10 @@ def main(argv):
     ap.add_argument("--bus-url", default=DEFAULT_BUS_URL)
     ap.add_argument("--console-url", default=DEFAULT_CONSOLE_URL)
     ap.add_argument("--fleet-ws-url", default=DEFAULT_FLEET_WS_URL)
+    ap.add_argument("--no-probe-history", action="store_true",
+                    help="关闭③三服务耗时自动落账与 24h 汇总行"
+                         "（缺省落账到脚本同目录 probe-history.jsonl，"
+                         "或 $PROBE_HISTORY_FILE 指定路径）")
     args = ap.parse_args(argv)
 
     try:
@@ -946,10 +1117,17 @@ def main(argv):
                       args.bus_url, args.console_url, args.fleet_ws_url,
                       key, token, ws_token, usage_file=args.usage_file)
     results = run_all(checker)
+    probe_line = None
+    probe_appended = None
+    if not args.no_probe_history:
+        probe_appended, probe_line = record_probe_history(
+            checker.probe_results)
     passed = sum(1 for r in results if r["ok"])
     report = {"tool": "round_check2.py", "passed": passed,
               "total": len(results),
-              "ok": passed == len(results), "checks": results}
+              "ok": passed == len(results), "checks": results,
+              "probe_history_appended": probe_appended,
+              "probe_history_summary": probe_line}
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -961,6 +1139,8 @@ def main(argv):
         print(f"round_check2: {'PASS' if passed == len(results) else 'FAIL'} "
               f"{passed}/{len(results)}"
               + (f" fail={','.join(failed)}" if failed else ""))
+        if probe_line:
+            print(probe_line)
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
 
 

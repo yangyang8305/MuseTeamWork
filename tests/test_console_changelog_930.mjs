@@ -49,8 +49,14 @@ function extractPure() {
   const tb = html.indexOf("const jst = ");
   if (ta < 0 || tb < 0 || tb <= ta) return null;
   const timeHelpers = html.slice(ta, tb);
+  // #963 空状态统一模板后 changelogEmptyHtml 改走 emptyStateHtml，
+  // 沙箱同样抽取页面真实函数（不打桩）。
+  const ea = html.indexOf("function emptyStateHtml(");
+  const eb = html.indexOf("/* #850", ea);
+  if (ea < 0 || eb < 0 || eb <= ea) return null;
+  const emptyHelper = html.slice(ea, eb);
   return new Function("esc", "jst",
-    timeHelpers + html.slice(a, b) +
+    timeHelpers + emptyHelper + html.slice(a, b) +
     "\nreturn { changelogEntries, changelogHashUrl, changelogGroups," +
     " changelogMetaText, changelogHtml, changelogTimeText };")(esc, jst);
 }
