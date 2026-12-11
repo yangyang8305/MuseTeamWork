@@ -651,6 +651,10 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .drawer-head{padding:18px 20px}
 .drawer-head .t{font-size:15.5px;font-weight:650}
 .drawer-body{padding:20px}
+/* #957 任务详情一键复制引用：按钮沿用 .btn 三态与焦点环；行可换行，390 窄屏不溢出、不遮挡标题与关闭按钮；提示用语义色 --ok-ink，不新增色值 */
+.copy-ref-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.copy-ref-msg{color:var(--ok-ink);font-size:13px}
+.copy-ref-text{flex:1 1 220px;min-width:0}
 .empty-state{padding:44px 24px;text-align:center}
 .empty-state__title{font-size:15px;font-weight:650;margin:10px 0 6px}
 .empty-state__text{color:var(--text-2);font-size:13.5px}
@@ -2064,6 +2068,25 @@ function commentsHtml(comments){
   if (!list.length) return '<span class="text-dim">暂无留言</span>';
   return list.map(c => `<div class="line-item"><span class="text-dim">${jst(c.at)}</span> <strong>${esc(c.by)}</strong>：<span class="body-text is-open">${esc(c.body)}</span></div>`).join('');
 }
+/* #957 任务详情一键复制引用：纯文本「#任务号 标题（状态，成员）」，状态/成员取记录原值，标题原样保留 */
+function taskCopyRefText(t){
+  return `#${t.id} ${t.title}（${t.status}，${t.assignee ?? t.claimedBy ?? ''}）`;
+}
+async function copyTaskRef(t){
+  const text = taskCopyRefText(t);
+  const msg = $('task-copy-ref-msg');
+  const box = $('task-copy-ref-text');
+  const fallback = () => {
+    if (box) { box.hidden = false; box.value = text; box.focus(); box.select(); }
+    if (msg) msg.textContent = '已选中引用文本，请手动复制';
+  };
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+    if (box) box.hidden = true;
+    if (msg) msg.textContent = '引用已复制';
+  } catch (e) { fallback(); }
+}
 async function showTask(id){
   openDrawer('任务 #' + id, '<span class="text-dim">读取中…</span>');
   try {
@@ -2085,10 +2108,11 @@ async function showTask(id){
     const msgHtml = t.messages.length ? t.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     const cmtList = Array.isArray(t.comments) ? t.comments : [];
     const cmtHtml = commentsHtml(cmtList);
-    $('drawer-body').innerHTML = `<div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
+    $('drawer-body').innerHTML = `<div class="copy-ref-row"><button type="button" class="btn" id="task-copy-ref">复制引用</button><span class="copy-ref-msg" id="task-copy-ref-msg" role="status" aria-live="polite"></span><input type="text" class="copy-ref-text" id="task-copy-ref-text" readonly hidden aria-label="任务引用文本"></div><div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
       <h3 class="sub-title">事件时间线（${t.events.length} 条）</h3>${evHtml}
       <h3 class="sub-title">相关消息（${t.messages.length} 条）</h3>${msgHtml}
       <h3 class="sub-title">留言（${cmtList.length} 条）</h3>${cmtHtml}`;
+    $('task-copy-ref').onclick = () => copyTaskRef(t);
   } catch (e) { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
 }
 

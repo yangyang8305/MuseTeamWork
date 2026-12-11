@@ -29,7 +29,13 @@ function chartSandbox(fetchImpl) {
   const start = HTML.indexOf("const CHART_COLORS");
   const end = HTML.indexOf("/* ---------- 报表导出");
   assert.ok(start >= 0 && end > start, "找不到曲线代码段");
-  const code = HTML.slice(start, end);
+  // #958：#951 后曲线段轴刻度/采样说明改走 fmtTimeAbs，该 helper
+  // 定义在曲线段之前；沙箱须带上页面真实的 fmtTimeAbs/fmtTimeRel/
+  // timeHtml 一组（抽取而非桩）。断言口径不变。
+  const ta = HTML.indexOf("const fmtTimeAbs = ");
+  const tb = HTML.indexOf("const jst = ");
+  assert.ok(ta >= 0 && tb > ta, "找不到 #951 时间 helper 组");
+  const code = HTML.slice(ta, tb) + HTML.slice(start, end);
   const els = {};
   const mkCanvas = (w) => ({
     clientWidth: w, clientHeight: 220, width: 0, height: 0, style: {},

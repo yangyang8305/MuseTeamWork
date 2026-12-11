@@ -5,7 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] ? path.resolve(process.argv[2]) : path.join(here, '..', 'console.html');
+// 缺省被测路径（#958）：优先仓库 ../console/console.html 现行版，无
+// console/ 时回落同级交付布局 ../console.html；argv 覆盖保留。
+// 依据：#949 缺省路径守卫——仓库根裸名 console.html 是旧副本会遮蔽
+// 现行版（tests-stubs 本件 8 红与守卫 1 红同源），仿 #949 既有写法。
+const consoleHtmlPath = path.join(here, '..', 'console', 'console.html');
+const siblingHtmlPath = path.join(here, '..', 'console.html');
+const target = process.argv[2] ? path.resolve(process.argv[2])
+  : (fs.existsSync(consoleHtmlPath) ? consoleHtmlPath : siblingHtmlPath);
 const html = fs.readFileSync(target, 'utf8');
 
 function rule(selector) {

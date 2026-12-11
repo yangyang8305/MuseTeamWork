@@ -42,8 +42,15 @@ function extractPure() {
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const jst = (iso) => (iso ? String(iso) : "—");
+  // #958：#951 时间显示统一后 changelogTimeText 改走 timeHtml，
+  // 纯函数块不再自带时间格式化；沙箱须带上页面真实的
+  // fmtTimeAbs/fmtTimeRel/timeHtml 一组（抽取而非桩，避免测假实现）。
+  const ta = html.indexOf("const fmtTimeAbs = ");
+  const tb = html.indexOf("const jst = ");
+  if (ta < 0 || tb < 0 || tb <= ta) return null;
+  const timeHelpers = html.slice(ta, tb);
   return new Function("esc", "jst",
-    html.slice(a, b) +
+    timeHelpers + html.slice(a, b) +
     "\nreturn { changelogEntries, changelogHashUrl, changelogGroups," +
     " changelogMetaText, changelogHtml, changelogTimeText };")(esc, jst);
 }
@@ -95,7 +102,11 @@ test("哈希链接到 GitHub commit 且新窗口打开，标题转义", () => {
   const out = pure.changelogHtml(SAMPLE);
   assert.ok(out.includes('target="_blank" rel="noopener noreferrer"'));
   assert.ok(out.includes("最新 &lt;b&gt;提交&lt;/b&gt;"));
-  assert.ok(out.includes("22:03 JST"));
+  // #958 期望更新（依据 #951 规格）：列表时间改相对显示、title 悬停
+  // 完整绝对时间（Asia/Tokyo），不再是旧的「22:03 JST」常显文本；
+  // 样本 timeJst 为 +09:00，绝对时间即 2026-12-11 22:03:43。
+  assert.ok(out.includes('class="time-rel" title="2026-12-11 22:03:43"'),
+    "changelog 时间应为相对显示＋title 绝对时间");
   assert.ok(out.includes("2026-12-11"));
 });
 

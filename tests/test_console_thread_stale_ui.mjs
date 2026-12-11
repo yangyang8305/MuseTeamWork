@@ -50,12 +50,35 @@ function extractConst(src, name) {
   return line || null;
 }
 
-const FN_NAMES = ["staleHoursSince", "staleThreadMark", "alertRowHtml", "renderChannelThreads"];
-const CONST_NAMES = ["esc", "jst", "fmtTs"];
+// #958：#951 时间显示统一后 jst/fmtTs 改走 timeHtml（fmtTimeAbs/
+// fmtTimeRel/timeHtml 一组多行 const），alertRowHtml 另依赖
+// alertKindLabel（#954 前后告警 kind 中文标签）与 alertLevelHtml
+// （#954 等级呈现）及 ALERT_KIND_ZH；抽取清单须随被测代码补齐，
+// 断言口径不变（仍查 thread-stale 文案与 warning「注意」）。
+const FN_NAMES = ["staleHoursSince", "staleThreadMark", "alertKindLabel",
+  "alertLevelHtml", "alertRowHtml", "renderChannelThreads"];
+const CONST_NAMES = ["esc"];
+function extractTimeHelpers(src) {
+  const a = src.indexOf("const fmtTimeAbs = ");
+  const b = src.indexOf("const fmtTs = ");
+  if (a < 0 || b < 0 || b <= a) return null;
+  const end = src.indexOf("\n", b);
+  return src.slice(a, end < 0 ? undefined : end);
+}
+function extractAlertKindZh(src) {
+  const a = src.indexOf("const ALERT_KIND_ZH = ");
+  if (a < 0) return null;
+  const end = src.indexOf("};", a);
+  return end < 0 ? null : src.slice(a, end + 2);
+}
 const fnParts = FN_NAMES.map((n) => extractFn(script, n));
 const constParts = CONST_NAMES.map((n) => extractConst(script, n));
+const timeHelpers = extractTimeHelpers(script);
+const alertKindZh = extractAlertKindZh(script);
 assert.ok(fnParts.every(Boolean), "待测函数均可抽出：" + FN_NAMES.filter((n, i) => !fnParts[i]).join("、"));
 assert.ok(constParts.every(Boolean), "待测常量均可抽出");
+assert.ok(timeHelpers, "#951 时间 helper 组（fmtTimeAbs..fmtTs）可抽出");
+assert.ok(alertKindZh, "ALERT_KIND_ZH 可抽出");
 
 // 沙箱：$ 桩只服务 ch-threads 盒子；chThreads / chThreadId 为 renderChannelThreads 的全局量。
 function build() {
@@ -68,6 +91,8 @@ function build() {
   const $ = (id) => (id === "ch-threads" ? box : { innerHTML: "", querySelectorAll() { return []; } });
   const factory = new Function("$", "box", [
     ...constParts,
+    timeHelpers,
+    alertKindZh,
     ...fnParts,
     "let chThreads = [];",
     "let chThreadId = null;",
