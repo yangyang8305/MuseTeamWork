@@ -4544,3 +4544,17 @@
 - 中转与 A7A 三服务 active，控制台 html v128；轮末 round_check2 9/10（⑤总管用量 critical），任务总数 950（done 857、cancelled 93、open 0），待审 pending 0。
 - 遗留：写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、boot-tunnel-check.sh 代理残留 1 红、tests-stubs 剩余红（v127 波及）下轮复测、fleet-ws 源文件 404 核查；当日考察轮待 13:00 后首轮接任；UI 当日还差 5 项。
 - 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-12 01:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh PASS，round_check2 9/10（⑤总管用量 84% critical，预期内）；headSeq 8516，任务总数 950（done 857、cancelled 93、open 0），待审 pending 0，控制台 seq 与中转一致。两号心跳 3–4 分钟前守听中，用量 worker-01 75%/worker-02 68% 低于 95% 停派线。当日计数轮初：UI 1/6、测试 2、其余 0。交付清单审计：v173 各项有证据，v106 视觉/代码审查补派仍未补（如实记），本轮写 v174。
+- 本轮新派 3 件，2 件本轮完成验收过审（评审 200），1 件进行中下轮验收：
+  - #951 → worker-01 UI（当日 UI 第 2 项）：控制台时间显示统一（相对时间＋悬停 title 绝对时间），基线 v128（313397 字节 sha 806688e7… 核对通过）。交付 313546 字节 sha 0472004e… 与报告一致；统一函数 fmtTimeAbs/fmtTimeRel/timeHtml，jst/ago/fmtTs 委托收敛，审计/租约到期/静默截止绝对常显保留并说明理由；新测试总管独立复跑 26/26、v128 基线 5/26；改前/改后总览与看板 1600、改后总览 390 四张截图总管逐张亲看——改后成员卡只显相对时间、看板派发/领取相对、完成日期式、租约绝对常显，390 无溢出。总管部署现网 v129（备份 console.html.bak-v128，现网 sha 与交付一致），仓库 console/console.html、console-v129.html、tests/test_console_time_unify_951.mjs 入库，共享区 console-v129.html.b64 已放。PRODUCT.md 该项划 [x]。
+  - #953 → worker-02 冒烟 20261212b：源 34 字节 sha 4832dfe9…，中转 .b64 与 fleet-ws 原始名双路一致；回写 51 字节 sha 5f0d1766… 总管取回逐字一致，过审。#950 的 fleet-ws 源 404 未复现，根因定位：总管机跑 ws-file.py 只找成员名密钥（bus-key.txt）put 未落。
+  - #952 → worker-02 测试（进行中，下轮验收）：修 boot-tunnel-check.sh 代理残留红＋v127 波及红逐件定位（usage_member_paging_660 面板高、rate_limit_904 U1 routes=31、overview_fold、auto_reassign、test_385）。
+- 新功能提案并本轮闭合（总管直改，总管机环境成员无法验证）：共享区工具密钥文件名回落与缺失显式报错——ws-file.py 密钥读取双名回落（成员名优先、总管名 relay-key.txt/chovy-agent-token.txt 回落），全缺失抛错列路径且不发请求；新测试 tests/test_ws_file_secret_fallback.py 5/5；总管机实跑 ws-file.py get 冒烟源成功。已写进 PRODUCT.md 新功能队列并划 [x]。
+- 全套测试（work/suite-0149.log，跑在 v129 部署前）：Python 1238/1239（1 红 boot-tunnel 代理残留，#952 在修；含本轮新测试 5 项计入）、node-verify 408/408、tests-stubs 884/898（13 红 1 跳过：#948 文件列测试 8 条、test_385、overview_fold、rate_limit_904、thread-stale 告警、缺省路径守卫 1 条，属 #952 逐件定位范围，下轮验收确认）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。未全绿，如实记。
+- 当日类别计数（2026-12-12，轮末）：UI 2/6（＋#951）、功能 1（密钥回落）、可靠性与缺陷 0、测试 3（＋#953 冒烟，#952 完成后再计）、性能 0、安全与权限 0、文档与接入 0。
+- 用量：总管 84%（过 80% 告警线，95% 停派线未到，12-13 14:06 重置）、worker-01 75%、worker-02 68%。
+- 中转与 A7A 三服务 active，控制台 html v129；轮末 round_check2 9/10（⑤总管用量 critical），headSeq 8541，任务总数 953（done 859、cancelled 93、open 1 为 #952），待审 pending 0。
+- 遗留：写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、#952 待验收（boot-tunnel 代理红＋tests-stubs 13 红）；当日考察轮待 13:00 后首轮接任；UI 当日还差 4 项。工作区另有主对话遗留未提交改动（console/server.mjs、usage.json、旧截图删除等），本轮未动未提交。
+- 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

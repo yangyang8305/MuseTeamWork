@@ -39,12 +39,34 @@ _KEY = None
 _TOKEN = None
 
 
+_KEY_NAMES = ("bus-key.txt", "relay-key.txt")
+_TOKEN_NAMES = ("worker-token.txt", "chovy-agent-token.txt")
+
+
+def _read_first(names):
+    """Read the first existing secret file among names.
+
+    Member machines store bus-key.txt / worker-token.txt; the coordinator
+    machine stores relay-key.txt / chovy-agent-token.txt. Trying only the
+    member names made put fail on the coordinator (file never landed,
+    2026-12-12 00:49/01:49 rounds). Missing everywhere is a loud error
+    listing the paths tried, raised before any request is sent.
+    """
+    tried = [os.path.join(HERE, n) for n in names]
+    for p in tried:
+        if os.path.exists(p):
+            with open(p) as f:
+                return f.read().strip()
+    raise FileNotFoundError(
+        "secret file not found, tried: " + ", ".join(tried))
+
+
 def _secrets():
     """Load bus key / agent token lazily (import must not need them)."""
     global _KEY, _TOKEN
     if _KEY is None:
-        _KEY = open(os.path.join(HERE, "bus-key.txt")).read().strip()
-        _TOKEN = open(os.path.join(HERE, "worker-token.txt")).read().strip()
+        _KEY = _read_first(_KEY_NAMES)
+        _TOKEN = _read_first(_TOKEN_NAMES)
     return _KEY, _TOKEN
 
 

@@ -90,6 +90,7 @@ a[aria-disabled="true"]{cursor:not-allowed}
 .empty-note{color:var(--text-2);padding:12px;border:1px dashed var(--border);border-radius:var(--radius-ctl);background:var(--surface-2)}
 .empty-note p{margin:0 0 8px}
 .text-dim{color:var(--text-2)}
+.time-rel{color:var(--text-2)}
 .text-faint{color:var(--text-3)}
 .text-ok{color:var(--ok-ink)}
 .text-err{color:var(--bad-ink)}
@@ -1148,10 +1149,41 @@ async function apiFetch(url, options){
   updateLockButton();
 })();
 /* __AUTH809_END__ */
-const jst = iso => { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); };
-const ago = iso => { if (!iso) return '—'; const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); if (s < 60) return s + ' 秒前'; if (s < 3600) return Math.floor(s / 60) + ' 分钟前'; return Math.floor(s / 3600) + ' 小时前'; };
+/* #951 时间显示统一：全站时间戳只走 fmtTimeAbs / fmtTimeRel / timeHtml。
+   列表与卡片显示相对时间，title 悬停显示完整绝对时间（Asia/Tokyo）；
+   审计表等需绝对时间常显处传 {absolute:true}，仍由同一函数产出。 */
+const fmtTimeAbs = t => {
+  const ms = typeof t === 'number' ? t : Date.parse(t);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 9 * 3600 * 1000); // Asia/Tokyo 无夏令时，固定 UTC+9
+  const pad = n => String(n).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+    ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
+};
+const fmtTimeRel = (t, nowMs) => {
+  const ms = typeof t === 'number' ? t : Date.parse(t);
+  if (!Number.isFinite(ms)) return '—';
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const diff = now - ms;
+  if (diff < 60 * 1000) return '刚刚'; // 含未来时间（时钟偏差），不显示负数
+  if (diff < 60 * 60 * 1000) return Math.floor(diff / 60000) + ' 分钟前';
+  if (diff < 24 * 3600 * 1000) return Math.floor(diff / 3600000) + ' 小时前';
+  const abs = fmtTimeAbs(ms), today = fmtTimeAbs(now).slice(0, 10);
+  const yesterday = fmtTimeAbs(now - 24 * 3600 * 1000).slice(0, 10);
+  if (abs.slice(0, 10) === yesterday) return '昨天 ' + abs.slice(11, 16);
+  if (abs.slice(0, 4) === today.slice(0, 4)) return abs.slice(5, 16);
+  return abs.slice(0, 10);
+};
+const timeHtml = (t, opts) => {
+  const abs = (t == null || t === '') ? '' : fmtTimeAbs(t);
+  if (!abs) return '—';
+  if (opts && opts.absolute) return '<span class="time-abs" title="' + abs + '">' + abs + '</span>';
+  return '<span class="time-rel" title="' + abs + '">' + fmtTimeRel(t) + '</span>';
+};
+const jst = iso => timeHtml(iso);
+const ago = iso => iso ? fmtTimeRel(iso) : '—';
 const secs = n => n == null ? '—' : (n < 60 ? n + ' 秒' : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒');
-const fmtTs = t => { if (!t) return ''; try { return new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); } catch (e) { return String(t); } };
+const fmtTs = t => t ? timeHtml(t) : '';
 let curDir = '';
 /* #852 工作区浏览器分页与 ETag：每页 200 条（与服务端 limit 缺省一致），
    wsEtag 只对同一目录同一页有效（wsEtagKey），换目录/翻页不带旧 ETag。 */
@@ -1406,7 +1438,7 @@ function renderAgents(){
     const pauseTag = a.dispatchPaused ? '<span class="badge badge--warn">停派中</span>' : '';
     return `<div class="member-card"><div class="member-card__head">${avatarHtml(a.name, a.avatarUrl, 'md')}<span class="member-card__name" data-member="${esc(a.name)}" title="点开看成员详情">${esc(disp)}</span>${sysTag}<span class="badge ${a.present ? 'badge--ok' : 'badge--bad'}">${a.present ? '在岗' : '离线'}</span><span class="badge">${esc(a.role === 'coordinator' ? '总管' : '成员')}</span>${posTag}${pauseTag}</div>
       <div class="text-dim" style="margin-top:8px;font-size:12px">账号：${esc((a.account && a.account.accountName) || '未记录')} · 助手：${esc((a.account && a.account.assistantName) || '未记录')}</div>
-      <div class="member-card__seen" style="margin-top:8px">最近出现 ${ago(a.lastSeenAt)}（${jst(a.lastSeenAt)}）</div>
+      <div class="member-card__seen" style="margin-top:8px">最近出现 ${jst(a.lastSeenAt)}</div>
       <div class="member-card__tasks">${tasks}</div>
       ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
   }).join('');
@@ -1623,7 +1655,7 @@ async function toggleDispatchPause(name, paused){
 function heartbeatTimelineHtml(d){
   const tl = Array.isArray(d.heartbeatTimeline) ? d.heartbeatTimeline : [];
   const gaps = Array.isArray(d.gaps) ? d.gaps : [];
-  const hm = iso => { if (!iso) return '—'; const t = new Date(iso); if (isNaN(t)) return '—'; return t.toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hour12: false }); };
+  const hm = iso => { const a = iso ? fmtTimeAbs(iso) : ''; return a ? a.slice(11, 16) : '—'; }; // 轴刻度 HH:mm，白名单：坐标轴标签非时间戳条目
   const head = '<div class="detail-block detail-block--wide"><h3 class="sub-title">心跳时间线</h3>';
   if (!tl.length) return head + '<span class="text-dim">暂无心跳采样：最近 24 小时内无采样记录。</span></div>';
   const now = Date.now();
@@ -1652,7 +1684,7 @@ function diagnosisSnapshotsHtml(d){
   const shown = snaps.slice(0, 10);
   const rows = shown.map(s => {
     const dl = s.file ? `<a class="diag-snap-row__dl" href="/api/ws/file?path=${encodeURIComponent(s.file)}" target="_blank" rel="noopener">下载</a>` : '';
-    return `<div class="diag-snap-row"><div class="diag-snap-row__head"><span class="diag-snap-row__time">${esc(jst(s.at))}</span><span class="diag-snap-row__meta">任务 #${s.taskId != null ? esc(String(s.taskId)) : '—'} · ${esc(s.trigger || '—')} · 静默 ${s.silentSeconds != null ? esc(String(s.silentSeconds)) + ' 秒' : '—'} · 最后心跳 ${esc(jst(s.lastSeen))}</span>${dl}</div></div>`;
+    return `<div class="diag-snap-row"><div class="diag-snap-row__head"><span class="diag-snap-row__time">${jst(s.at)}</span><span class="diag-snap-row__meta">任务 #${s.taskId != null ? esc(String(s.taskId)) : '—'} · ${esc(s.trigger || '—')} · 静默 ${s.silentSeconds != null ? esc(String(s.silentSeconds)) + ' 秒' : '—'} · 最后心跳 ${jst(s.lastSeen)}</span>${dl}</div></div>`;
   }).join('');
   return head + `<div class="diag-snap-list">${rows}</div>` + (snaps.length > 10 ? `<div class="text-dim" style="margin-top:8px">另有 ${snaps.length - 10} 份快照未列出</div>` : '') + '</div>';
 }
@@ -1729,7 +1761,7 @@ function renderMemberDetail(d, prof, soul){
   if (m.name) avatarCache[m.name] = m.avatarUrl || null;
   $('member-detail').innerHTML =
     `<div class="detail-head">${avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')}<strong style="font-size:16px">${esc(disp)}</strong>${sysTag}<span class="badge ${presentNow ? 'badge--ok' : 'badge--bad'}">${presentNow ? '在岗' : '离线'}</span><span class="badge">${esc(m.role === 'coordinator' ? '总管' : '成员')}</span>${m.position ? `<span class="badge badge--accent">${esc(m.position)}</span>` : ''}${m.dispatchPaused ? '<span class="badge badge--warn">停派中</span>' : ''}</div>` +
-    `<div class="text-dim" style="margin-bottom:12px">最近出现 ${ago(m.lastSeenAt)}（${jst(m.lastSeenAt)}）${duty ? `<br>职责：${esc(duty)}` : ''}</div>` +
+    `<div class="text-dim" style="margin-bottom:12px">最近出现 ${jst(m.lastSeenAt)}${duty ? `<br>职责：${esc(duty)}` : ''}</div>` +
     `<div class="toolbar"><button class="btn" id="dp-toggle">${m.dispatchPaused ? '恢复派活' : '暂停派活'}</button><span id="dp-msg" class="text-dim">${m.dispatchPaused ? '该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。' : '暂停后不再自动改派与手动派发给该成员，成员照常显示。'}</span></div>` +
     accountInfoHtml(m, prof) +
     `<div class="detail-grid">` +
@@ -1865,9 +1897,7 @@ function setBoardHeader(id, label, count, note){
    counts.pendingReview / counts.reviewPending），没有则由 done 的 review
    字段推导（非 approved/rejected 即待审，与已完成列徽标口径一致）。 */
 function boardTokyoDay(ms){
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
-  const v = {}; for (const x of parts) v[x.type] = x.value;
-  return v.year + '-' + v.month + '-' + v.day;
+  return fmtTimeAbs(ms).slice(0, 10);
 }
 function boardNarrativeStats(st, nowMs){
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -1927,7 +1957,7 @@ function renderBoard(){
     setBoardHeader('h-c', '进行中', state.counts.claimed);
     setBoardHeader('h-d', '已完成', state.counts.done, '最近 20');
     $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
-    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + jst(t.claimExpiresAt) : ''}`, undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
+    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + timeHtml(t.claimExpiresAt, {absolute:true}) : ''}`, undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
     $('col-d').innerHTML = state.done.length ? state.done.map(t => {
       const pill = t.review === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.review === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
       return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} <span class="task-dur">排队 ${secs(t.claimSecs)}</span> <span class="task-dur">执行 ${secs(t.workSecs)}</span> ${pill}`, t.result ? '结果：' + esc(t.result) : '');
@@ -2040,7 +2070,7 @@ async function showTask(id){
       ['派发', jst(t.createdAt)],
       ['领取', t.claimedAt ? jst(t.claimedAt) + `（领取耗时 ${secs(t.claimSecs)}）` : '—'],
       ['完成', t.completedAt ? jst(t.completedAt) + `（执行耗时 ${secs(t.workSecs)}）` : '—'],
-      ['租约到期', t.claimExpiresAt ? jst(t.claimExpiresAt) : '—'],
+      ['租约到期', t.claimExpiresAt ? timeHtml(t.claimExpiresAt, {absolute:true}) : '—'],
       ['结果', t.result ? esc(t.result) : '—'],
     ];
     const evHtml = t.events.length ? t.events.map(e => `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(zhSummary(e))}</div>`).join('') : '<span class="text-dim">无事件</span>';
@@ -2093,7 +2123,7 @@ function renderAutoReassign(){
   st.textContent = on ? '已开启' : '已关闭';
   btn.textContent = on ? '关闭自动改派' : '开启自动改派';
   const h = autoReassign.history || [];
-  box.innerHTML = h.length ? h.map(e => `<div class="line-item"><strong>#${esc(e.from ?? '—')} → #${esc(e.to ?? '—')}</strong>${e.toAgent ? ` <span class="text-dim">（改派给 ${esc(e.toAgent)}）</span>` : ''} <span class="text-dim">${esc(e.reason || '')}</span> <span class="text-dim">${esc(fmtTs(e.at))}</span></div>`).join('') : '<span class="text-dim">暂无自动改派记录</span>';
+  box.innerHTML = h.length ? h.map(e => `<div class="line-item"><strong>#${esc(e.from ?? '—')} → #${esc(e.to ?? '—')}</strong>${e.toAgent ? ` <span class="text-dim">（改派给 ${esc(e.toAgent)}）</span>` : ''} <span class="text-dim">${esc(e.reason || '')}</span> <span class="text-dim">${fmtTs(e.at)}</span></div>`).join('') : '<span class="text-dim">暂无自动改派记录</span>';
 }
 async function loadAutoReassign(){
   const my = ++autoReassignReq;
@@ -2478,7 +2508,7 @@ function renderInbox(){
       let prev = null, prevDay = '';
       msgs = '<div class="group-msgs">' + sel.messages.map(m => {
         const t = inboxMsgTime(m);
-        const day = t == null ? '' : new Date(t).toLocaleDateString('zh-CN', { timeZone: 'Asia/Tokyo' });
+        const day = t == null ? '' : fmtTimeAbs(t).slice(0, 10);
         const daySep = day && day !== prevDay ? `<div class="group-day">${esc(day)}</div>` : '';
         if (day) prevDay = day;
         const cont = prev && prev.from === m.from && t != null && inboxMsgTime(prev) != null
@@ -2486,7 +2516,7 @@ function renderInbox(){
         const isUnread = !read.has(Number(m.id));
         const own = m.from === 'console';
         prev = m;
-        return daySep + `<div class="group-msg${cont ? ' is-cont' : ''}${own ? ' is-own' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><div>${cont ? '' : avatarHtml(m.from, m.avatarUrl, 'md')}</div><div>${cont ? '' : `<div class="group-msg-head"><span class="group-msg-name">${esc(groupSenderLabel(m.from))}</span>${urgencyBadge(m)}<span class="group-msg-time">${t == null ? '' : new Date(t).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false, hour: '2-digit', minute: '2-digit' })}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}</div>`}<div class="group-msg-body">${esc(String(m.body || ''))}</div></div></div>`;
+        return daySep + `<div class="group-msg${cont ? ' is-cont' : ''}${own ? ' is-own' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><div>${cont ? '' : avatarHtml(m.from, m.avatarUrl, 'md')}</div><div>${cont ? '' : `<div class="group-msg-head"><span class="group-msg-name">${esc(groupSenderLabel(m.from))}</span>${urgencyBadge(m)}<span class="group-msg-time">${t == null ? '' : timeHtml(t)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}</div>`}<div class="group-msg-body">${esc(String(m.body || ''))}</div></div></div>`;
       }).join('') + '</div>';
     } else {
       /* 重复折叠保留：对时间倒序副本折叠后翻回正序展示（组内正序）。 */
@@ -2929,7 +2959,7 @@ function cleanupPlanHtml(plan){
   if (!sum) return '<span class="text-dim">无计划</span>';
   const rows = sum.cats.map(c =>
     `<tr><td>${esc(c.label)} <span class="text-dim">${esc(c.key)}</span></td><td class="num">${c.count}</td><td>${fmtBytes(c.bytes)} <span class="text-dim">(${c.bytes} 字节)</span></td></tr>`).join('');
-  return `<div class="text-dim" style="margin-bottom:8px">候选总数 ${sum.count} · 总字节 ${fmtBytes(sum.bytes)} (${sum.bytes} 字节) · 生成时间 ${sum.generatedAt ? esc(jst(sum.generatedAt)) : '—'}</div>` +
+  return `<div class="text-dim" style="margin-bottom:8px">候选总数 ${sum.count} · 总字节 ${fmtBytes(sum.bytes)} (${sum.bytes} 字节) · 生成时间 ${sum.generatedAt ? jst(sum.generatedAt) : '—'}</div>` +
     `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th class="num">候选数</th><th>字节</th></tr>${rows}</table></div>`;
 }
 /* cleanup-plan-873:end */
@@ -3055,7 +3085,7 @@ function previewFingerprintHtml(relPath, info){
   const when = info.mtimeMs != null ? jst(new Date(info.mtimeMs).toISOString()) : '—';
   const size = info.size != null ? info.size + ' 字节' : '大小未知';
   return '<div class="text-dim" data-preview-fingerprint="' + esc(relPath) + '">版本指纹 ' + esc(info.etag)
-    + ' · 修改时间 ' + esc(when) + ' · ' + esc(size)
+    + ' · 修改时间 ' + when + ' · ' + esc(size)
     + (changed ? ' <span class="badge">文件已更新（指纹已变化）</span>' : '') + '</div>';
 }
 function previewFingerprintPlaceholder(relPath){
@@ -3445,7 +3475,7 @@ function drawUsageChart(series, cvId, emptyText){
   const X = t => padL + plotW * (t - t0) / (t1 - t0);
   const Y = v => padT + plotH * (1 - Math.min(100, Math.max(0, v)) / 100);
   ctx.fillStyle = '#5f6d7e';
-  const fmt = t => new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const fmt = t => fmtTimeAbs(t).slice(5, 16); // 图表轴刻度 MM-DD HH:mm，白名单：坐标轴标签
   const ticks = 5;
   for (let i = 0; i < ticks; i++) {
     const t = t0 + (t1 - t0) * i / (ticks - 1);
@@ -3489,7 +3519,7 @@ async function loadMemberUsageChart(name){
       return;
     }
     note.textContent = '共 ' + pts.length + ' 个采样点 · 最近采样 ' +
-      new Date(Math.max(...pts.map(p => p.t))).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
+      fmtTimeAbs(Math.max(...pts.map(p => p.t)));
     drawUsageChart(series, 'member-usage-chart');
   } catch (e) {
     if (detailMember !== name) return;
@@ -3516,7 +3546,7 @@ async function loadUsageHistory(){
     }
     if (chartPanel) chartPanel.style.display = '';
     if ($('usage-chart')) $('usage-chart').style.display = '';
-    $('usage-chart-note').textContent = `共 ${total} 个采样点（${names.join('、')}）· 最近采样 ${new Date(Math.max(...names.flatMap(n => series[n].map(p => p.t)))).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false })}`;
+    $('usage-chart-note').textContent = `共 ${total} 个采样点（${names.join('、')}）· 最近采样 ${fmtTimeAbs(Math.max(...names.flatMap(n => series[n].map(p => p.t))))}`;
     drawUsageChart(series);
   } catch (e) {
     const chartPanel = $('usage-chart') ? $('usage-chart').closest('.panel') : null;
@@ -3926,12 +3956,8 @@ function renderOvAlerts(){
 /* dep-cooldown-910:start */
 const DEP_COOLDOWN_PATH = 'dep-cooldown-latest.json';
 function depCooldownJst(iso){
-  const ms = Date.parse(iso);
-  if (!isFinite(ms)) return null;
-  const d = new Date(ms + 9 * 3600 * 1000);
-  const pad = n => String(n).padStart(2, '0');
-  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-    ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + ' JST';
+  const a = typeof iso === 'string' ? fmtTimeAbs(iso) : '';
+  return a ? a + ' JST' : null;
 }
 function depCooldownModel(data){
   const unknown = { known: false, checkedAt: null, checkedAtJst: null,
@@ -3994,12 +4020,8 @@ async function loadDepCooldown(){
 const BOOT_TUNNEL_PATH = 'boot-tunnel-latest.json';
 const BOOT_TUNNEL_SUMMARY_MAX = 120;
 function bootTunnelJst(iso){
-  const ms = Date.parse(iso);
-  if (!isFinite(ms)) return null;
-  const d = new Date(ms + 9 * 3600 * 1000);
-  const pad = n => String(n).padStart(2, '0');
-  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-    ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + ' JST';
+  const a = typeof iso === 'string' ? fmtTimeAbs(iso) : '';
+  return a ? a + ' JST' : null;
 }
 function bootTunnelRedact(summary){
   let out = String(summary == null ? '' : summary);
@@ -4211,7 +4233,7 @@ function alertKindLabel(kind){
     : `<strong>${esc(kind || '')}</strong>`;
 }
 function alertRowHtml(h, lastCell, extraCell){
-  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${esc(fmtTs(h.firstSeen))}</td><td class="text-dim">最后 ${esc(fmtTs(h.lastSeen))}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
+  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${h.level === 'critical' ? '严重' : '注意'}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${fmtTs(h.firstSeen)}</td><td class="text-dim">最后 ${fmtTs(h.lastSeen)}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');
@@ -4222,7 +4244,7 @@ function renderAlertHistory(){
   renderSilKindOptions();
   if (!alertHistory.length) { box.innerHTML = '<span class="text-dim">暂无告警历史</span>'; renderAlertExtras(); return; }
   box.innerHTML = `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
-    alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + esc(fmtTs(h.clearedAt)) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
+    alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + fmtTs(h.clearedAt) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
   renderAlertExtras();
 }
 function fmtDurMs(ms){
@@ -4295,7 +4317,7 @@ function renderSilences(){
   if (!box) return;
   if (silences === null) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
   if (!silences.length) { box.innerHTML = '<span class="text-dim">暂无静默</span>'; return; }
-  box.innerHTML = silences.map((s, i) => `<div class="silence-row"><strong>${esc(s.kind || '')}</strong><span class="text-dim">${esc(s.agent || '全部成员')}</span><span class="text-dim">至 ${esc(fmtTs(s.until))}</span><button class="btn btn--small" data-sil-cancel="${i}">取消</button></div>`).join('');
+  box.innerHTML = silences.map((s, i) => `<div class="silence-row"><strong>${esc(s.kind || '')}</strong><span class="text-dim">${esc(s.agent || '全部成员')}</span><span class="text-dim">至 ${timeHtml(s.until, {absolute:true})}</span><button class="btn btn--small" data-sil-cancel="${i}">取消</button></div>`).join('');
   box.querySelectorAll('[data-sil-cancel]').forEach(el => el.onclick = () => cancelSilence(Number(el.dataset.silCancel)));
 }
 async function loadSilences(){
@@ -4357,7 +4379,7 @@ function renderAuditLog(){
   if (auditLog === null) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
   if (!auditLog.length) { box.innerHTML = '<span class="text-dim">暂无操作审计记录</span>'; return; }
   box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th>操作者</th><th>动作</th><th>对象</th><th>时间</th><th>详情</th></tr>` +
-    auditLog.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${esc(fmtTs(e.at))}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
+    auditLog.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${timeHtml(e.at, {absolute:true})}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
 }
 // 任务 #398：审计加载单次飞行——刷新每 10 秒调一次，旧实现每次调用都
 // 递增 auditReq 并丢弃非最新一次调用的响应；/api/audit 一旦慢于 10 秒，
@@ -4412,7 +4434,7 @@ function diagSnapshotHtml(s){
     ['原任务号', s.taskId != null ? '#' + s.taskId : '—'],
     ['trigger', s.trigger || '—'],
     ['静默时长', s.silentSeconds != null ? secs(s.silentSeconds) : '—'],
-    ['最后出现', s.lastSeen ? jst(s.lastSeen) + '（' + ago(s.lastSeen) + '）' : '—'],
+    ['最后出现', s.lastSeen ? jst(s.lastSeen) : '—'],
     ['改派给', s.to || '—'],
     ['新任务号', s.newTaskId != null ? '#' + s.newTaskId : '—'],
     ['原因', s.reason || '—'],
@@ -4465,8 +4487,7 @@ function changelogDateOf(e){
 }
 function changelogTimeText(e){
   const t = String((e && (e.timeJst || e.time)) || '');
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return t.slice(11, 16) + ' JST';
-  return jst(t || null);
+  return t ? timeHtml(t) : '—';
 }
 function changelogGroups(data){
   const sorted = changelogEntries(data).slice().sort((a, b) =>
@@ -4515,7 +4536,7 @@ function changelogHtml(data){
           '" target="_blank" rel="noopener noreferrer">' + short + '</a>'
         : '<span class="changelog-hash">' + short + '</span>';
       return '<div class="changelog-row"><span class="changelog-time">' +
-        esc(changelogTimeText(e)) + '</span><span class="changelog-title">' +
+        changelogTimeText(e) + '</span><span class="changelog-title">' +
         esc(e.title || '（无标题）') + '</span>' + hashHtml + '</div>';
     }).join('')
   ).join('') + '</div>';
@@ -4865,7 +4886,7 @@ async function refresh(){
     $('top-meta').textContent = `数据序号 ${state.seq}`;
     $('top-meta').title = '中转事件序号，数字在涨说明数据在同步';
     $('dot').style.background = 'var(--ok)';
-    $('clock').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false });
+    $('clock').textContent = '更新于 ' + fmtTimeAbs(Date.now()).slice(11); // 顶栏时钟常显，白名单：当前时刻非时间戳条目
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
