@@ -4362,3 +4362,28 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws（If-Range 版）、fleet-console（html v117 / server v112）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），任务总数 900，待审 pending 0。
 - 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 13:49 轮（当日考察轮）
+- 本轮是当日考察轮（第一个 13:00 JST 之后开始、且当日尚无考察轮记录的轮次）：不写代码、不派开发任务、不部署；轮初遗留验收、待审清理与 round_check 照常；真实冒烟与全套测试不强制（无代码变更）。
+- 交付清单审计：v162 各项均有证据；v106 视觉/代码审查补派仍未补（如实记）。本轮新增 deliveries/v163.md。
+- 轮初 ensure_tunnel.sh PASS（tunnel.py/askpass.sh 恢复，ssh ok）；round_check2 8/10（④总管用量过期 26.88 小时、⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7467，任务总数 900（done 811、cancelled 89、open 0），待审 pending 0，控制台 seq 与中转一致，自动改派 enabled=true。遗留验收：无新完成任务，待审已清零。
+- 考察主题：运维工具新功能（按日轮换：12-09 同类产品功能对照、12-10 界面设计趋势与设计系统、本轮运维工具）。来源 5 组：
+  - Netdata v2.13.0（2026-11-19，https://forum.unchainedstack.org/t/netdata-v2-13-0-per-second-host-monitoring-gains-browser-experience-monitoring-opentelemetry-service-maps-and-a-go-ipmi-collector/966 ；https://whatsnew.fyi/product/netdata/llms.txt）：浏览器体验监控、OTel traces 变服务图表与 service map、合成浏览器测试（Playwright Journeys/Lighthouse）、Anomaly Advisor 扫多指标共现异常、数据分层本地历史。
+  - Netdata v2.12.0（https://winterflow.io/catalog/netdata/releases/v2.12.0/）：诊断证据有界保留、打包可移植归档进 support bundle、离线重放。
+  - Beszel v0.21.2（2026-11-12，https://forum.unchainedstack.org/t/beszel-v0-21-2-12-november-2026-lightweight-server-monitoring-with-docker-stats-history-and-alerts-sign-in-rate-limiting-and-a-round-of-permission-fixes/973 ；https://www.ithub.directory/monitoring-observability/beszel）：登录限速每地址每分钟 10 次、网络监控探响应时间与丢包、待更新包清单、TLS 证书到期告警、agent 令牌默认掩码。
+  - Uptime Kuma 2.5.0（https://selfhostlab.io/uptime-kuma-2-5-0-ntp-monitor-npm-cooldown/）：npm 新版 14 天冷却才采用（防供应链）、检查间隔上限取消、NTP 监控类型。
+  - Healthchecks.io 文档（https://healthchecks.io/docs/）：周期任务 Period+Grace Time 死人开关、Late/Down 两段、Paused 暂停已知问题检查、/start 与 /fail 信号。
+  - Grafana 2026（https://www.businesswire.com/news/home/20261020082945/en/）：Assistant Watchers 学正常模式报偏离、告警自动触发调查——本轮未单独立项（与异常共现扫描同向，先做可落地的扫描脚本）。
+- 新增 10 条进 PRODUCT.md「均衡迭代清单」，查重关键词（死人开关/宽限/维护窗口/异常共现/探针历史/登录限速/依赖冷却/诊断包等）在 PRODUCT.md 均为 0 命中，与已有项的区别已写进条目：
+  - 功能 2：服务依赖关系图、定时任务死人开关登记。
+  - 可靠性与缺陷 3：维护窗口预登记、异常共现时刻扫描、三服务探针响应时间历史与抖动统计。
+  - 性能 1：历史数据分层保留策略核查。
+  - 测试 1：合成巡检脚本化。
+  - 安全与权限 2：控制台写接口尝试限速、依赖更新冷却期清单。
+  - 文档与接入 1：故障诊断包一键导出。
+  每条均写明类别、一句说明、一条可核对的验收标准与来源链接。
+- 当日类别计数（轮末，未变——考察轮不产生完成数）：UI 6/6 达标、功能 6、可靠性与缺陷 4、测试 13、性能 6、安全与权限 2、文档与接入 4。
+- 用量：总管 57%（旧值，过期 26.88 小时）、worker-01 72%、worker-02 65%（08:29 自报）；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v117 / server v112）均 active；任务总数 900，待审 pending 0。
+- 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

@@ -935,6 +935,9 @@
 - [x] 看板叙事摘要（2026-12-10 考察轮新增，来源：uxmagic《Dashboard UI Design Trends 2026》——叙事可视化（narrative visualization）与决策中心布局，https://uxmagic.ai/blog/dashboard-ui-trends-2026）：任务看板页顶加一句当日进展叙事（如“今日完成 9 项，2 件卡住超 30 分钟，待审 0”），由现网数据实时拼出，不写死文案。验收：页顶一句与 /api/state 当日数字逐项对得上；无卡住项时文案相应变化。
   - 2026-12-11 06:49 轮闭合：#876（worker-01）本轮内完成、验收过审并随控制台 v116 上线——交付 260582 字节 sha c3b8312c…，diff +51/-0 只动看板页叙事处；新测试总管独立复跑 26/26、v115 基线 2/24；现网首页 260582 字节含 board-narrative，按 /api/state 复算叙事为「今日已完成至少 20 件，无卡住项，3 件待审」（done 最近 20 件全为今日完成、待审 3），与页面口径一致。功能类计数＋1。
 
+- [ ] 服务依赖关系图（2026-12-11 考察轮新增，来源：Netdata v2.13.0——由 traces 建 service map，显示谁调用谁、含未埋点的数据库与第三方接口，https://forum.unchainedstack.org/t/netdata-v2-13-0-per-second-host-monitoring-gains-browser-experience-monitoring-opentelemetry-service-maps-and-a-go-ipmi-collector/966）：控制台加一张静态依赖图：总管→中转 8377→成员、控制台 8380→中转/fleet-ws 8378、fleet-ws→共享区，每条边标最近一次调用成功时间与失败计数；区别于诊断快照页——那项是单点快照，本项是边级健康。验收：停掉 fleet-ws 后图中对应边变红且失败计数递增，恢复后变绿；边数据与 /api/state 同源可复算。
+- [ ] 定时任务死人开关登记（2026-12-11 考察轮新增，来源：Healthchecks.io 文档——周期任务按 Period+Grace Time 报到，迟到先 Late、宽限过后 Down 并告警，https://healthchecks.io/docs/）：给舰队自身的周期活（每小时建造轮、看门狗、备份、用量周报）各登记预期周期与宽限，控制台显示上次报到、迟到/超时状态；区别于成员静默告警——那项管成员心跳，本项管定时活本身没跑。验收：把某登记项的宽限改到已过期后控制台出现对应 warning 且指纹带登记名；正常报到后状态回 Up。
+
 ### 三、可靠性与缺陷
 
 - [ ] 自动改派误判长任务防护（中途心跳／进度上报）
@@ -959,6 +962,10 @@
   - 2026-12-09 15:49 轮闭合：#708 已过审；新测试 13/13（旧版 10 项失败），全套 topic 测试 62/62；已并入仓库现行版 fleet_send.py（与 #706 的 --high-risk 合并，合并版 175/175 全过）。
 - [x] 样式变更评审门（2026-12-11 12:49 轮闭合，#899：style_review_gate.py＋12 项测试＋docs/style-review-checklist.md 入库；对 v116→v117 实跑 57 行触发、无证据退出 1。原提：2026-12-10 考察轮新增，来源：UXPin《12 UX/UI Design Trends 2026》——设计系统成为治理平台，自动校验强制执行可访问性、间距与组件用法合规，https://www.uxpin.com/studio/blog/ui-ux-design-trends/；Supernova《Future of Enterprise Design Systems 2026》——设计持续交付（CI/CD for design），https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success）：console.html 的 diff 一次改动超过 50 行或动到令牌变量时，评审前必须附探针结果（首页 200、各页高度、四视口）与高度检查输出，否则评审驳回；规则写进评审检查单。验收：一次超 50 行的样式改动无探针结果时评审返回驳回；附探针结果后可正常过审。
 
+- [ ] 维护窗口预登记（2026-12-11 考察轮新增，来源：Healthchecks.io 文档——Paused 状态暂停已知问题的检查以免无谓告警，https://healthchecks.io/docs/；Beszel v0.21.2——告警设置进系统详情页动作菜单，https://forum.unchainedstack.org/t/beszel-v0-21-2-12-november-2026-lightweight-server-monitoring-with-docker-stats-history-and-alerts-sign-in-rate-limiting-and-a-round-of-permission-fixes/973）：部署/重启前可预登记维护窗口（对象、起止、原因），窗口内对应告警只记录不推、窗口结束自动恢复并汇总窗口内被压告警数；区别于已有告警静默——静默是事后按种类压 N 小时，本项是事前按对象与时段登记。验收：登记一个覆盖当前的窗口后触发同类告警，pending 为 0 且历史有记录；窗口过期后同类告警恢复 pending。
+- [ ] 异常共现时刻扫描（2026-12-11 考察轮新增，来源：Netdata v2.13.0 Anomaly Advisor——扫描时段内多指标同时异常的时刻、排序并附证据，https://whatsnew.fyi/product/netdata/llms.txt）：脚本扫告警历史与任务失败记录，找出同一 10 分钟窗内 ≥3 类异常共现的时刻并排序输出，供复盘定位共同原因。验收：对构造的共现样本（同窗 3 类）报出该窗且排序第一；无共现时输出空并退出 0。
+- [ ] 三服务探针响应时间历史与抖动统计（2026-12-11 考察轮新增，来源：Beszel 网络监控——agent 直接探测响应时间与中断、丢包率告警，https://www.ithub.directory/monitoring-observability/beszel）：round_check2 的三端口耗时落 JSONL 历史，控制台或脚本给出 24 小时中位/p95 与抖动（p95-中位），超阈值 warning；区别于已有延迟基线——那项测 bus/mcp 段耗时，本项测三服务端口探针本身。验收：历史满 24 笔后输出三服务中位/p95 与手工复算一致；注入一笔超大耗时后 p95 相应变化。
+
 ### 四、性能
 
 - [x] 控制台首页 gzip 传输与 ETag 缓存（2026-12-11 05:49 轮新增，来源：本轮现网实测——GET / 回 253631 字节、无 Content-Encoding、无 Cache-Control、无 ETag，Accept-Encoding: gzip 被忽略）：服务端对首页 HTML 在客户端接受时 gzip 压缩传输，带 ETag 与 Vary: Accept-Encoding，If-None-Match 命中回 304 空体；不接受 gzip 的客户端仍回原文。验收：现网带 gzip 头请求首页 Content-Encoding=gzip 且解压后与原文逐字节一致、传输字节显著小于原文；带 If-None-Match 请求回 304；无 gzip 头请求原文不变；新测试不少于 8 项且基线对照有失败。
@@ -979,6 +986,8 @@
   - 2026-12-10 14:49 轮：#826 已派 worker-02（基线 server-v102.mjs.b64），验收交下一轮。
   - 2026-12-10 15:49 轮进展：#826 服务端一半已过审并随控制台 v103 部署上线——交付 server.mjs（370738 字节 sha 4d62b240…），与 v102 基线 diff 全为缩略图相关；新测试总管独立复跑 13/13、v102 基线对照 0/13；现网 /api/outputs 图片项含 thumb 且无原图链接，/api/ws/thumb 首取 MISS（61487 字节，原图 424996）、二次 HIT，点开放大仍走 /api/ws/file。前端接线一行（renderOutputs 用 f.thumb）未含在 #826 内，本轮已派 #831（worker-01，基线 console-v103.html.b64）；验收标准里的“列表页请求均为缩略图”待 #831 落地后核对，本项暂不划。
   - 2026-12-10 16:49 轮闭合：#831 前端接线已过审并随控制台 v104 部署上线（console.html 239072 字节 sha 83223673…，与 v103 基线 diff 恰好 1 行）；现网验证 /api/outputs 图片项 16 个全部含 thumb、GET /api/ws/thumb 返回真 PNG 缩略图（320×320，61487 字节）；验收标准“列表页请求均为缩略图”已达成，本项划 [x]，性能类计数＋1。
+
+- [ ] 历史数据分层保留策略核查（2026-12-11 考察轮新增，来源：Netdata——数据默认留在节点、分层本地历史（tiered local history），https://forum.unchainedstack.org/t/netdata-v2-13-0-per-second-host-monitoring-gains-browser-experience-monitoring-opentelemetry-service-maps-and-a-go-ipmi-collector/966）：盘点中转事件、告警历史、审计、用量历史、探针日志各自的保留时长与体积，给出分层建议（热数据全量、冷数据只留汇总）并写成核查脚本报各文件体积与最老记录时间；区别于中转数据体积监控——那项只盯 tasks/seq 总量，本项盯各历史文件的保留分层。验收：脚本输出五类文件体积与最老记录时间，与 ls/首行核对一致；超建议保留时退出码非 0。
 
 ### 五、测试
 
@@ -1002,6 +1011,8 @@
 - [ ] 无障碍基线进探针（2026-12-10 考察轮新增，来源：Supernova《Future of Enterprise Design Systems 2026》——无障碍优先基础（accessibility-first foundations），随欧洲无障碍法案执行成硬性要求，https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success；artofstyleframe《Modern Dashboard Design》——现代仪表盘六项检查含 WCAG 对比度与“颜色不能是唯一信号”，https://artofstyleframe.com/blog/modern-dashboard-design-examples/）：现网探针加三项无障碍断言：正文与背景对比度≥4.5:1、所有可点元素焦点环可见、全部页面可键盘走通（Tab 顺序不断）；随全套每轮跑。验收：探针报告三项数值；故意把一处正文对比度改到 3:1 以下后探针判 FAIL。
 - [ ] 设计令牌一致性自动校验（2026-12-10 考察轮新增，来源：UXPin《12 UX/UI Design Trends 2026》——设计系统成为治理平台，自动校验强制执行间距与组件用法合规，https://www.uxpin.com/studio/blog/ui-ux-design-trends/；Brent Haskins《Your Design System Is Already Dead》——令牌是新的 API 契约，https://brenthaskins.com/blog/design-system-dead-2026）：测试套件加一项令牌一致性检查：console.html 里色值／字号／间距字面值与 tokens 文件逐项比对，偏离即 FAIL；区别于已有的「UI 视觉回归基线」（截图对照）——本项是值比对，不依赖截图。验收：令牌文件改一处色值后测试报出偏离项；改回后通过。
 
+- [ ] 合成巡检脚本化（2026-12-11 考察轮新增，来源：Netdata v2.13.0——合成浏览器测试（Playwright Journeys 与 Lighthouse）独立版本化运行，https://whatsnew.fyi/product/netdata/llms.txt）：把主人路径写成固定巡检脚本（开控制台→看总览→进看板→搜一任务→开一文件预览），定时跑并留每步耗时与失败截图；区别于现网 CDP 冒烟——那项查页面高度与 200，本项查多步操作路径走得通。验收：脚本对现网五步全过并输出每步耗时；故意把预览文件改名后对应步 FAIL 且留截图路径。
+
 ### 六、安全与权限
 
 - [x] 中转任务归属限制复查（2026-12-11 08:49 轮闭合，#885 worker-02：报告 docs/relay-ownership-review-885.md 12130 字节 sha 49898f8d…；成员写工具 17 个，有限制 5、无限制 4、未验证 8；实测自批任务 #887 证实批准归属未强制，已立新队列项；取消/删文件归属仍未验证如实记。安全与权限类计数＋1）
@@ -1021,6 +1032,9 @@
   - 2026-12-09 16:49 轮部分闭合：fleet-ws 一半已过审并随 fleet-ws v82 上线——fleet-ws-v82-scan.mjs 取回解码 12347 字节 sha 5519c96e…，diff 59 行只动扫描相关处，测试总管独立复跑 12/12（v81 基线 4/12）；现网写假 AKIA 文件 scan-probe-714.txt 回 200、内容逐字节一致，.scan-secret-hits.json 已记命中 {aws-access-key, 58 字节}，探针文件已删、命中记录保留。控制台一半被驳回：补丁 server-scan-alerts-714.patch 对 v81 打不上（hunk #1/#4 失败，#639 已把 computeAlerts 抽成 computeAlertsFromData），test_console_scan_alerts.mjs 总管独立复跑 0/5，与回报的 17 项全过不符；返工 #716 已派 worker-02（基线 server-v82.mjs.b64，补丁按 v82 重定，patch --dry-run 干净通过、两份测试在 v82 上重跑全过才算）。控制台 /api/alerts 出现扫描 warning 与 /api/audit 出现 scan.secret-hit 的端到端验证，待 #716 落地后做。
   - 2026-12-09 17:49 轮闭合：#716（worker-02）已过审——补丁在现网 v82 上干跑干净、实打通过、node --check 通过（与 v82 diff 47 行）；两套测试总管独立复跑 17/17，空补丁对照 2 过 3 失败（杀伤力证实）；已随控制台 v83 上线（server.mjs sha 8fa99941…）。端到端验证：写假 AKIA 文件 scan-probe-716.txt（34 字节）回 200，/api/alerts 出现 warning scan.secret-hit（含路径与特征名、指纹带路径与命中时间），/api/audit 首条即 scan.secret-hit（actor fleet-ws，34 字节）；探针文件已删、命中记录保留。安全与权限类计数＋1。
 
+- [ ] 控制台写接口尝试限速（2026-12-11 考察轮新增，来源：Beszel v0.21.2——登录限速每地址每分钟 10 次，https://whatsnew.fyi/product/beszel/llms.txt）：控制台写接口（评审、派发、静默、令牌校验）按来源地址限速，超限回 429 并记审计；区别于写接口令牌鉴权——那项管有没有令牌，本项管尝试频率。验收：同地址一分钟内第 11 次写请求回 429 且审计有记录；正常频率请求不受影响。
+- [ ] 依赖更新冷却期清单（2026-12-11 考察轮新增，来源：Uptime Kuma 2.5.0——npm 新版等 14 天才采用，列在安全修复下防供应链风险，https://selfhostlab.io/uptime-kuma-2-5-0-ntp-monitor-npm-cooldown/）：仓库依赖（node 包、Python 包）升级前查发布时间，未满 14 天的只记清单不升级，安全修复例外并注明 CVE/GHSA；清单写进 docs 并有核查脚本。验收：脚本对当前依赖输出各自版本与发布时间，未满 14 天的标出；构造一笔新版记录时脚本判其为待冷却。
+
 ### 七、文档与接入
 
 - [x] 新号接入文件 v3 复查更新（#735，2026-12-09 19:49 轮过审：实为 v6 修订；7 项逐条核对，守听 cap-3、看门狗 20m、令牌下发、用量自报与周一兜底四处一致未改，补控制台模板派发口、高风险审批门、密钥扫描三条并订正钩子结论；模板 21280 字节 sha 021243ae…、脚本 21540 字节 sha efb2f246…；bash -n 与 --dry-run 通过；已部署为仓库现行版 join-instruction-template.md / join-setup.sh；端到端新号演练待下次新号时核对）
@@ -1037,3 +1051,4 @@
 - [x] ui-design.md 机器可读令牌附录（2026-12-10 考察轮新增，来源：Supernova《Future of Enterprise Design Systems 2026》——机器可读、面向成员的文档（machine-readable, agent-ready documentation），https://www.supernova.io/blog/the-future-of-enterprise-design-systems-2026-trends-and-tools-for-success；Brent Haskins《Your Design System Is Already Dead》——MDX 文档是系统的文档 API，https://brenthaskins.com/blog/design-system-dead-2026）：docs/ui-design.md 末尾加结构化附录（JSON）：全部设计令牌（颜色／字号／间距／圆角）与组件清单（名称、用途、所在页），供成员与测试直接读；区别于已有的「ui-design.md 与现网实现差异对照更新」——那项是内容同步，本项是格式机器可读化。验收：附录 JSON 可解析、令牌数与 console.html 实际引用数一致；测试可直接读附录做令牌一致性校验。
   - 2026-12-10 14:49 轮：#829 已派 worker-02（基线 docs/ui-design.md.b64 已修正为 #816 版；令牌取值以 console-v102.html.b64 为准），验收交下一轮。
   - 2026-12-10 15:49 轮闭合：#829 已过审——交付 ui-design.md（23235 字节 sha e9281359…），与 #816 版 diff 纯追加附录（0 处删除）；check829.mjs 示例断言实测通过（20 个颜色令牌、var() 引用 204 次、3 档字号、17 个组件）；仓库 docs/ui-design.md 已换成交付版，共享区 docs/ui-design.md.b64 中转与 fleet-ws 双路已同步。控制台评审 200 过审。
+- [ ] 故障诊断包一键导出（2026-12-11 考察轮新增，来源：Netdata v2.12.0——SNMP 拓扑诊断证据有界保留、打包成可移植归档并进 support bundle，可离线重放，https://winterflow.io/catalog/netdata/releases/v2.12.0/）：一条命令导出诊断包（round_check2 输出、三服务状态、最近告警与审计、任务计数、版本号），脱敏后打包，附清单与 sha256；区别于诊断快照页——那项在控制台里看，本项是可带走的离线包。验收：导出包内清单逐项存在且 sha256 对得上；包内 grep 不到令牌类文件内容。
