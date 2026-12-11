@@ -1,3 +1,10 @@
+// 任务 #889：控制台 /api/ws/file 文件读取 Range 分段（见
+//   parseWsFileRange、serveWsFile）。无 Range 回 200 全文并新增
+//   Accept-Ranges: bytes 与 Content-Length；单段 bytes=start-end /
+//   start- / -N 命中回 206（end 截断到文件尾）；start 越界或空文件
+//   带 Range 回 416；非法/多段/start>end 忽略 Range 回 200 全文
+//   （与 #884 fleet-ws 口径一致）；文件不存在仍 404 形状不变。
+//   只改 /api/ws/file 路由段与必要纯函数导出，不部署。
 // 任务 #879：控制台 /api JSON 响应 gzip 传输（见 installApiJsonGzip、
 //   sendApiJson、encodeApiJsonBody、shouldGzipApiJson）。/api/* 的 JSON
 //   响应在客户端接受 gzip 且正文超过 1024 字节时 gzip 传输，带
@@ -2160,6 +2167,54 @@ const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
   ".py": "text/plain; charset=utf-8", ".js": "text/plain; charset=utf-8",
   ".mjs": "text/plain; charset=utf-8", ".json": "application/json", ".html": "text/html; charset=utf-8" };
 
+// 任务 #889：/api/ws/file Range 解析。返回 null 表示无 Range 或非法
+// Range（忽略、回 200 全文）；{start,end} 为可满足单段（end 已截断
+// 到 size-1）；{unsatisfiable:true} 表示 start>=size 或空文件带 Range
+// （回 416）。多段（逗号）、格式不对、start>end、后缀长为 0 均非法。
+function parseWsFileRange(rangeHeader, size) {
+  if (typeof rangeHeader !== "string") return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") {
+    const suffix = Number(m[2]);
+    if (!suffix) return null;
+    if (!size) return { unsatisfiable: true };
+    return { start: Math.max(size - suffix, 0), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  if (m[2] !== "" && Number(m[2]) < start) return null;
+  if (!size || start >= size) return { unsatisfiable: true };
+  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  return { start, end };
+}
+// 任务 #889：/api/ws/file 发送（本地 fs 读取，resolveSafe 防穿越）。
+// 404 形状与改前一致；200/206/416 口径见 parseWsFileRange 与文件头。
+function serveWsFile(req, res, relPath) {
+  const p = resolveSafe(relPath || "");
+  let st = null;
+  try { st = p ? fs.statSync(p) : null; } catch {}
+  if (!p || !st || !st.isFile()) {
+    res.writeHead(404); return res.end('{"error":"not found"}');
+  }
+  const size = st.size;
+  const contentType = MIME[path.extname(p).toLowerCase()] || "application/octet-stream";
+  const range = parseWsFileRange(req && req.headers ? req.headers.range : undefined, size);
+  if (range && range.unsatisfiable) {
+    res.writeHead(416, { "Content-Range": `bytes */${size}`,
+      "Accept-Ranges": "bytes", "Content-Length": 0 });
+    return res.end();
+  }
+  if (range) {
+    res.writeHead(206, { "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Content-Range": `bytes ${range.start}-${range.end}/${size}`,
+      "Content-Length": range.end - range.start + 1 });
+    return fs.createReadStream(p, { start: range.start, end: range.end }).pipe(res);
+  }
+  res.writeHead(200, { "Content-Type": contentType,
+    "Accept-Ranges": "bytes", "Content-Length": size });
+  return fs.createReadStream(p).pipe(res);
+}
 const IMG_EXT = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
 const VID_EXT = new Set([".mp4", ".webm", ".mov"]);
 const DOC_EXT = new Set([".txt", ".md", ".py", ".js", ".mjs", ".json", ".html"]);
@@ -6634,12 +6689,8 @@ async function cancelTaskOne(id, by) {
     return res.end(t.buf);
   }
   if (url.pathname === "/api/ws/file") {
-    const p = resolveSafe(url.searchParams.get("path") || "");
-    if (!p || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
-      res.writeHead(404); return res.end('{"error":"not found"}');
-    }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(p).toLowerCase()] || "application/octet-stream" });
-    return fs.createReadStream(p).pipe(res);
+    // 任务 #889：Range 分段发送，见 serveWsFile / parseWsFileRange。
+    return serveWsFile(req, res, url.searchParams.get("path") || "");
   }
   if (url.pathname === "/" || url.pathname === "/console.html") {
     // 任务 #874：首页 gzip + ETag + no-cache，见 serveHomeHtml。
@@ -6716,6 +6767,9 @@ export { acceptsGzip, homeHtmlEtag, getHomeHtml, clearHomeHtmlCache, serveHomeHt
 // 包装供 tests/test_console_api_gzip_879.mjs 断言。
 export { API_JSON_GZIP_MIN_BYTES, isApiJsonContentType, shouldGzipApiJson,
   encodeApiJsonBody, sendApiJson, installApiJsonGzip };
+// 任务 #889：导出 /api/ws/file Range 纯解析与发送入口供
+// tests/test_console_ws_file_range_889.mjs 断言。
+export { parseWsFileRange, serveWsFile };
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；

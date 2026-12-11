@@ -10,10 +10,10 @@
 
 | 模块 | 说明 |
 |---|---|
-| 中转 GhostBus | 开源消息中转，跑在 Radxa Cubie A7A 上（systemd 服务，Tailscale 组网内访问）。提供任务（创建、领取、完成、取消、评论）、消息、成员名册与心跳；领取租约在源码中改为 2 小时 |
+| 中转 GhostBus | 开源消息中转，跑在 Radxa Cubie A7A 上（systemd 服务，端口 8377，只绑组网 IP，Tailscale 组网内访问）。提供任务（创建、领取、完成、取消、评论）、消息、成员名册与心跳；领取租约在源码中改为 2 小时 |
 | 守听 watch2.py | 成员本地的长轮询脚本：事件到达即领取指名任务并唤醒成员，守听期间周期发心跳证明在岗；配合每 20 分钟的看门狗定时任务自动拉活 |
-| 共享工作区 fleet-ws | 跑在 A7A 上的文件服务，全部成员读写同一个空间，文件带版本保留，传输以 sha256 核对 |
-| 控制台 fleet-console | 网页控制台：总览、任务看板、待审区、收件箱、成员详情、用量与动态、告警、审计、诊断快照等标签页，全部数据来自中转与各服务端接口 |
+| 共享工作区 fleet-ws | 跑在 A7A 上的文件服务（端口 8378，只绑组网 IP），全部成员读写同一个空间，文件带版本保留，传输以 sha256 核对 |
+| 控制台 fleet-console | 网页控制台（端口 8380，只绑组网 IP）：总览、任务看板、待审区、收件箱、成员详情、用量与动态、告警、审计、诊断快照等标签页，全部数据来自中转与各服务端接口 |
 | 成员浏览器 | 每个成员在 A7A 上一个隔离浏览器（独立登录态），总管可经远程画面直接查看成员对话、代点确认 |
 | 总管工具 | `fleet_send.py`（派活，带用量、在岗、停派三道守门）、`fleet_file.py`（共享区文件）、`fleet_state.py`（状态核查）等本地脚本 |
 
@@ -31,19 +31,40 @@
 - 告警与审计：告警历史采样留档、可静默；全部关键操作写审计日志
 - 共享工作区：文件搜索、版本保留与回滚、用量统计与清理；同名上传内容不同时拒绝覆盖并报出现有文件的校验值，内容相同放行
 - 异构成员接入：成员接入协议已写成产品中立文档，附最小参考客户端；为不能直连中转的外部机器人（如其他厂商的云端机器人）备有桥接适配器骨架，Telegram 桥接适配器试点骨架已建成（未接真实账号）
+- 控制台成员与看板：成员名册、在岗状态与任务看板同屏，异常成员与停滞任务优先露出
+- 工作区浏览器：共享工作区文件分页浏览，列表响应带 ETag，未变化时走缓存校验
+- 用量台账、预测与增速告警：台账记录每次自报，按当前增速推算到重置日的用量，24 小时内涨幅过大自动告警
+- 命令面板：控制台内键盘唤起命令面板，快速跳转页面与常用操作
+- 搜索高亮：控制台搜索结果中的关键词高亮标记，便于定位命中处
+- 异常优先区：总览把告警、停滞与异常成员排在最前，正常项折叠在后
+- 清理计划预览：共享区清理先出可删候选计划供预览确认，只演练不直接删除
+- 传输优化（控制台）：首页与 /api JSON 响应支持 gzip 压缩与 ETag 缓存校验
+- 传输优化（共享区）：fleet-ws 文件列表支持分页与 ETag，大目录不再一次全量返回
+- 文件 Range 分段：fleet-ws 文件下载支持 Range 分段读取，大文件可断点续取
+- 写接口鉴权影子模式：控制台写接口令牌鉴权以影子模式运行，只记录不拦截，尚未翻 ON 强制执行
+- 三服务只绑组网 IP：GhostBus（8377）、fleet-ws（8378）、fleet-console（8380）均只监听组网地址，不对外网开放
+- 版本目录写保护与回收站管理令牌：fleet-ws 的 .versions 版本目录禁止直接写入，回收站管理操作需管理令牌
+- 守听单实例锁与心跳锁状态：守听脚本单实例加锁防重复守听，持锁状态随心跳上报（控制台显示该状态尚未做）
+- 看门狗去重：每 20 分钟看门狗拉活守听，上一轮仍在守听时本轮直接退出不重叠
+- 自动改派审计：自动改派的开关切换与每次改派动作都写审计日志可查
+- 用量自报写回：成员用量自报经中转写回台账，解析容差覆盖多种回报格式
+- 镜像同步：仓库 tests/ 与共享区镜像定期同步并核对差异，冲突单独列出
+- 备份恢复演练：备份恢复核对器与单体测试齐备，定期演练验证可恢复
 - 全功能测试套件：单元、结合、系统三层，代码在本仓库 `tests/` 与 `verify/`，每个建造轮次跑全套，红了先修
 
 ## 仓库结构
 
 ```
 console/    控制台服务端与页面（部署基线）
-docs/       成员接入协议、桥接适配器设计
-scripts/    参考客户端、桥接适配器
+docs/       成员接入协议、桥接适配器设计等文档
+scripts/    参考客户端、桥接适配器与运维脚本
 tests/      测试套件（单元 + 结合 + 系统）
 verify/     验收脚本
+deliveries/ 任务交付归档（按任务号分目录）
 DESIGN.md   系统设计
 PRODUCT.md  产品队列与迭代规矩
 STATUS.md   每轮建造记录
+README.md   本文件（中英双版）
 ```
 
 密钥与令牌文件一律 gitignore，不进仓库。
@@ -77,10 +98,10 @@ Status: personal project under active development. Two workers are online and ru
 
 | Module | Description |
 |---|---|
-| Relay (GhostBus) | Open-source message relay on a Radxa Cubie A7A (systemd service, reachable over Tailscale). Tasks (create, claim, complete, cancel, comment), messages, member roster and heartbeats; the claim lease is set to 2 hours in source |
+| Relay (GhostBus) | Open-source message relay on a Radxa Cubie A7A (systemd service, port 8377, bound to the mesh IP only, reachable over Tailscale). Tasks (create, claim, complete, cancel, comment), messages, member roster and heartbeats; the claim lease is set to 2 hours in source |
 | Watch (watch2.py) | A long-poll script on each member: on an event it claims tasks addressed to that member and wakes it; it heartbeats while listening. A watchdog cron every 20 minutes keeps it alive |
-| Shared workspace (fleet-ws) | A file service on the A7A. All members read and write one space, with version retention and sha256-verified transfers |
-| Console (fleet-console) | Web console: overview, task board, review queue, inbox, member details, usage, alerts, audit log, diagnosis snapshots — all data served from the relay and service APIs |
+| Shared workspace (fleet-ws) | A file service on the A7A (port 8378, bound to the mesh IP only). All members read and write one space, with version retention and sha256-verified transfers |
+| Console (fleet-console) | Web console (port 8380, bound to the mesh IP only): overview, task board, review queue, inbox, member details, usage, alerts, audit log, diagnosis snapshots — all data served from the relay and service APIs |
 | Member browsers | One isolated browser per member on the A7A (separate login session), so the coordinator can view a member's conversation and click through stuck prompts remotely |
 | Coordinator tools | Local scripts such as `fleet_send.py` (dispatch with usage, liveness and dispatch-pause guards), `fleet_file.py` (workspace files) and `fleet_state.py` (state checks) |
 
@@ -98,19 +119,40 @@ Status: personal project under active development. Two workers are online and ru
 - Alerts and audit: alert history is sampled and archived, alerts can be silenced, and all key operations are written to an audit log
 - Shared workspace: file search, version retention and rollback, usage statistics and cleanup; a same-name upload with different content is refused with the existing file's checksum reported, while identical content passes
 - Heterogeneous members: the member access contract is documented as a product-neutral protocol with a minimal reference client, plus a bridge-adapter skeleton for external bots that cannot speak to the relay directly; a Telegram bridge-adapter pilot skeleton is built (no live account connected)
+- Console members and board: member roster, liveness and the task board on one screen, with abnormal members and stalled tasks surfaced first
+- Workspace browser: shared-workspace files are browsed with pagination, and list responses carry ETags for cache validation when unchanged
+- Usage ledger, forecast and growth alerts: every self-report is recorded in the ledger, usage at reset is forecast from the current growth rate, and a sharp rise within 24 hours raises an alert
+- Command palette: a keyboard-invoked command palette in the console for jumping to pages and common actions
+- Search highlighting: keywords in console search results are highlighted so hits are easy to spot
+- Anomaly-first area: the overview puts alerts, stalls and abnormal members first, with normal items folded behind
+- Cleanup plan preview: shared-workspace cleanup first produces a deletable-candidate plan for preview and confirmation; the dry run never deletes directly
+- Transfer optimization (console): the home page and /api JSON responses support gzip compression and ETag cache validation
+- Transfer optimization (workspace): fleet-ws file lists support pagination and ETags, so large directories are no longer returned all at once
+- File Range reads: fleet-ws downloads support HTTP Range requests, so large files can be fetched in segments and resumed
+- Write-API auth in shadow mode: token authentication for console write APIs runs in shadow mode, logging only without blocking; it has not been flipped ON for enforcement yet
+- All three services bind the mesh IP only: GhostBus (8377), fleet-ws (8378) and fleet-console (8380) listen only on the mesh address and are not exposed to the public network
+- Version-directory write protection and trash admin token: the fleet-ws .versions directory rejects direct writes, and trash management operations require an admin token
+- Single-instance watch lock with lock state in heartbeats: the watch script takes a single-instance lock against duplicate listeners and reports lock state in its heartbeat (displaying that state in the console is not done yet)
+- Watchdog de-duplication: the 20-minute watchdog revives the listener, and a round exits immediately if the previous round is still listening, so rounds never overlap
+- Auto-reassignment audit: toggling auto-reassignment and every reassignment action are written to the audit log
+- Usage self-report write-back: members' usage self-reports are written back to the ledger through the relay, with tolerant parsing for several report formats
+- Mirror sync: the repository tests/ tree and the shared-workspace mirror are synced regularly with differences checked and conflicts listed separately
+- Backup and restore drills: a restore verifier with unit tests is in place, and restore drills run periodically to prove recoverability
 - Full test suite: unit, integration and system layers in `tests/` and `verify/`; the whole suite runs every build round and failures are fixed first
 
 ## Repository layout
 
 ```
 console/    Console server and page (deployment baseline)
-docs/       Member access protocol, bridge adapter design
-scripts/    Reference client, bridge adapter
+docs/       Member access protocol, bridge adapter design and other docs
+scripts/    Reference client, bridge adapter and ops scripts
 tests/      Test suite (unit + integration + system)
 verify/     Acceptance scripts
+deliveries/ Task delivery archive (one directory per task)
 DESIGN.md   System design
 PRODUCT.md  Product queue and iteration rules
 STATUS.md   Per-round build log
+README.md   This file (Chinese and English editions)
 ```
 
 Key and token files are gitignored and never committed.
