@@ -4317,3 +4317,18 @@
 - 中转与 A7A 服务：ghostbus、fleet-ws、fleet-console（html v116 / server v111）均 active；轮末任务总数 891，待审 pending 0。
 - 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
 - 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-11 10:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh PASS，round_check2 9/10（仅⑤ worker-02 用量预测 critical，预期内，只在控制台显示不发邮件）；headSeq 7358，任务总数 891（done 802、cancelled 89、open 0），待审 pending 0，控制台 seq 与中转一致，自动改派 enabled=true。当日计数轮初：UI 6/6 达标、功能 5、可靠性与缺陷 2、测试 10、性能 4、安全与权限 2、文档与接入 3，本轮优先可靠性与性能。交付清单审计：v159 各项有证据，v106 视觉/代码审查补派仍未补（如实记），本轮写 v160。
+- 本轮新派 3 件（两号在岗，守门通过；派发守门台账值 worker-01 56%/worker-02 50%，08:29 自报实际 72%/65%，均低于 80% 告警线与 95% 停派线），本轮内全部完成、核对实际产出、部署/入库并过审（评审 200）：
+  - #892 → worker-01 性能：fleet-ws 文件读取 If-Range 条件分段（新功能队列项 fleet-ws 一半，基线 fleet-ws.mjs.b64 #884 版核对通过）：交付 fleet-ws.mjs 29302 字节 sha c2d6a046… 与回报一致，只改 serveFileBytes，ETag "<size>-<mtimeMs>"；新测试总管独立复跑 15/15、#884 基线 2/15，node --check 通过。已部署 A7A fleet-ws（备份 fleet-ws.mjs.bak-892 为 #884 版，原子替换，重启后三服务 active，live sha 一致）；现网探针文件（29 字节，验后已删）全文 200 带 ETag、If-Range 命中 206 段字节正确、不命中 200 全文、无 If-Range Range 206。仓库 fleet-ws.mjs 与 tests/test_fleet_ws_ifrange_892.mjs 入库，基线 fleet-ws.mjs.b64 已刷新。队列该项 fleet-ws 一半完成，控制台一半待跟进，不划。
+  - #893 → worker-02 可靠性与缺陷：冷数据归档触发判定脚本（均衡清单「中转数据体积监控与冷数据归档常态化」判定一半，基线 relay_volume_check.py.b64 核对通过）：交付 archive_trigger_check.py 9669 字节 sha 6a3349d2… 与回报一致，连续 N 次（缺省 3）warn-or-above 触发、critical 立即触发、历史不足 insufficient-history、坏行跳过计数、--apply 拒绝，退出码 10/0/11/12/13；新测试总管独立复跑 16/16；现网单行历史实跑判定 insufficient-history 退出 11。脚本与测试已入库，基线 archive_trigger_check.py.b64 已放。均衡清单该项判定一半完成、定时挂载与真归档未做，不划。
+  - #894 → worker-02 冒烟 20261211k：源 33 字节 sha 143ce0d7…，回写 31 字节 sha e1ca59e7… 总管取回逐字一致，过审。
+- 新功能提案：归档触发判定结果进控制台总览（#893 续项），已写进 PRODUCT.md 新功能队列（说明＋验收标准）；本轮推进的新功能是已上线的 #892。
+- 全套测试（work/suite-1049.log 首跑 SUITE_EXIT=1）：Python 1057/1057、node-verify 408/408、tests-stubs 813/817（3 失败：test_console_overview_fold CDP 未就绪、test_mcp_body_limit_751 body 时序、test_console_ws_file_range_889 0/13）、probe-console-live 10/10 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出、2560/3840 等于视口高）。定位：889 测试默认优先同级 ../server.mjs，仓库根旧 server.mjs（无 serveWsFile 导出）遮蔽 console 版——总管修测试默认路径为 console 版优先，单跑 13/13；tests-stubs 腿复跑（work/suite-1049-stubs-rerun.log）815/817，唯一失败即修前的 889，另两项时序失败复跑通过。注：全套跑在 #892/#893 入库前，新两测试已单独复跑全过，下轮全套计入。/tmp 跑前 9 条、跑后 12 条。
+- 镜像同步：mirror_sync --apply 与 --verify-fetch 均已跑（.pyc 跳过属预期，tests/README.md 修改 1）。
+- 当日类别计数（2026-12-11，轮末）：UI 6/6 达标、功能 5、可靠性与缺陷 3（＋#893）、测试 11（＋#894 冒烟；889 测试路径修复另计）、性能 5（＋#892）、安全与权限 2、文档与接入 3。
+- 用量：总管 57%（旧值，轮末新鲜度检查报过期 24.08 小时）、worker-01 72%、worker-02 65%（08:29 自报）；均低于 80% 告警线与 95% 停派线。worker-02 预测 critical 仍在。
+- 中转与 A7A 服务：ghostbus、fleet-ws（If-Range 版）、fleet-console（html v116 / server v111）均 active；轮末 round_check2 8/10（④总管用量过期、⑤预测 critical），任务总数 894，待审 pending 0。
+- 遗留：「控制台写接口令牌鉴权」翻 ON 仍待主人定令牌长期托管方式；守听锁状态数据路径待定；控制台 If-Range 一半待跟进；v106 视觉/代码审查补派仍未补（如实记）；当日考察轮待 13:00 后首轮接任。
+- 无需主人决定的事：除 #460、周报邮件待确认、critical 告警邮件方式、告警直推凭证、控制台写令牌托管外，其余无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

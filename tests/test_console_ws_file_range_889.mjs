@@ -16,8 +16,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const envPath = process.env.SERVER_889_PATH || process.env.SERVER_UNDER_TEST;
 const sibling = path.join(here, "..", "server.mjs");
+const consoleServer = path.join(here, "..", "console", "server.mjs");
+// 仓库根有旧 server.mjs（无 serveWsFile 导出）会遮蔽 console 版：
+// console 版存在时优先它，同级交付布局（无 console/）才用 sibling。
 const serverPath = envPath ? path.resolve(envPath)
-  : (fs.existsSync(sibling) ? sibling : path.join(here, "..", "console", "server.mjs"));
+  : (fs.existsSync(consoleServer) ? consoleServer : sibling);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ws-file-range-889-"));
 const CONTENT = "0123456789ABCDEF"; // 16 字节

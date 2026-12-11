@@ -53,6 +53,10 @@
 // multi-range Range headers are ignored and the full 200 body is sent,
 // exactly as without a Range header. Auth and path protections run
 // before any range handling, unchanged.
+// If-Range (task #892): 200/206 file responses carry a strong ETag
+// derived from size+mtime; a Range is honored only when If-Range is
+// absent or exactly equals the current ETag. A mismatched (or date-form)
+// If-Range ignores Range and serves the full 200 body with the ETag.
 // Auth: header x-fleet-token must match FLEET_WS_TOKEN. Trash purge routes
 // also require x-fleet-admin-token matching FLEET_WS_ADMIN_TOKEN (#849).
 import http from "node:http";
@@ -366,17 +370,26 @@ function parseRangeHeader(header, total) {
   return { start, end };
 }
 
+// Strong ETag for a file stat: "<size>-<mtimeMs>" (decimal, quoted).
+function fileETag(st) {
+  return '"' + st.size + "-" + Math.floor(st.mtimeMs) + '"';
+}
+
 // Serve a file's raw bytes, honoring a single Range header when present.
-// Without a (valid) Range this is byte-for-byte the legacy response:
-// 200, only the given Content-Type, full body streamed.
+// 200 and 206 responses carry the strong ETag above. If-Range, when
+// present, must exactly equal the current ETag for Range to apply;
+// any other value (including an HTTP-date) ignores Range -> full 200.
 function serveFileBytes(req, res, filePath, contentType) {
+  let total = null;
+  let etag = null;
+  try {
+    const st = fs.statSync(filePath);
+    if (st.isFile()) { total = st.size; etag = fileETag(st); }
+  } catch { /* fall through to the legacy full-body path */ }
   let range = null;
-  if (typeof req.headers.range === "string") {
-    let total = null;
-    try {
-      const st = fs.statSync(filePath);
-      if (st.isFile()) total = st.size;
-    } catch { /* fall through to the legacy full-body path */ }
+  const ifRange = req.headers["if-range"];
+  const ifRangeOk = typeof ifRange !== "string" || ifRange === etag;
+  if (typeof req.headers.range === "string" && ifRangeOk) {
     if (total !== null) range = parseRangeHeader(req.headers.range, total);
     if (range && range.unsatisfiable) {
       const body = '{"error":"range not satisfiable"}';
@@ -394,11 +407,14 @@ function serveFileBytes(req, res, filePath, contentType) {
         "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
         "Accept-Ranges": "bytes",
         "Content-Length": range.end - range.start + 1,
+        ETag: etag,
       });
       return fs.createReadStream(filePath, { start: range.start, end: range.end }).pipe(res);
     }
   }
-  res.writeHead(200, { "Content-Type": contentType });
+  const headers200 = { "Content-Type": contentType };
+  if (etag !== null) headers200.ETag = etag;
+  res.writeHead(200, headers200);
   return fs.createReadStream(filePath).pipe(res);
 }
 
