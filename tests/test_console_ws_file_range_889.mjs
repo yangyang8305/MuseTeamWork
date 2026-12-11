@@ -1,8 +1,8 @@
 // 任务 #889：控制台 /api/ws/file 文件读取 Range 分段测试。
 // 用法：node tests/test_console_ws_file_range_889.mjs
 //   SERVER_889_PATH=/path/to/server.mjs node tests/test_console_ws_file_range_889.mjs
-// 默认被测路径：优先同级交付布局 ../server.mjs，否则仓库
-// ../console/server.mjs；环境变量 SERVER_889_PATH（或
+// 默认被测路径（#949 核对）：优先仓库 ../console/server.mjs，
+// 否则同级交付布局 ../server.mjs；环境变量 SERVER_889_PATH（或
 // SERVER_UNDER_TEST）可覆盖，基线对照时指向 v110 解码版。动态导入：
 // 基线缺新导出时逐项 FAIL，不整文件崩。临时文件走 os.tmpdir() 下
 // mkdtemp，不写死固定名；不连现网、不用现网令牌。

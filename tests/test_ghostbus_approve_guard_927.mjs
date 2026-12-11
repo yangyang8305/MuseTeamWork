@@ -1,6 +1,7 @@
 // Task #927: coordinator-only approval gate in GhostBus._approveTask.
 //
-// Run against the patched core (default ../core.mjs relative to this file):
+// Run against the patched core (default ../ghostbus-core-938.mjs,
+// falling back to ../core.mjs when absent; #949):
 //   node tests/test_ghostbus_approve_guard_927.mjs
 // Run against a baseline core copy to see the pre-fix failures:
 //   CORE_PATH=/path/to/core-baseline.mjs node tests/test_ghostbus_approve_guard_927.mjs
@@ -14,9 +15,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const core938Path = path.join(here, '..', 'ghostbus-core-938.mjs');
+const siblingCorePath = path.join(here, '..', 'core.mjs');
 const corePath = process.env.CORE_PATH
   ? path.resolve(process.env.CORE_PATH)
-  : path.join(here, '..', 'core.mjs');
+  : (fs.existsSync(core938Path) ? core938Path : siblingCorePath);
 const { GhostBus, FileStore } = await import(pathToFileURL(corePath).href);
 
 let passed = 0, failed = 0;

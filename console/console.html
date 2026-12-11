@@ -326,9 +326,23 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 /* #864 工作区文件列表与表格同组：偶数行斑马纹 --surface-2，悬停在后用 --border 优先；.is-new 在其后仍优先于斑马纹。 */
 .file-row:nth-child(even){background:var(--surface-2)}
 .file-row:hover{background:var(--border)}
-.file-row .file-size{color:var(--text-3);font-size:12px;white-space:nowrap}
-/* #410 #21：版本按钮不折行、不被 flex 压窄；收窄由文件名单行负责（可任意处断行） */
+/* #948 文件名占满剩余宽并单行省略（title 保留全名）；大小／时间固定 196px 列宽、
+   右对齐 + tabular-nums，数字位数变化不推动列左缘；版本按钮与新上传标签不收缩。 */
+.file-row .file-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-row .file-size{margin-left:auto;flex:0 0 196px;min-width:196px;text-align:right;color:var(--text-3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+.file-row .new-tag{flex-shrink:0}
+/* #410 #21：版本按钮不折行、不被 flex 压窄；位置仍在大小／时间列之后 */
 .file-row .btn{margin-left:auto;white-space:nowrap;flex-shrink:0}
+@media (max-width:720px){
+  /* #948 窄屏取舍：不隐藏时间、不缩字号；文件名与版本按钮同首行，
+     大小／时间整行右对齐到第二行，避免 390 下与文件名重叠或横向溢出。 */
+  .ws-layout>*{min-width:0}
+  .file-row{flex-wrap:wrap;row-gap:2px;min-width:0;max-width:100%;clear:both}
+  .file-row .file-name{order:1;flex-basis:calc(100% - 64px)}
+  .file-row .new-tag{order:2}
+  .file-row .btn{order:3}
+  .file-row .file-size{order:4;flex:1 1 100%;min-width:0}
+}
 .file-row.is-new{background:var(--ok-bg)}
 /* #428 文件夹图标改内联 SVG；#861 图标为装饰、非可点，颜色收敛为中性 --text-2。 */
 .file-icon{display:inline-flex;vertical-align:-3px;color:var(--text-2)}
@@ -651,6 +665,38 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   .nav-foot{display:none}
   .content{padding:14px 14px 20px}
 }
+
+/* #945 对话页主人发消息窗口：消息区下方输入行，用 #940 令牌 */
+.conv-compose{margin-top:12px;border-top:1px solid var(--border-soft);padding-top:12px}
+.conv-compose-row{display:flex;gap:8px;align-items:flex-end}
+.conv-compose textarea{flex:1;min-width:0;resize:vertical;min-height:38px;max-height:120px}
+.conv-compose select{flex:none;max-width:160px}
+.conv-compose-msg{display:block;margin-top:6px;font-size:var(--fs-note);color:var(--text-2)}
+.conv-compose-msg.is-err{color:var(--bad-ink)}
+@media (max-width:720px){.conv-compose-row{flex-wrap:wrap}.conv-compose textarea{flex:1 1 100%}}
+/* #947 群聊：频道串即群聊。用 #940 令牌，克制层级：头像列对齐、
+   发送人 semibold、时间弱化、正文 14/1.6；连续同发送人收起头像列；
+   主人消息仅以极浅底色区分，不用气泡/渐变/发光。 */
+.conv-row .badge{flex:none}
+.conv-row-meta{flex-wrap:wrap;row-gap:2px}
+.conv-row-parts{flex:1 1 100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-thread-head .conv-participants{color:var(--text-2);font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-thread-head{flex-wrap:wrap;row-gap:4px}
+.conv-thread-head .conv-count{margin-left:auto;flex:none}
+.group-msgs{padding:4px 0}
+.group-day{display:flex;align-items:center;gap:12px;margin:16px 0 8px;color:var(--text-3);font-size:12px}
+.group-day::before,.group-day::after{content:"";flex:1;border-top:1px solid var(--border-soft)}
+.group-msg{display:grid;grid-template-columns:32px minmax(0,1fr);gap:10px;padding:6px 8px;border-radius:var(--radius-ctl)}
+.group-msg:hover{background:var(--accent-softer)}
+.group-msg.is-own{background:var(--accent-soft)}
+.group-msg.is-cont{padding-top:1px;padding-bottom:1px}
+.group-msg .avatar{margin-top:1px}
+.group-msg-head{display:flex;align-items:baseline;gap:8px;min-width:0}
+.group-msg-name{font-weight:600;font-size:13.5px;color:var(--text-1)}
+.group-msg-time{color:var(--text-3);font-size:12px;font-variant-numeric:tabular-nums;flex:none}
+.group-msg-body{font-size:14px;line-height:1.6;color:var(--text-1);white-space:pre-wrap;overflow-wrap:anywhere;max-width:78ch}
+.group-msg.is-unread .group-msg-name{color:var(--accent)}
+@media (max-width:720px){.group-msg{grid-template-columns:28px minmax(0,1fr);gap:8px;padding-left:4px;padding-right:4px}}
 </style>
 </head>
 <body>
@@ -2148,9 +2194,18 @@ function toggleInboxGroup(key){
    时间正序，对话列表按最后一条消息时间倒序。 */
 /* #941-grouping-start */
 function conversationKeyOf(m){
-  const from = String((m && m.from) || '');
-  const to = m && m.to ? String(m.to) : '';
-  if (to) return 'pair:' + [from, to].sort().join('\u0001');
+  /* #945：console 是主人经控制台发言的身份，分组归入 chovy 对话串，
+     主人发出的消息与成员回复在同一串里（发送人仍显示 console）。 */
+  const alias = n => n === 'console' ? 'chovy' : n;
+  const from = alias(String((m && m.from) || ''));
+  const to = m && m.to ? alias(String(m.to)) : '';
+  /* #947：广播消息（to="*"，频道帖/串回复）归入频道群聊串，
+     不再误成「发送人 ↔ *」两人对话；非 general 频道的串回复
+     即使 to 为成员名也归该频道群聊；general 直发/问询串回复
+     保持两人对话不变。 */
+  const chan0 = m && m.channel ? String(m.channel) : 'general';
+  if (to && to !== '*' && !(m && m.threadId != null && chan0 !== 'general'))
+    return 'pair:' + [from, to].sort().join('\u0001');
   const channel = m && m.channel ? String(m.channel) : 'general';
   return 'channel:' + channel;
 }
@@ -2181,6 +2236,10 @@ function groupConversations(list){
       if (ta !== tb) return (ta == null ? -Infinity : ta) - (tb == null ? -Infinity : tb);
       return (a.id || 0) - (b.id || 0);
     });
+    /* #947：参与者按首次发言顺序动态汇总，不写死成员名，
+       新成员发言后刷新即自动出现。 */
+    if (conv.kind === 'channel')
+      conv.participants = [...new Set(conv.messages.map(m => String(m.from || '')).filter(Boolean))];
     conv.last = conv.messages[conv.messages.length - 1] || null;
     conv.lastTime = conv.last ? inboxMsgTime(conv.last) : null;
     conv.count = conv.messages.length;
@@ -2193,6 +2252,103 @@ function groupConversations(list){
 }
 /* #941-grouping-end */
 let inboxSelectedConv = ''; /* #941：当前点开的对话 key */
+/* #945 发消息收件人判定（纯函数）：两人对话中除 console/chovy 外的成员
+   为候选收件人；频道对话与无候选（如 chovy 自己）不显示输入框；
+   两名候选（成员↔成员对话）时由主人下拉选择，不写死成员名。 */
+/* #945-compose-start */
+function directRecipientsOf(conv){
+  if (!conv || conv.kind !== 'pair') return [];
+  return (conv.participants || []).filter(n => n !== 'console' && n !== 'chovy');
+}
+function composeValidate(body, recipients, chosen){
+  if (!recipients || !recipients.length) return { error: '该对话没有可发送的收件人' };
+  const to = chosen && recipients.includes(chosen) ? chosen : (recipients.length === 1 ? recipients[0] : '');
+  if (!to) return { error: '请先选择收件人' };
+  if (!String(body || '').trim()) return { error: '内容为空，未发送' };
+  return { to, body: String(body) };
+}
+/* #945-compose-end */
+let inboxComposeDraft = '';
+let inboxComposeTo = '';
+let inboxComposeSending = false;
+let inboxComposeMsg = '';
+let inboxComposeErr = false;
+async function sendDirectMessage(){
+  if (inboxComposeSending) return;
+  const convs = groupConversations(inboxView());
+  const sel = convs.find(c => c.key === inboxSelectedConv) || null;
+  const v = composeValidate(inboxComposeDraft, directRecipientsOf(sel), inboxComposeTo);
+  if (v.error) { inboxComposeMsg = v.error; inboxComposeErr = true; renderInbox(); return; }
+  inboxComposeSending = true; inboxComposeMsg = '发送中…'; inboxComposeErr = false;
+  renderInbox();
+  try {
+    const r = await apiFetch('/api/message/send', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: v.to, body: v.body }) });
+    let d = null;
+    try { d = await r.json(); } catch (_) { d = null; }
+    if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
+    /* 乐观显示：以中转返回 id 入串（from console，分组归 chovy 串） */
+    mergeInbox([{ id: d.id, from: 'console', to: v.to, channel: 'general',
+                  body: v.body, createdAt: new Date().toISOString(), urgency: 'normal' }]);
+    inboxComposeDraft = '';
+    inboxComposeMsg = '已发送给 ' + v.to;
+    inboxComposeErr = false;
+  } catch (e) {
+    inboxComposeMsg = '发送失败：' + e.message + '（内容已保留，可重试）';
+    inboxComposeErr = true;
+  }
+  inboxComposeSending = false;
+  renderInbox();
+  const msgs = document.querySelector('.conv-msgs');
+  if (msgs) msgs.scrollTop = msgs.scrollHeight;
+}
+
+/* #947 群聊发送判定（纯函数）：频道群聊才可发，空内容拦截。 */
+/* #947-group-compose-start */
+function groupComposeValidate(body, conv){
+  if (!conv || conv.kind !== 'channel' || !conv.channel) return { error: '该对话不是群聊' };
+  if (!String(body || '').trim()) return { error: '内容为空，未发送' };
+  return { channel: conv.channel, body: String(body) };
+}
+function groupSenderLabel(from){ return from === 'console' ? '主人' : String(from || ''); }
+function groupSendPayload(v){ return { name: v.channel, body: v.body }; }
+/* #947-group-compose-end */
+let groupComposeDraft = '';
+let groupComposeSending = false;
+let groupComposeMsg = '';
+let groupComposeErr = false;
+async function sendGroupMessage(){
+  if (groupComposeSending) return;
+  const convs = groupConversations(inboxView());
+  const sel = convs.find(c => c.key === inboxSelectedConv) || null;
+  const v = groupComposeValidate(groupComposeDraft, sel);
+  if (v.error) { groupComposeMsg = v.error; groupComposeErr = true; renderInbox(); return; }
+  groupComposeSending = true; groupComposeMsg = '发送中…'; groupComposeErr = false;
+  renderInbox();
+  try {
+    /* 现有频道发帖接口（W5 写鉴权、console 身份）：新帖落入该频道群聊串 */
+    const r = await apiFetch('/api/channel/send', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(groupSendPayload(v)) });
+    let d = null;
+    try { d = await r.json(); } catch (_) { d = null; }
+    if (!r.ok || !d || !d.ok || !d.threadId) throw new Error((d && d.error) || ('HTTP ' + r.status));
+    /* 立即入串：以中转返回的根消息 id 入本频道群聊 */
+    mergeInbox([{ id: d.threadId, from: 'console', to: '*', channel: v.channel,
+                  body: v.body, createdAt: new Date().toISOString(), urgency: 'normal' }]);
+    groupComposeDraft = '';
+    groupComposeMsg = '已发送到 #' + v.channel + ' 群聊';
+    groupComposeErr = false;
+  } catch (e) {
+    groupComposeMsg = '发送失败：' + e.message + '（内容已保留，可重试）';
+    groupComposeErr = true;
+  }
+  groupComposeSending = false;
+  renderInbox();
+  const msgs = document.querySelector('.conv-msgs');
+  if (msgs) msgs.scrollTop = msgs.scrollHeight;
+}
 function inboxView(){ return inboxWindow.filter(m => !inboxFilter || urgencyOf(m) === 'urgent'); }
 function mergeInbox(msgs){
   const known = new Set(inboxWindow.map(m => Number(m.id)));
@@ -2311,33 +2467,80 @@ function renderInbox(){
       const lastBody = String((c.last && c.last.body) || '').replace(/\s+/g, ' ');
       const sumChars = Array.from(lastBody);
       const summary = (c.last ? c.last.from + '：' : '') + (sumChars.length > 60 ? sumChars.slice(0, 60).join('') + '…' : lastBody);
-      return `<div class="conv-row${c.key === inboxSelectedConv ? ' is-selected' : ''}" data-conv="${esc(c.key)}" role="option" aria-selected="${c.key === inboxSelectedConv}"><div class="conv-row-head"><span class="conv-row-title">${esc(c.title)}</span>${cUrgent ? '<span class="badge badge--bad">紧急</span>' : ''}<span class="conv-row-time">${c.last ? jst(c.last.at || c.last.createdAt) : ''}</span></div><div class="conv-row-sum">${esc(summary)}</div><div class="conv-row-meta"><span>${c.count} 条消息</span>${cUnread ? `<span class="unread-mark">●</span><span>未读 ${cUnread}</span>` : ''}</div></div>`;
+      const isGroup = c.kind === 'channel';
+      return `<div class="conv-row${c.key === inboxSelectedConv ? ' is-selected' : ''}" data-conv="${esc(c.key)}" role="option" aria-selected="${c.key === inboxSelectedConv}"><div class="conv-row-head"><span class="conv-row-title">${esc(c.title)}</span>${isGroup ? '<span class="badge badge--accent">群聊</span>' : ''}${cUrgent ? '<span class="badge badge--bad">紧急</span>' : ''}<span class="conv-row-time">${c.last ? jst(c.last.at || c.last.createdAt) : ''}</span></div><div class="conv-row-sum">${esc(summary)}</div><div class="conv-row-meta">${isGroup ? `<span class="conv-row-parts">${esc((c.participants || []).map(groupSenderLabel).join('、'))}</span>` : ''}<span>${isGroup ? (c.participants || []).length + ' 人 · ' : ''}${c.count} 条消息</span>${cUnread ? `<span class="unread-mark">●</span><span>未读 ${cUnread}</span>` : ''}</div></div>`;
     }).join('');
-    /* 重复折叠保留：对时间倒序副本折叠后翻回正序展示（组内正序）。 */
-    const groups = foldInboxMessages([...sel.messages].reverse()).reverse();
-    const msgs = groups.map((g, i) => {
-      const latest = g.messages[0];
-      const n = g.messages.length;
-      const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
-      const body = g.body;
-      const chars = Array.from(body);
-      const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
-      inboxText['inb-' + i] = {full: body, summary};
-      const head = `<span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${urgencyBadge(latest)}：</span>`;
-      if (n === 1) {
-        return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}">${head}<span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
-      }
-      const key = 'g' + latest.id;
-      const open = inboxExpandedGroups.has(key);
-      const ids = g.messages.map(m => m.id).join(' ');
-      const asc = [...g.messages].reverse();
-      return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}" data-msgs="${ids}" data-group="${key}">${head}${inboxDedupBadge(n)} <span class="body-text" id="inb-${i}">${esc(summary)}</span> <button class="link-button" data-group-toggle="${key}">${open ? '收起' : '展开全部（' + n + ' 条）'}</button>${open ? `<div class="group-items">${asc.map(m => `<div class="group-item"><span class="text-dim">${jst(m.at || m.createdAt)}</span> <span class="body-text is-open">${esc(String(m.body || ''))}</span></div>`).join('')}</div>` : ''}</div>`;
-    }).join('');
-    $('inbox').innerHTML = `<div class="conv-layout"><div class="conv-list" role="listbox" aria-label="对话列表">${rows}</div><div class="conv-thread"><div class="conv-thread-head"><strong>${esc(sel.title)}</strong><span class="text-dim">${sel.count} 条消息 · 按时间正序</span></div><div class="conv-msgs">${msgs}</div></div></div>`;
+    /* #947 群聊消息流：按时间正序，逐条标发送人（头像+名+时间），
+       连续同发送人 5 分钟内收起头像/名（续行），跨日加日期分隔。
+       两人对话保持原折叠渲染不变。 */
+    let msgs;
+    if (sel.kind === 'channel') {
+      let prev = null, prevDay = '';
+      msgs = '<div class="group-msgs">' + sel.messages.map(m => {
+        const t = inboxMsgTime(m);
+        const day = t == null ? '' : new Date(t).toLocaleDateString('zh-CN', { timeZone: 'Asia/Tokyo' });
+        const daySep = day && day !== prevDay ? `<div class="group-day">${esc(day)}</div>` : '';
+        if (day) prevDay = day;
+        const cont = prev && prev.from === m.from && t != null && inboxMsgTime(prev) != null
+          && t - inboxMsgTime(prev) <= 5 * 60 * 1000 && !daySep;
+        const isUnread = !read.has(Number(m.id));
+        const own = m.from === 'console';
+        prev = m;
+        return daySep + `<div class="group-msg${cont ? ' is-cont' : ''}${own ? ' is-own' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${m.id}"><div>${cont ? '' : avatarHtml(m.from, m.avatarUrl, 'md')}</div><div>${cont ? '' : `<div class="group-msg-head"><span class="group-msg-name">${esc(groupSenderLabel(m.from))}</span>${urgencyBadge(m)}<span class="group-msg-time">${t == null ? '' : new Date(t).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false, hour: '2-digit', minute: '2-digit' })}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}</div>`}<div class="group-msg-body">${esc(String(m.body || ''))}</div></div></div>`;
+      }).join('') + '</div>';
+    } else {
+      /* 重复折叠保留：对时间倒序副本折叠后翻回正序展示（组内正序）。 */
+      const groups = foldInboxMessages([...sel.messages].reverse()).reverse();
+      const msgs = groups.map((g, i) => {
+        const latest = g.messages[0];
+        const n = g.messages.length;
+        const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
+        const body = g.body;
+        const chars = Array.from(body);
+        const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
+        inboxText['inb-' + i] = {full: body, summary};
+        const head = `<span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${urgencyBadge(latest)}：</span>`;
+        if (n === 1) {
+          return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}">${head}<span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
+        }
+        const key = 'g' + latest.id;
+        const open = inboxExpandedGroups.has(key);
+        const ids = g.messages.map(m => m.id).join(' ');
+        const asc = [...g.messages].reverse();
+        return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}" data-msgs="${ids}" data-group="${key}">${head}${inboxDedupBadge(n)} <span class="body-text" id="inb-${i}">${esc(summary)}</span> <button class="link-button" data-group-toggle="${key}">${open ? '收起' : '展开全部（' + n + ' 条）'}</button>${open ? `<div class="group-items">${asc.map(m => `<div class="group-item"><span class="text-dim">${jst(m.at || m.createdAt)}</span> <span class="body-text is-open">${esc(String(m.body || ''))}</span></div>`).join('')}</div>` : ''}</div>`;
+      }).join('');
+    }
+    const recipients = directRecipientsOf(sel);
+    const isGroupSel = sel.kind === 'channel';
+    const compose = isGroupSel ? `<div class="conv-compose"><div class="conv-compose-row"><textarea id="group-compose-body" rows="2" placeholder="发到 #${esc(sel.channel)} 群聊…（回车发送，Shift+回车换行）"${groupComposeSending ? ' disabled' : ''}>${esc(groupComposeDraft)}</textarea><button class="btn btn--primary" id="group-compose-send"${groupComposeSending ? ' disabled' : ''}>${groupComposeSending ? '发送中…' : '发送'}</button></div><span class="conv-compose-msg${groupComposeErr ? ' is-err' : ''}" id="group-compose-msg">${esc(groupComposeMsg)}</span></div>` : recipients.length ? `<div class="conv-compose"><div class="conv-compose-row">${recipients.length > 1 ? `<select id="conv-compose-to" aria-label="收件人"><option value="">选择收件人</option>${recipients.map(n => `<option value="${esc(n)}"${n === inboxComposeTo ? ' selected' : ''}>发给 ${esc(n)}</option>`).join('')}</select>` : ''}<textarea id="conv-compose-body" rows="2" placeholder="发给 ${esc(recipients.length === 1 ? recipients[0] : '所选成员')}…（回车发送，Shift+回车换行）"${inboxComposeSending ? ' disabled' : ''}>${esc(inboxComposeDraft)}</textarea><button class="btn btn--primary" id="conv-compose-send"${inboxComposeSending ? ' disabled' : ''}>${inboxComposeSending ? '发送中…' : '发送'}</button></div><span class="conv-compose-msg${inboxComposeErr ? ' is-err' : ''}" id="conv-compose-msg">${esc(inboxComposeMsg)}</span></div>` : '';
+    $('inbox').innerHTML = `<div class="conv-layout"><div class="conv-list" role="listbox" aria-label="对话列表">${rows}</div><div class="conv-thread"><div class="conv-thread-head"><strong>${esc(sel.title)}</strong>${sel.kind === 'channel' ? `<span class="badge badge--accent">群聊</span><span class="conv-participants conv-thread-parts" title="${esc((sel.participants || []).map(groupSenderLabel).join('、'))}">${esc((sel.participants || []).map(groupSenderLabel).join('、'))}</span>` : ''}<span class="text-dim conv-count">${sel.count} 条消息 · 按时间正序</span></div><div class="conv-msgs">${msgs}</div>${compose}</div></div>`;
   }
   document.querySelectorAll('#inbox .conv-row[data-conv]').forEach(el => el.onclick = () => {
     inboxSelectedConv = el.dataset.conv;
     renderInbox();
+  });
+  const composeBody = $('conv-compose-body');
+  if (composeBody) {
+    composeBody.oninput = () => { inboxComposeDraft = composeBody.value; };
+    composeBody.onkeydown = ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendDirectMessage(); }
+    };
+  }
+  const groupBody = $('group-compose-body');
+  if (groupBody) {
+    groupBody.oninput = () => { groupComposeDraft = groupBody.value; };
+    groupBody.onkeydown = ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendGroupMessage(); }
+    };
+  }
+  const composeTo = $('conv-compose-to');
+  if (composeTo) composeTo.onchange = () => { inboxComposeTo = composeTo.value; };
+  const composeSend = $('conv-compose-send');
+  if (composeSend) composeSend.onclick = () => sendDirectMessage();
+  const groupSend = $('group-compose-send');
+  if (groupSend) groupSend.onclick = () => sendGroupMessage();
+  document.querySelectorAll('#inbox .group-msg[data-msg]').forEach(el => el.onclick = () => {
+    showMessage(Number(el.dataset.msg));
   });
   document.querySelectorAll('#inbox .line-item[data-msg]').forEach(el => el.onclick = ev => {
     if (ev.target.dataset.expand || ev.target.dataset.groupToggle) return;
@@ -2602,7 +2805,7 @@ function renderWs(){
     const rel = curDir ? curDir + '/' + f.name : f.name;
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
-    return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span>📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
+    return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span class="file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
   }).join('') || '<div class="empty-note"><p style="margin:0">这个目录是空的。用上方上传按钮往当前目录放文件，或点子目录进入。</p></div>';
   $('wslist').querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; loadWs(); });
   $('wslist').querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
@@ -2654,7 +2857,7 @@ function renderWsSearch(){
     const rel = wsSearchRel(f);
     const name = f.name || rel.split('/').pop();
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${hl(rel, wsSearchQ)}</span></div>`;
-    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span>📄 ${hl(rel, wsSearchQ)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span class="file-name" title="${esc(rel)}">📄 ${hl(rel, wsSearchQ)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; clearWsSearch(); loadWs(); });
   box.querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
@@ -3392,7 +3595,7 @@ async function loadProject(name){
     if (!r.ok) throw new Error('项目不存在');
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
-    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
+    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="file-name project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
     const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task-card" data-task="${t.id}"><div class="task-card__title"><span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span><span class="badge">${statusMap[t.status] || t.status}</span></div><div class="task-card__meta"><span>${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</span></div>${t.result ? `<div class="task-card__result">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="text-dim">无相关任务</span>';
     const msgHtml = p.messages.length ? p.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub-title">文件（${p.files.length}）</h3>${filesHtml}
