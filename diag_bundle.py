@@ -15,6 +15,12 @@
                      摘要：共现窗数、最高种类数、每窗起止（JST）与种类
                      清单；无扫描结果时该节标 unknown 并写明原因类别，
                      导出照常成功、不影响退出码（见下）
+  retention.json     最近一次历史分层保留核查
+                     （history_retention_check.py --json）摘要：五类
+                     （events/alerts/audit/usage/probe）各自体积、记录数、
+                     最老时间、是否超保留，及超保留类数；无核查结果时
+                     该节标 unknown 并写明原因类别，导出照常成功、
+                     不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -46,6 +52,23 @@ round_check2.txt 写明原因，包照常生成。
   有效结果（扫过、无共现）：status=ok、窗数 0，与 unknown 区分。
   共现数据进包前与其它件同样过 redact_obj 脱敏，长文本截断。
 
+历史分层保留核查结果的取法（只读文件，不调用核查脚本、不改它）：
+  --retention-result <路径> 指向 history_retention_check.py --json 的
+  输出文件（对象：generated_at / exit_code / summary / categories，
+  categories 为五类条目，每条 category / path / status / size_bytes /
+  record_count / oldest_time / oldest_epoch / age_days /
+  retention_days / unknown_records / note；status 为
+  ok / over / missing / unknown，over 即超保留）。未给
+  --retention-result 时自动探测约定文件名
+  history-retention-latest.json：先当前工作目录，再本脚本同目录，
+  存在才读。显式给了就只认该路径，不回退自动探测。文件缺失/不存在/
+  JSON 坏/字段缺失或形状不对时 retention.json 标 status=unknown 并写
+  reason_category（missing / invalid_json / invalid_shape /
+  unreadable / forbidden_filename），manifest 的
+  retention_over_count 为 null；这是可选节，不抛栈、不改变退出码
+  口径（不因此变 1）。包内只留摘要字段（不带源文件 path），进包前
+  与其它件同样过 redact_obj 脱敏，长文本截断，不新增令牌类内容。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -61,6 +84,7 @@ round_check2.txt 写明原因，包照常生成。
         [--host 100.126.115.63] [--timeout 15]
         [--alert-limit 20] [--audit-limit 20]
         [--round-check round_check2.py] [--cooccur anomaly-cooccur-latest.json]
+        [--retention-result history-retention-latest.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -104,6 +128,8 @@ EXIT_PARAM = 2
 
 REDACTED = "***REDACTED***"
 COOCCUR_LATEST_NAME = "anomaly-cooccur-latest.json"
+RETENTION_LATEST_NAME = "history-retention-latest.json"
+RETENTION_CATEGORIES = ("events", "alerts", "audit", "usage", "probe")
 FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
 
 
@@ -176,6 +202,8 @@ class Config:
     round_check_path: str = None  # None = 本脚本同目录 round_check2.py
     cooccur_path: str = None  # None = 自动探测 anomaly-cooccur-latest.json
     cooccur_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
+    retention_path: str = None  # None = 自动探测 history-retention-latest.json
+    retention_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -511,6 +539,147 @@ def load_cooccur(cfg):
         return _cooccur_unknown("invalid_shape", source), False
 
 
+def _retention_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "over_count": None, "categories": [],
+        "summary": "历史分层保留核查结果未知（%s）" % reason_category,
+    }
+
+
+def _retention_int_or_none(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("retention 数值字段不是非负整数或 null")
+    return value
+
+
+def summarize_retention(data, source=None):
+    """history_retention_check.py --json 输出 -> 包内 retention 节摘要。
+
+    真实形状：{generated_at, exit_code, summary, categories:[五类条目]}，
+    每条含 category/status/size_bytes/record_count/oldest_time/
+    retention_days（另有 path/oldest_epoch/age_days/unknown_records/
+    note）。五类须齐全且不重复，必填字段缺失或类型不对抛 ValueError
+    （标 invalid_shape）。size_bytes/record_count/oldest_time 可为 null
+    （源文件 missing/unknown 时核查脚本即如此输出）。只取摘要字段、
+    不带源 path，截断长文本；脱敏在 _json_piece 的 redact_obj 里做。
+    """
+    if not isinstance(data, dict) or not isinstance(
+            data.get("categories"), list):
+        raise ValueError("retention JSON 不是含 categories 数组的对象")
+    by_category = {}
+    for entry in data["categories"]:
+        if not isinstance(entry, dict):
+            raise ValueError("retention 类条目不是对象")
+        for field_name in ("category", "status", "size_bytes",
+                           "record_count", "oldest_time",
+                           "retention_days"):
+            if field_name not in entry:
+                raise ValueError("retention 类条目缺字段 %s" % field_name)
+        category = entry["category"]
+        if category not in RETENTION_CATEGORIES or category in by_category:
+            raise ValueError("retention 类别未知或重复: %r" % (category,))
+        status = entry["status"]
+        if status not in ("ok", "over", "missing", "unknown"):
+            raise ValueError("retention status 未知: %r" % (status,))
+        oldest_time = entry["oldest_time"]
+        if oldest_time is not None and not isinstance(oldest_time, str):
+            raise ValueError("retention oldest_time 不是字符串或 null")
+        age_days = entry.get("age_days")
+        if age_days is not None and (isinstance(age_days, bool)
+                                     or not isinstance(age_days, (int, float))):
+            raise ValueError("retention age_days 不是数值或 null")
+        by_category[category] = {
+            "category": category,
+            "status": status,
+            "over_retention": status == "over",
+            "size_bytes": _retention_int_or_none(entry["size_bytes"]),
+            "record_count": _retention_int_or_none(entry["record_count"]),
+            "oldest_time": _trunc(oldest_time, 80) if oldest_time else None,
+            "oldest_time_jst": _jst_iso(oldest_time),
+            "age_days": age_days,
+            "retention_days": _retention_int_or_none(
+                entry["retention_days"]),
+            "unknown_records": _retention_int_or_none(
+                entry.get("unknown_records", 0)),
+            "note": _trunc(entry.get("note")),
+        }
+        if by_category[category]["retention_days"] is None:
+            raise ValueError("retention retention_days 不能为 null")
+    if set(by_category) != set(RETENTION_CATEGORIES):
+        raise ValueError("retention 五类不齐全")
+    categories = [by_category[c] for c in RETENTION_CATEGORIES]
+    over = [c for c in categories if c["over_retention"]]
+    lines = ["历史分层保留核查：超保留 %d 类（共 %d 类）"
+             % (len(over), len(categories))]
+    for c in categories:
+        lines.append(
+            "- %s status=%s size_bytes=%s record_count=%s "
+            "oldest_time=%s retention_days=%s over_retention=%s" % (
+                c["category"], c["status"],
+                "-" if c["size_bytes"] is None else c["size_bytes"],
+                "-" if c["record_count"] is None else c["record_count"],
+                c["oldest_time"] or "unknown", c["retention_days"],
+                "true" if c["over_retention"] else "false"))
+    summary_counts = data.get("summary")
+    if not isinstance(summary_counts, dict):
+        summary_counts = {}
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source,
+        "generated_at": _trunc(data.get("generated_at"), 80) or None,
+        "check_exit_code": data.get("exit_code")
+            if isinstance(data.get("exit_code"), int) else None,
+        "summary_counts": {
+            k: summary_counts.get(k) if isinstance(
+                summary_counts.get(k), int) else None
+            for k in ("ok", "over", "missing", "unknown")},
+        "over_count": len(over),
+        "over_categories": [c["category"] for c in over],
+        "categories": categories,
+        "summary": "\n".join(lines),
+    }
+
+
+def load_retention(cfg):
+    """读最近一次分层保留核查结果；缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --retention-result 只认该路径；未给时在约定
+    目录里探测 history-retention-latest.json，存在才读。
+    """
+    path = cfg.retention_path
+    if not path:
+        dirs = cfg.retention_auto_dirs or (os.getcwd(), HERE)
+        for d in dirs:
+            cand = os.path.join(d, RETENTION_LATEST_NAME)
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if not path:
+            return _retention_unknown("missing"), False
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _retention_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _retention_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _retention_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _retention_unknown("invalid_json", source), False
+    try:
+        return summarize_retention(data, source=source), True
+    except ValueError:
+        return _retention_unknown("invalid_shape", source), False
+
+
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
     参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
@@ -612,6 +781,15 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             "共现扫描结果未知（%s），可选节，不影响退出码"
             % cooccur["reason_category"]}
 
+    # 历史分层保留核查节（可选节：未知不影响退出码，不置 partial）
+    retention, retention_ok = load_retention(cfg)
+    pieces["retention.json"] = _json_piece(retention, cfg)
+    availability["retention.json"] = {
+        "ok": retention_ok,
+        "note": "" if retention_ok else
+            "分层保留核查结果未知（%s），可选节，不影响退出码"
+            % retention["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -630,6 +808,8 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
         "cooccur_status": cooccur["status"],
         "cooccur_window_count": cooccur["window_count"],
         "cooccur_max_kind_count": cooccur["max_kind_count"],
+        "retention_status": retention["status"],
+        "retention_over_count": retention["over_count"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -714,6 +894,11 @@ def main(argv=None, transport=None):
                          "（默认自动探测 anomaly-cooccur-latest.json："
                          "先当前目录、再脚本同目录；缺失/坏数据时包内"
                          "该节标 unknown，不影响退出码）")
+    ap.add_argument("--retention-result", default=None,
+                    help="history_retention_check.py --json 输出文件路径"
+                         "（默认自动探测 history-retention-latest.json："
+                         "先当前目录、再脚本同目录；缺失/坏数据时包内"
+                         "该节标 unknown，不影响退出码）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -732,6 +917,7 @@ def main(argv=None, transport=None):
         alert_limit=args.alert_limit, audit_limit=args.audit_limit,
         round_check_path=args.round_check,
         cooccur_path=args.cooccur,
+        retention_path=args.retention_result,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:

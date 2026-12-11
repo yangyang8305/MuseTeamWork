@@ -108,3 +108,11 @@ python3 tests/test_diag_bundle_901.py
 脱敏打码、参数错误退出码、重复导出不覆盖、摘要条数上限与截断、
 round_check2 缺失/有 FAIL 两种情形、zip 输出、禁止收集文件名判定、
 三服务探针形状。
+
+## 分层保留核查节（#917）
+包内含 `retention.json` 节：附带最近一次历史分层保留核查结果
+（`history_retention_check.py --json` 输出）。显式传
+`--retention-result <文件>` 只认该路径；未传时自动探测约定文件名
+`history-retention-latest.json`（先当前工作目录，再脚本同目录）。
+manifest 含 `retention_over_count`（超保留类数整数，未知时 null）；
+结果缺失/坏 JSON/字段缺失时该节标 unknown 且导出照常成功、退出码不变。
