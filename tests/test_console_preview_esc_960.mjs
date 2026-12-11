@@ -1,5 +1,5 @@
 // #960 预览弹层 Esc 关闭测试。缺省 ../console/console.html，可传参指定基线（预期至少 3 项失败）。
-// 跑法: node tests/test_console_preview_esc_960.mjs [path-to-console.html]
+// 跑法: node tests/test_console_preview_esc_960.mjs [控制台HTML路径]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

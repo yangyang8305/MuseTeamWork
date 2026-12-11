@@ -286,7 +286,6 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
    “最近 20” 从计数括号移出，改为独立的淡色备注 span */
 .board-column__count{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
 .board-column__note{color:var(--text-3);font-weight:400;margin-left:8px}
-.board-column__empty{color:var(--text-3);font-size:14px;padding:8px 0}
 /* 876 看板叙事摘要：页顶一行低权重文本，沿用 text-dim 与既有令牌，不新增卡片/色值 */
 .board-narrative{margin:0 0 8px;font-size:14px;line-height:1.5}
 .task-card{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 12px;margin-bottom:8px;cursor:pointer;background:var(--surface-1);min-width:0}
@@ -658,6 +657,12 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .empty-state{padding:44px 24px;text-align:center}
 .empty-state__title{font-size:15px;font-weight:650;margin:10px 0 6px}
 .empty-state__text{color:var(--text-2);font-size:13.5px}
+/* #963 空状态统一模板 compact 变体：看板列内/空目录用，小图标、间距收紧，不撑高列 */
+.empty-state--compact{max-width:none;margin:0;padding:18px 12px}
+.empty-state--compact .empty-state__icon{width:36px;height:36px;margin:0 auto 8px;font-size:14px}
+.empty-state--compact .empty-state__title{font-size:14px;margin:0 0 4px}
+.empty-state--compact .empty-state__text{margin:0;font-size:13px}
+.empty-state--compact .empty-state__actions{margin-top:12px}
 
 /* ---------- 窄屏：间距收一档，层级不丢 ---------- */
 @media (max-width:720px){
@@ -1041,6 +1046,20 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* #963 空状态统一模板：图标＋标题＋一句说明＋下一步动作（actions 可空，
+   每项 {label, goto, primary}，goto 走全局 [data-goto] 跳转）；compact 用于
+   看板列内/空目录等窄处。所有插值走 esc() 防注入。 */
+function emptyStateHtml(opts){
+  const o = opts || {};
+  const actions = (o.actions || []).map(a =>
+    '<button class="btn' + (a.primary ? ' btn--primary' : '') + '" data-goto="' + esc(a.goto) + '">' + esc(a.label) + '</button>').join('');
+  return '<div class="empty-state' + (o.compact ? ' empty-state--compact' : '') + '">' +
+    '<div class="empty-state__icon" aria-hidden="true">' + esc(o.icon || '◎') + '</div>' +
+    '<p class="empty-state__title">' + esc(o.title || '') + '</p>' +
+    (o.text ? '<p class="empty-state__text">' + esc(o.text) + '</p>' : '') +
+    (actions ? '<div class="empty-state__actions">' + actions + '</div>' : '') +
+    '</div>';
+}
 /* #850 搜索关键词高亮：大小写不敏感、多处命中全标、空关键词不高亮（与 esc 逐字一致）；
    用 indexOf 字面匹配不用正则，关键词含正则特殊字符不报错；每段先 esc 再拼 <mark>，转义不被破坏、防注入。 */
 function hl(text, q){
@@ -1987,25 +2006,25 @@ function renderBoard(){
     setBoardHeader('h-c', '进行中', c.length);
     setBoardHeader('h-d', '已完成', d.length);
     if (!boardResults.length) {
-      $('col-q').innerHTML = '<div class="board-column__empty">没有匹配的任务</div>';
+      $('col-q').innerHTML = emptyStateHtml({ compact: true, icon: '⌕', title: '没有匹配的任务', text: '换个成员或关键词再试。' });
       $('col-c').innerHTML = '';
       $('col-d').innerHTML = '';
     } else {
-      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
-      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
-      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : '<div class="board-column__empty">暂无已完成任务</div>';
+      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
+      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
+      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
     }
     $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
   } else {
     setBoardHeader('h-q', '排队', state.counts.queued);
     setBoardHeader('h-c', '进行中', state.counts.claimed);
     setBoardHeader('h-d', '已完成', state.counts.done, '最近 20');
-    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : '<div class="board-column__empty">暂无排队任务</div>';
-    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + timeHtml(t.claimExpiresAt, {absolute:true}) : ''}`, undefined, true)).join('') : '<div class="board-column__empty">暂无进行中任务</div>';
+    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
+    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + timeHtml(t.claimExpiresAt, {absolute:true}) : ''}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
     $('col-d').innerHTML = state.done.length ? state.done.map(t => {
       const pill = t.review === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.review === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
       return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} <span class="task-dur">排队 ${secs(t.claimSecs)}</span> <span class="task-dur">执行 ${secs(t.workSecs)}</span> ${pill}`, t.result ? '结果：' + esc(t.result) : '');
-    }).join('') : '<div class="board-column__empty">暂无已完成任务</div>';
+    }).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
     $('board-counts').textContent = '';
   }
   document.querySelectorAll('.task-card[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
@@ -2900,7 +2919,7 @@ function renderWs(){
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
     return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span class="file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
-  }).join('') || '<div class="empty-note"><p style="margin:0">这个目录是空的。用上方上传按钮往当前目录放文件，或点子目录进入。</p></div>';
+  }).join('') || emptyStateHtml({ compact: true, icon: '▤', title: '这个目录是空的', text: '用上方上传按钮往当前目录放文件，或点子目录进入。' });
   $('wslist').querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; loadWs(); });
   $('wslist').querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
   $('wslist').querySelectorAll('[data-versions]').forEach(el => el.onclick = ev => { ev.stopPropagation(); showWsVersions(el.dataset.versions, el.dataset.name); });
@@ -3680,7 +3699,7 @@ async function loadProjects(){
 }
 async function loadProject(name){
   if (!name) {
-    $('project').innerHTML = '<div class="empty-state"><div class="empty-state__icon">◎</div><p class="empty-state__title">还没有选择项目</p><p class="empty-state__text">从上方下拉里选一个项目，这里会列出它的文件、相关任务和相关消息。</p><div class="empty-state__actions"><button class="btn btn--primary" data-goto="outputs">去产出库看看</button><button class="btn" data-goto="workspace">去共享工作区</button></div></div>';
+    $('project').innerHTML = emptyStateHtml({ icon: '◎', title: '还没有选择项目', text: '从上方下拉里选一个项目，这里会列出它的文件、相关任务和相关消息。', actions: [{ label: '去产出库看看', goto: 'outputs', primary: true }, { label: '去共享工作区', goto: 'workspace' }] });
     return;
   }
   $('project').innerHTML = '<span class="text-dim">读取中…</span>';
@@ -3705,7 +3724,7 @@ let outputsShown = OUTPUT_SHOW_STEP;
 function renderOutputs(){
   const box = $('outputs');
   if (!outputsList) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
-  if (!outputsList.length) { box.innerHTML = '<div class="empty-note"><p style="margin:0">暂无产出。成员完成任务后，产出文件会汇总到这里；也可以去「共享工作区」按目录查看全部文件。</p></div>'; return; }
+  if (!outputsList.length) { box.innerHTML = emptyStateHtml({ icon: '▦', title: '暂无产出', text: '成员完成任务后，产出文件会汇总到这里；也可以去共享工作区按目录查看全部文件。', actions: [{ label: '去共享工作区', goto: 'workspace', primary: true }] }); return; }
   const shown = outputsList.slice(0, outputsShown);
   box.innerHTML = `<div class="text-dim" style="margin-bottom:12px">共 ${outputsList.length} 个，已显示 ${shown.length} 个</div><div class="output-grid">` + shown.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
@@ -3912,7 +3931,7 @@ function renderReview(){
   if (reviewPage >= pages) reviewPage = pages - 1;
   if (reviewPage < 0) reviewPage = 0;
   const slice = list.slice(reviewPage * RV_SIZE, reviewPage * RV_SIZE + RV_SIZE);
-  $('review-pending').innerHTML = list.length ? slice.map(t => reviewItem(t, $('review-q').value)).join('') : '<div class="empty-state"><div class="empty-state__icon">✓</div><p class="empty-state__title">暂无待审任务</p><p class="empty-state__text">没有符合条件的待审任务。任务完成后会先进入待审区，过审才算完成。</p><div class="empty-state__actions"><button class="btn btn--primary" data-goto="outputs">去产出库看看</button><button class="btn" data-goto="board">去任务看板</button></div></div>';
+  $('review-pending').innerHTML = list.length ? slice.map(t => reviewItem(t, $('review-q').value)).join('') : emptyStateHtml({ icon: '✓', title: '暂无待审任务', text: '没有符合条件的待审任务。任务完成后会先进入待审区，过审才算完成。', actions: [{ label: '去产出库看看', goto: 'outputs', primary: true }, { label: '去任务看板', goto: 'board' }] });
   $('rv-page').textContent = list.length ? `第 ${reviewPage + 1}/${pages} 页 · 共 ${list.length} 条` : '';
   $('rv-prev').disabled = reviewPage <= 0;
   $('rv-next').disabled = reviewPage >= pages - 1;
@@ -4580,9 +4599,7 @@ function changelogMetaText(data){
     ' · 最近 7 天、最多 150 条，时间均为 JST（Asia/Tokyo）';
 }
 function changelogEmptyHtml(title, text){
-  return '<div class="empty-state"><div class="empty-state__icon">◎</div>' +
-    '<p class="empty-state__title">' + esc(title) + '</p>' +
-    '<p class="empty-state__text">' + esc(text) + '</p></div>';
+  return emptyStateHtml({ icon: '◎', title, text });
 }
 function changelogHtml(data){
   const entries = changelogEntries(data);

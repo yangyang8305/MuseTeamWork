@@ -2,6 +2,7 @@
 """Fleet send helper: bus_send message or bus_create_task. Usage:
   fleet_send.py msg <to> <body...>
   fleet_send.py --check-topic <标题>
+  fleet_send.py --override-stats [--days N] [--json]
   fleet_send.py task [--force] [--high-risk] [--deliverables <path[,path...]>] [--baseline <shared .b64 name>] [--refresh-baseline] [--override-reason <文本>] <assignee> <title> <body...>
   选项（--force、--high-risk、--deliverables）必须写在成员名之前；成员名之后
   出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务
@@ -181,7 +182,22 @@
   --deliverables 时记本次被越过的命中摘要（工作树与近 30 天任务
   两路，共享区一路按 #698 既有口径不含在内）。不改三道守门、不改
   标题截断防护、exit 码不变。记录写入尽力而为（写失败不阻塞派
-  发、不改退出码），且经 sanitize_for_transcript 清洗、不含令牌。"""
+  发、不改退出码），且经 sanitize_for_transcript 清洗、不含令牌。
+  任务 #964：--override-stats [--days N] [--json] 只读统计
+  fleet_send_overrides.jsonl（路径口径同 overrides_path，
+  FLEET_OVERRIDES_FILE 可指临时文件）：按 at 过滤近 N 天
+  （缺省 7，N 须为正整数，非法参数 exit 2 并打印用法）。
+  分类口径：一条记录的全部 matched 词（repo_hits 与
+  task_hits 两路汇总）若都在通用词集合（TOPIC_GENERIC_TERMS
+  ∪ TOPIC_GENERIC_EN，大小写不敏感）内、或 matched 为空，
+  记为「通用词误拦」；含任一非通用词记为「疑似真同主题
+  越过」，不计入误拦数。输出窗口天数、记录总数（窗口内
+  at 可解析的记录）、误拦数、疑似真同主题数、高频误拦词
+  Top 10（次数降序、词升序 tie-break）、最近一条误拦的 at
+  与标题摘要（截断并清洗，不打印令牌类内容）；--json 输出
+  同字段机器可读。无记录时各计数 0、Top 空，exit 0；at
+  缺失/坏格式的记录跳过并计 skipped 数。本模式只读，不改
+  派发/守门/查重判定/既有退出码，不部署、不动密钥。"""
 import base64
 import hashlib
 import http.client
@@ -1459,6 +1475,224 @@ def find_prior_overrides(title, records=None):
     return [r for r in records if r.get("title") == title]
 
 
+# ---- --override-stats 派发查重误拦分类统计（任务 #964）----
+# 只读汇总 fleet_send_overrides.jsonl，给停用词表维护提供依据：
+# 近 N 天误拦几次、高频误拦词是哪些、哪些是真同主题越过。
+# 分类口径（与模块 docstring 同）：一条记录的全部 matched 词
+# （repo_hits 与 task_hits 两路汇总）若都在通用词集合
+# （TOPIC_GENERIC_TERMS ∪ TOPIC_GENERIC_EN，大小写不敏感）内、
+# 或 matched 为空，记为「通用词误拦」；含任一非通用词记为
+# 「疑似真同主题越过」，不计入误拦数。不改查重判定与通用词表。
+OVERRIDE_STATS_USAGE = (
+    "用法：fleet_send.py --override-stats [--days N] [--json]\n"
+    "--override-stats（任务 #964）：只读统计 fleet_send_overrides.jsonl"
+    "（FLEET_OVERRIDES_FILE 可指临时文件）近 N 天（缺省 7，N 须为正整数）"
+    "的 --force 越过记录：全部 matched 词都在通用词集合"
+    "（TOPIC_GENERIC_TERMS ∪ TOPIC_GENERIC_EN，大小写不敏感）内、"
+    "或 matched 为空，记为通用词误拦；含任一非通用词记为疑似真同主题越过。"
+    "输出记录总数、误拦数、疑似真同主题数、高频误拦词 Top 10、"
+    "最近一条误拦与 skipped 数；--json 输出同字段机器可读；"
+    "非法参数 exit 2。")
+GENERIC_FALSE_POSITIVE = "generic_false_positive"
+SUSPECTED_TRUE_TOPIC = "suspected_true_topic"
+_OVERRIDE_TITLE_LIMIT = 80
+
+
+def override_matched_terms(record):
+    """一条越过记录的全部 matched 词（repo_hits + task_hits 两路，
+    另容忍顶层 matched 列表）。非字符串项忽略，顺序保留。"""
+    terms = []
+    if not isinstance(record, dict):
+        return terms
+    sources = [record.get("matched")]
+    for key in ("repo_hits", "task_hits"):
+        hits = record.get(key)
+        if isinstance(hits, list):
+            for hit in hits:
+                if isinstance(hit, dict):
+                    sources.append(hit.get("matched"))
+    for matched in sources:
+        if isinstance(matched, (list, tuple)):
+            terms.extend(t for t in matched if isinstance(t, str) and t)
+        elif isinstance(matched, str) and matched:
+            terms.append(matched)
+    return terms
+
+
+def classify_override_record(record):
+    """纯函数：一条越过记录分类。全部 matched 词都在通用词集合
+    （TOPIC_GENERIC_TERMS ∪ TOPIC_GENERIC_EN，大小写不敏感）内、
+    或 matched 为空 → GENERIC_FALSE_POSITIVE（通用词误拦）；
+    含任一非通用词 → SUSPECTED_TRUE_TOPIC（疑似真同主题越过）。"""
+    generic = {t.lower() for t in TOPIC_GENERIC_TERMS | TOPIC_GENERIC_EN}
+    for term in override_matched_terms(record):
+        if term.lower() not in generic:
+            return SUSPECTED_TRUE_TOPIC
+    return GENERIC_FALSE_POSITIVE
+
+
+def _parse_override_at(value):
+    """解析记录 at（ISO 8601，容忍 Z 与无时区——无时区按 UTC）。
+    缺失/坏格式返回 None。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)
+
+
+def _override_title_summary(record):
+    """最近误拦的标题摘要：清洗令牌类内容后截断到合理长度。"""
+    title = record.get("title") if isinstance(record, dict) else ""
+    title = sanitize_for_transcript(str(title or ""))
+    if len(title) > _OVERRIDE_TITLE_LIMIT:
+        title = title[:_OVERRIDE_TITLE_LIMIT] + "…"
+    return title
+
+
+def override_stats(records, days=7, now=None):
+    """纯函数：近 days 天越过记录分类汇总。
+
+    窗口为 [now - days, now]（now 缺省当前 UTC）；at 缺失/坏格式
+    的记录跳过并计 skipped（不进总数）；窗口外记录不计。
+    total 为窗口内 at 可解析的记录数（误拦 + 疑似真同主题）。
+    高频误拦词只统计误拦记录的 matched 词（大小写不敏感归一，
+    逐次计数），Top 10 按次数降序、词升序 tie-break。
+    最近一条误拦按 at 最大取（并列取文件顺序靠后一条）。"""
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+        raise ValueError("days 须为正整数")
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=days)
+    total = 0
+    false_positive = 0
+    suspected = 0
+    skipped = 0
+    term_counts = {}
+    latest = None  # (at_dt, at_text, title_summary)
+    for record in records or []:
+        if not isinstance(record, dict):
+            skipped += 1
+            continue
+        at = _parse_override_at(record.get("at"))
+        if at is None:
+            skipped += 1
+            continue
+        if at < cutoff or at > now:
+            continue
+        total += 1
+        if classify_override_record(record) == GENERIC_FALSE_POSITIVE:
+            false_positive += 1
+            for term in override_matched_terms(record):
+                key = sanitize_for_transcript(term.lower())
+                term_counts[key] = term_counts.get(key, 0) + 1
+            if latest is None or at >= latest[0]:
+                latest = (at, record.get("at"),
+                          _override_title_summary(record))
+        else:
+            suspected += 1
+    top = [{"term": term, "count": count}
+           for term, count in sorted(
+               term_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+    latest_obj = ({"at": latest[1], "title": latest[2]}
+                  if latest is not None else None)
+    return {
+        "days": days,
+        "window_days": days,
+        "total": total,
+        "total_records": total,
+        "record_count": total,
+        "false_positive_count": false_positive,
+        "generic_false_positive_count": false_positive,
+        "suspected_true_topic_count": suspected,
+        "skipped": skipped,
+        "skipped_count": skipped,
+        "top_false_positive_terms": top,
+        "top_terms": top,
+        "latest_false_positive": latest_obj,
+        "latest_false_positive_at": latest_obj["at"] if latest_obj else None,
+        "latest_false_positive_title": (
+            latest_obj["title"] if latest_obj else None),
+    }
+
+
+def parse_override_stats_args(args):
+    """解析 --override-stats 之后的参数，返回 (days, as_json)。
+    非法参数（--days 缺值/非正整数、未知参数）打印用法并
+    SystemExit(2)。"""
+    days = 7
+    as_json = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--json":
+            as_json = True
+            i += 1
+        elif arg == "--days" or arg.startswith("--days="):
+            if arg == "--days":
+                if i + 1 >= len(args):
+                    print(OVERRIDE_STATS_USAGE, file=sys.stderr)
+                    raise SystemExit(2)
+                value = args[i + 1]
+                i += 2
+            else:
+                value = arg.split("=", 1)[1]
+                i += 1
+            try:
+                # 只接受十进制正整数写法（拒 1.5 / +3 / 007 以外
+                # 的宽松写法由 int() 兜底，负数与 0 在下面拒）。
+                if not value.isdigit():
+                    raise ValueError(value)
+                days = int(value)
+            except ValueError:
+                print(OVERRIDE_STATS_USAGE, file=sys.stderr)
+                raise SystemExit(2)
+            if days <= 0:
+                print(OVERRIDE_STATS_USAGE, file=sys.stderr)
+                raise SystemExit(2)
+        elif arg in ("--help", "-h"):
+            print(OVERRIDE_STATS_USAGE)
+            raise SystemExit(0)
+        else:
+            print(OVERRIDE_STATS_USAGE, file=sys.stderr)
+            raise SystemExit(2)
+    return days, as_json
+
+
+def run_override_stats(args):
+    """--override-stats 模式：读 overrides 记录（overrides_path
+    口径，FLEET_OVERRIDES_FILE 可指临时文件）并打印汇总，返回
+    exit 码（恒 0；无记录各计数 0、Top 空，不报错）。只读，
+    不写中转、不写本地日志、不打印令牌类内容。"""
+    days, as_json = parse_override_stats_args(args)
+    stats = override_stats(read_override_records(), days=days)
+    if as_json:
+        print(json.dumps(stats, ensure_ascii=False))
+        return 0
+    print(f"派发查重越过统计（近 {stats['days']} 天）：")
+    print(f"记录总数：{stats['total']}")
+    print(f"通用词误拦：{stats['false_positive_count']}")
+    print(f"疑似真同主题越过：{stats['suspected_true_topic_count']}")
+    print(f"跳过（at 缺失/坏格式）：{stats['skipped']}")
+    if stats["top_false_positive_terms"]:
+        print("高频误拦词 Top 10：")
+        for item in stats["top_false_positive_terms"]:
+            print(f"  {item['term']}：{item['count']}")
+    else:
+        print("高频误拦词 Top 10：（无）")
+    latest = stats["latest_false_positive"]
+    if latest:
+        print(f"最近一条误拦：{latest['at']} 《{latest['title']}》")
+    else:
+        print("最近一条误拦：（无）")
+    return 0
+
+
 # ---- task 参数解析防串位（任务 #628）----
 # 背景：#623 事故——fleet_send.py task 的选项解析只处理成员名
 # 之前的 --flag，位置参数之后出现的 --title/--body 被静默当成
@@ -1469,9 +1703,11 @@ def find_prior_overrides(title, records=None):
 USAGE = """用法：
   fleet_send.py msg <成员> <正文...>
   fleet_send.py --check-topic <标题>
+  fleet_send.py --override-stats [--days N] [--json]
   fleet_send.py task [--force] [--high-risk] [--deliverables <路径,...>] [--baseline <共享区 .b64 文件名>] [--local-path <仓库内路径>] [--refresh-baseline] [--override-reason <文本>] <成员> <标题> <正文>
   fleet_send.py --help
 --check-topic <标题>（任务 #718）：干跑预检，只跑主题查重两路并打印命中清单与放行／拦截判定，不建任务、不走守门、不写中转；放行 exit 0、拦截 exit 6、查重读不到 exit 1。
+--override-stats [--days N] [--json]（任务 #964）：只读统计 fleet_send_overrides.jsonl 近 N 天（缺省 7，N 须为正整数，非法参数 exit 2）的 --force 越过记录；全部 matched 词都在通用词集合（TOPIC_GENERIC_TERMS ∪ TOPIC_GENERIC_EN，大小写不敏感）内、或 matched 为空记为通用词误拦，含任一非通用词记为疑似真同主题越过；输出记录总数、误拦数、疑似真同主题数、高频误拦词 Top 10、最近一条误拦与 skipped 数，--json 输出同字段机器可读。
 选项（--force、--high-risk、--deliverables、--baseline、--local-path、--refresh-baseline、--override-reason）必须写在成员名之前；成员名之后
 出现的 --flag 不会被当作选项，标题或正文以 -- 开头时拒绝建任务。
 --high-risk（任务 #706）：高风险任务，在正文头加「【高风险·待放行】」标记（只放正文，不放标题），控制台审批门放行后成员方可执行。
@@ -1710,6 +1946,10 @@ def main(argv):
                   f"{len(report['task_generic'])} 个）", file=sys.stderr)
         print("干跑未建任务、未走守门、未写中转。", file=sys.stderr)
         raise SystemExit(6 if blocked else 0)
+    if cmd == "--override-stats":
+        # 任务 #964：只读误拦分类统计，不建任务、不走守门、
+        # 不写中转与本地日志；非法参数在解析处 exit 2。
+        raise SystemExit(run_override_stats(argv[2:]))
     if cmd == "msg":
         to, body = argv[2], " ".join(argv[3:])
         print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
