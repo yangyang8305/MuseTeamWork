@@ -158,6 +158,7 @@ TMPDIR 影响：它们是固定名、每轮覆盖、不累积，不在本次清�
 """
 
 import argparse
+import ast
 import glob
 import json
 import os
@@ -771,6 +772,110 @@ def check_fixtures(root):
                                    ref.get("line_text", "")))})
     return problems
 
+
+
+def _is_main_guard(node):
+    """If 节点是否为 if __name__ == "__main__": 守卫（两种写法）。"""
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    sides = [test.left] + list(test.comparators)
+    names = [n.id for n in sides if isinstance(n, ast.Name)]
+    consts = [n.value for n in sides if isinstance(n, ast.Constant)]
+    return "__name__" in names and "__main__" in consts
+
+
+def _toplevel_exit_hits(tree):
+    """AST 扫模块级顶层退出/用例执行，返回 [(lineno, kind)]。
+
+    任务 #996：test_diag_bundle_forbidden_981.py 曾在顶层执行全部
+    用例并 sys.exit，unittest discover import 时抛 SystemExit 记
+    loader 红。口径：模块级（不在函数/类定义内、不在 __main__
+    守卫内）的 sys.exit 调用、raise SystemExit、以及顶层
+    for/while 循环里跑 assert 或调用 test_*/check* 函数的用例
+    执行循环，命中即报。注释/字符串里的 sys.exit 不报（AST
+    天然满足）。
+    """
+    hits = []
+
+    def loop_runs_cases(node):
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Assert):
+                return True
+            if isinstance(sub, ast.Call):
+                func = sub.func
+                name = ""
+                if isinstance(func, ast.Name):
+                    name = func.id
+                elif isinstance(func, ast.Attribute):
+                    name = func.attr
+                if name.startswith("test_") or name.startswith("check"):
+                    return True
+        return False
+
+    def walk(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.ClassDef)):
+                continue
+            if _is_main_guard(child):
+                continue
+            if isinstance(child, ast.Call):
+                func = child.func
+                if (isinstance(func, ast.Attribute)
+                        and func.attr == "exit"
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id == "sys"):
+                    hits.append((child.lineno, "sys.exit"))
+            if isinstance(child, ast.Raise) and child.exc is not None:
+                exc = child.exc
+                name = ""
+                if isinstance(exc, ast.Name):
+                    name = exc.id
+                elif isinstance(exc, ast.Call) and isinstance(
+                        exc.func, ast.Name):
+                    name = exc.func.id
+                if name == "SystemExit":
+                    hits.append((child.lineno, "raise SystemExit"))
+            if isinstance(child, (ast.For, ast.While)) \
+                    and loop_runs_cases(child):
+                hits.append((child.lineno, "顶层用例执行循环"))
+            walk(child)
+
+    walk(tree)
+    return hits
+
+
+def check_toplevel_exit(root):
+    """预检：扫 tests/test_*.py 顶层退出/用例执行（任务 #996）。
+
+    返回与 check_fixtures 同格式的问题清单（kind=
+    "toplevel_exit"，带 test_file、line、message）；无命中返回
+    空清单。语法错误的文件不在本扫描报（discover 自会报）。
+    """
+    problems = []
+    tests_dir = os.path.join(root, "tests")
+    for path in sorted(glob.glob(os.path.join(tests_dir, "test_*.py"))):
+        test_file = os.path.relpath(path, root)
+        try:
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=path)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for lineno, kind in _toplevel_exit_hits(tree):
+            problems.append({
+                "kind": "toplevel_exit",
+                "test_file": test_file, "line": lineno,
+                "message": ("测试文件顶层退出/执行用例 %s"
+                            "（%s 第 %d 行）：import 时即执行，"
+                            "unittest discover 会记 loader 红；"
+                            "请收进 main() 并以 __main__ 守卫调用"
+                            % (kind, test_file, lineno))})
+    return problems
 
 def format_fixture_problems(problems):
     """把预检问题清单格式化为一行一条的可读文本。"""
@@ -1689,7 +1794,7 @@ def main(argv=None):
     # 夹具预检（任务 #648，#650 返工）：套件开始前先做；有问题时报缺
     # 哪一个文件、哪一行引用它，套件不启动，退出码 2。夹具齐全时
     # 不影响正常跑。
-    problems = check_fixtures(root)
+    problems = check_fixtures(root) + check_toplevel_exit(root)
     if problems:
         sys.stderr.write(format_fixture_problems(problems) + "\n")
         sys.stderr.write(

@@ -901,7 +901,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
             </div>
             <div id="rv-bulk-note-box" style="display:none;margin-top:8px">
               <input id="rv-bulk-note" placeholder="驳回原因（必填）" style="min-width:280px">
-              <button class="btn btn--small btn--danger" id="rv-bulk-note-ok">确认驳回</button>
+              <button class="btn btn--small btn--danger" id="rv-bulk-note-ok" disabled>确认驳回</button>
               <button class="btn btn--small" id="rv-bulk-note-cancel">取消</button>
             </div>
             <div id="review-pending">—</div>
@@ -911,7 +911,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
             </section>
             <div id="rv-od-note-box" style="display:none;margin-top:8px">
               <input id="rv-od-note" placeholder="待主人决定原因（必填）" style="min-width:280px">
-              <button class="btn btn--small" id="rv-od-note-ok">确认标记</button>
+              <button class="btn btn--small" id="rv-od-note-ok" disabled>确认标记</button>
               <button class="btn btn--small" id="rv-od-note-cancel">取消</button>
             </div>
             <section id="rv-od-section" style="margin-top:16px">
@@ -1098,6 +1098,47 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- #995 危险写操作确认摘要统一 ----------
+   过审/驳回/取消/改派/放行/静默/删除/停派等写操作，提交前统一弹确认摘要：
+   对象号、对象标题（无标题用可识别名称、超长截断）、后果一句、不可逆点一句。
+   取消确认即 return：不发请求、状态不变、审计无新记录（保持既有行为）。 */
+function dangerTitle(title){
+  const t = String(title == null ? '' : title).trim();
+  if (!t) return '（无标题）';
+  return t.length > 60 ? t.slice(0, 60) + '…' : t;
+}
+function dangerConfirmText(o){
+  const lines = ['确认' + o.action + '？'];
+  if (Array.isArray(o.items) && o.items.length) {
+    lines.push('对象（共 ' + o.items.length + ' 项）：');
+    o.items.slice(0, 20).forEach(it => lines.push('· #' + it.id + ' 《' + dangerTitle(it.title) + '》'));
+    if (o.items.length > 20) lines.push('· …其余 ' + (o.items.length - 20) + ' 项：' + o.items.slice(20).map(it => '#' + it.id).join('、'));
+  } else {
+    lines.push('对象：' + (o.id != null && o.id !== '' ? '#' + o.id + ' ' : '') + '《' + dangerTitle(o.title) + '》');
+  }
+  lines.push('后果：' + o.consequence);
+  lines.push('不可逆点：' + o.irreversible);
+  lines.push('取消则状态不变、不发请求、审计无新记录。');
+  return lines.join('\n');
+}
+function dangerConfirm(o){ return confirm(dangerConfirmText(o)); }
+function taskTitleById(id){
+  try {
+    const pools = [];
+    if (typeof state !== 'undefined' && state) pools.push(state.queued, state.claimed, state.done);
+    if (typeof boardResults !== 'undefined' && boardResults) pools.push(boardResults);
+    if (typeof reviewData !== 'undefined' && reviewData) pools.push(reviewData.pending, reviewData.decided, ownerDecisionList());
+    if (typeof gateData !== 'undefined' && gateData) pools.push(gateData.pending);
+    for (const pool of pools) {
+      const hit = (pool || []).find(t => Number(t.id) === Number(id));
+      if (hit) return hit.title || '';
+    }
+  } catch (e) { /* 标题查不到时用无标题口径，不阻断确认 */ }
+  return '';
+}
+function taskConfirmItems(ids){ return ids.map(id => ({ id, title: taskTitleById(id) })); }
+
 /* #963 空状态统一模板：图标＋标题＋一句说明＋下一步动作（actions 可空，
    每项 {label, goto, primary}，goto 走全局 [data-goto] 跳转）；compact 用于
    看板列内/空目录等窄处。所有插值走 esc() 防注入。 */
@@ -1833,6 +1874,9 @@ async function dispatchSoul(name){
   } catch (e) { if (msg) msg.textContent = '下发失败：' + e.message; }
 }
 async function toggleDispatchPause(name, paused){
+  if (!dangerConfirm({ action: paused ? '暂停派活' : '恢复派活', title: name,
+    consequence: paused ? '该成员不再被自动改派与手动派发，成员照常显示。' : '该成员恢复可被自动改派与手动派发。',
+    irreversible: paused ? '暂停期间不会给该成员派新任务，须手动恢复派活。' : '恢复后新派发可立即指派给该成员。' })) return;
   const msg = $('dp-msg');
   if (msg) msg.textContent = '提交中…';
   try {
@@ -2020,9 +2064,10 @@ function openReassign(id, current){
       <tr><th>改派原因</th><td><textarea id="reassign-reason" placeholder="必填：为什么改派" style="width:100%"></textarea></td></tr>
     </table></div>
     <div id="reassign-msg" class="text-dim" style="margin:8px 0"></div>
-    <button class="btn btn--primary" id="reassign-confirm">确认改派</button>
+    <button class="btn btn--primary" id="reassign-confirm" disabled>确认改派</button>
     <button class="btn" id="reassign-cancel">取消</button>`);
   $('reassign-cancel').onclick = closeDrawer;
+  $('reassign-reason').addEventListener('input', e => { $('reassign-confirm').disabled = !e.target.value.trim(); });
   $('reassign-confirm').onclick = () => submitReassign(id);
 }
 async function submitReassign(id){
@@ -2032,6 +2077,9 @@ async function submitReassign(id){
   if (!target) { msg.textContent = '请选择目标成员。'; return; }
   if (isDispatchPausedMember(target)) { msg.textContent = '该成员已暂停派活，无法改派。'; return; }
   if (!reason) { msg.textContent = '请填写改派原因（必填），否则不提交。'; return; }
+  if (!dangerConfirm({ action: '改派', id, title: taskTitleById(id),
+    consequence: '任务改派给 ' + target + '，生成新任务在其名下排队，改派原因记入留言。',
+    irreversible: '改派成功后新任务已建，控制台无撤销改派入口。' })) return;
   msg.textContent = '提交中…';
   try {
     const r = await apiFetch('/api/tasks/' + encodeURIComponent(id) + '/reassign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: target, reason, by: 'console' }) });
@@ -2223,6 +2271,9 @@ async function bdBulkSubmit(action){
     body.assignee = target;
     body.reason = ($('bd-bulk-reason').value || '').trim() || '批量改派';
   }
+  if (!dangerConfirm({ action: action === 'cancel' ? '批量取消任务' : '批量改派任务', items: taskConfirmItems(ids),
+    consequence: action === 'cancel' ? '所选任务逐个取消，不再排队或执行。' : '所选任务逐个改派给 ' + body.assignee + '，各自生成新任务排队。',
+    irreversible: action === 'cancel' ? '取消成功的任务关闭，控制台无恢复入口。' : '改派成功后新任务已建，控制台无撤销改派入口。' })) return;
   if (msg) msg.textContent = '提交中…';
   try {
     const r = await apiFetch('/api/tasks/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -2395,6 +2446,10 @@ async function loadAutoReassign(){
 async function toggleAutoReassign(){
   const btn = $('ar-toggle'), msg = $('ar-msg');
   if (!btn || !msg || btn.disabled) return;
+  const turningOff = autoReassign && autoReassign.enabled !== false;
+  if (!dangerConfirm({ action: turningOff ? '关闭自动改派' : '开启自动改派', title: '自动改派开关',
+    consequence: turningOff ? '停滞任务不再被自动改派给其他成员。' : '停滞任务会被自动改派给其他成员并生成新任务。',
+    irreversible: turningOff ? '关闭期间停滞任务只会停滞，不会自动补派。' : '开启后已发生的自动改派生成的新任务不会自动撤回。' })) return;
   btn.disabled = true;
   msg.classList.remove('text-err');
   msg.textContent = '切换中…';
@@ -3283,7 +3338,9 @@ async function showWsVersions(rel, name, restoredName){
   } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">版本读取失败：' + esc(e.message) + '</span>'; }
 }
 async function restoreWsVersion(rel, name, versionName){
-  if (!confirm('取回该版本会覆盖当前文件，确定吗？')) return;
+  if (!dangerConfirm({ action: '取回旧版本', title: rel + '（版本 ' + versionName + '）',
+    consequence: '旧版本内容写回并覆盖当前文件 ' + name + '。',
+    irreversible: '当前文件内容被覆盖，覆盖前内容只可能在版本列表中另行取回。' })) return;
   $('drawer-body').innerHTML = '<span class="text-dim">取回中…</span>';
   try {
     const r = await apiFetch('/api/ws/version?path=' + encodeURIComponent(rel) + '&name=' + encodeURIComponent(versionName));
@@ -3410,6 +3467,9 @@ async function loadWsTrash(){
   }
 }
 async function restoreWsTrash(path){
+  if (!dangerConfirm({ action: '恢复回收站文件', title: path,
+    consequence: '该文件从回收站恢复回共享工作区原路径。',
+    irreversible: '恢复后回收站中不再保留这条记录；如需再删须重新删除。' })) return;
   const msg = $('ws-trash-msg');
   msg.classList.remove('text-err');
   msg.textContent = '恢复中…';
@@ -3431,7 +3491,9 @@ function purgeWsTrash(path){
   const msg = $('ws-trash-msg');
   msg.classList.remove('text-err');
   msg.textContent = '彻底清除需总管侧工具带管理令牌执行；浏览器不保存管理令牌，未发送清除请求。';
-  alert('彻底清除 ' + path + ' 需总管侧工具带管理令牌执行。\n浏览器不保存管理令牌，本页未发送清除请求；请由总管侧工具完成清除。');
+  alert(dangerConfirmText({ action: '彻底清除回收站文件', title: path,
+    consequence: '需总管侧工具带管理令牌执行，浏览器不保存管理令牌，本页未发送清除请求。',
+    irreversible: '彻底清除后文件不可恢复，请由总管侧工具确认后再清除。' }));
 }
 
 /* ---------- 用量 ---------- */
@@ -3603,6 +3665,10 @@ async function loadWsCleanupList(){
 }
 async function submitWsCleanup(){
   if (!wsCleanupDir || wsCleaning) return;
+  const oldFiles = wsOldFiles() || [];
+  if (!dangerConfirm({ action: '清理超期文件', title: wsCleanupDir + ' 下超过 ' + WS_CLEAN_DAYS + ' 天的文件（' + oldFiles.length + ' 个）',
+    consequence: '清单中 ' + oldFiles.length + ' 个超期文件被删除并释放空间。',
+    irreversible: '清理成功后文件从共享区移除，本页无撤销清理入口。' })) return;
   wsCleaning = true;
   wsCleanupMsg = '清理中…'; renderWsCleanList();
   try {
@@ -3905,7 +3971,12 @@ async function loadOutputs(){
 /* ---------- 待审区 ---------- */
 async function decide(id, decision){
   let note = '';
-  if (decision === 'rejected') { note = prompt('驳回原因（必填，记进评审记录）：') || ''; if (!note.trim()) { alert('驳回需要写原因'); return; } }
+  if (decision === 'rejected') { note = prompt(dangerConfirmText({ action: '驳回', id, title: taskTitleById(id),
+      consequence: '任务评审记为已驳回，驳回原因记进评审记录；任务不回排队。',
+      irreversible: '驳回决定记入评审记录，控制台无撤销驳回入口。' }) + '\n驳回原因（必填，记进评审记录）：') || ''; if (!note.trim()) { alert('驳回需要写原因'); return; } }
+  else if (!dangerConfirm({ action: '过审', id, title: taskTitleById(id),
+      consequence: '任务评审记为已过审，过审才算完成。',
+      irreversible: '过审决定记入评审记录，控制台无撤销过审入口。' })) return;
   try {
     const r = await apiFetch('/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision, by: $('reviewer').value, note }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
@@ -3923,6 +3994,7 @@ function ownerDecisionList(){
 function markOwnerDecisionOpen(id){
   odTargetId = id;
   $('rv-od-note').value = '';
+  $('rv-od-note-ok').disabled = true;
   $('rv-od-note-box').style.display = '';
   $('rv-od-note').focus();
 }
@@ -3930,6 +4002,9 @@ async function markOwnerDecisionConfirm(){
   const note = ($('rv-od-note').value || '').trim();
   if (!note) { alert('请填写待主人决定原因'); return; } // 原因必填，空不提交
   if (odTargetId == null) return;
+  if (!dangerConfirm({ action: '标记待主人决定', id: odTargetId, title: taskTitleById(odTargetId),
+    consequence: '任务移入待主人决定列，标记原因记入记录，暂不作过审/驳回决定。',
+    irreversible: '标记后须由主人在待主人决定列作决定，控制台无取消标记入口。' })) return;
   try {
     const r = await apiFetch('/api/review/owner-decision', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [odTargetId], by: $('reviewer').value, note }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
@@ -3987,7 +4062,9 @@ async function loadGate(){
   } catch (e) { $('review-gate').textContent = '读取失败：' + e.message; }
 }
 async function releaseGate(id){
-  if (!confirm(`放行任务 #${id}？放行后成员可以执行，放行消息会发给该成员。`)) return;
+  if (!dangerConfirm({ action: '放行', id, title: taskTitleById(id),
+    consequence: '放行后成员可以执行该高风险任务，放行消息会发给该成员并记审计。',
+    irreversible: '放行消息发出后成员即可动手，控制台无撤回放行入口。' })) return;
   try {
     const r = await apiFetch(`/api/gate/${id}/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: $('reviewer').value }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
@@ -4019,6 +4096,10 @@ function bulkToggle(id, checked){
 async function bulkSubmit(decision, note){
   const ids = [...bulkSelected].sort((a, b) => a - b);
   if (!ids.length) { alert('请先勾选待审任务'); return null; } // 批量提交需先勾选
+  if (decision === 'rejected' && !(note || '').trim()) { alert('驳回需要写原因'); return null; } // 无原因不提交（批量驳回）
+  if (!dangerConfirm({ action: decision === 'approved' ? '批量过审' : '批量驳回', items: taskConfirmItems(ids),
+    consequence: decision === 'approved' ? '所选任务逐个记为已过审，过审才算完成。' : '所选任务逐个记为已驳回，驳回原因记进评审记录；任务不回排队。',
+    irreversible: '评审决定逐个记入记录，控制台无批量撤销入口。' })) return null;
   try {
     const r = await apiFetch('/api/review/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, decision, by: $('reviewer').value, note: note || '' }) });
     const v = await r.json();
@@ -4039,6 +4120,7 @@ async function bulkSubmit(decision, note){
 }
 function bulkRejectOpen(){
   if (!bulkSelected.size) { alert('请先勾选待审任务'); return; } // 批量驳回需先勾选
+  $('rv-bulk-note-ok').disabled = !$('rv-bulk-note').value.trim();
   $('rv-bulk-note-box').style.display = '';
   $('rv-bulk-note').focus();
 }
@@ -4117,8 +4199,10 @@ $('review-q').addEventListener('input', () => { reviewPage = 0; renderReview(); 
 $('rv-select-all').onchange = e => bulkSetAll(e.target.checked);
 $('rv-bulk-approve').onclick = () => bulkSubmit('approved', '');
 $('rv-bulk-reject').onclick = () => bulkRejectOpen();
+$('rv-bulk-note').addEventListener('input', e => { $('rv-bulk-note-ok').disabled = !e.target.value.trim(); });
 $('rv-bulk-note-ok').onclick = () => bulkRejectConfirm();
 $('rv-bulk-note-cancel').onclick = () => { $('rv-bulk-note-box').style.display = 'none'; $('rv-bulk-note').value = ''; };
+$('rv-od-note').addEventListener('input', e => { $('rv-od-note-ok').disabled = !e.target.value.trim(); });
 $('rv-od-note-ok').onclick = () => markOwnerDecisionConfirm();
 $('rv-od-note-cancel').onclick = () => { $('rv-od-note-box').style.display = 'none'; $('rv-od-note').value = ''; odTargetId = null; };
 $('rv-od-note').addEventListener('keydown', e => { if (e.key === 'Enter') markOwnerDecisionConfirm(); });
@@ -4792,7 +4876,9 @@ function renderAlertExtras(){
    消失后若再次触发会重新出现。失败弹框提示，不改本地状态。 */
 async function clearAlert(fingerprint, label){
   if (!fingerprint) return;
-  if (!confirm('确定手动清除这条告警吗？\n' + (label || fingerprint) + '\n触发条件仍在时不会重新出现；条件消失后若再次触发会重新出现。')) return;
+  if (!dangerConfirm({ action: '手动清除告警', title: label || fingerprint,
+    consequence: '这条告警从未清除列表移除，历史记为手动清除。',
+    irreversible: '触发条件仍在时不会重新出现；条件消失后若再次触发会重新出现。' })) return;
   try {
     const r = await apiFetch('/api/alerts/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('清除失败（' + r.status + '）')); }
@@ -4855,6 +4941,9 @@ async function createSilence(){
   if (!kind) { msg.textContent = '请先选 kind（需有告警历史）'; return; }
   const body = { kind, hours };
   if (agent) body.agent = agent;
+  if (!dangerConfirm({ action: '静默告警', title: kind + '（' + (agent || '全部成员') + '，' + hours + ' 小时）',
+    consequence: '该类告警在静默期内不再提醒，到期或手动取消静默后恢复。',
+    irreversible: '静默期内被压下的提醒不会在事后补发。' })) return;
   msg.textContent = '提交中…';
   try {
     const r = await apiFetch('/api/alerts/silence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -4866,6 +4955,9 @@ async function createSilence(){
 async function cancelSilence(i){
   const s = (silences || [])[i];
   if (!s) return;
+  if (!dangerConfirm({ action: '取消静默', title: (s.kind || '') + '（' + (s.agent || '全部成员') + '）',
+    consequence: '该类告警立即恢复提醒。',
+    irreversible: '取消后新触发的告警会正常提醒，须重新静默才能再次压下。' })) return;
   const p = new URLSearchParams({ kind: s.kind || '' });
   if (s.agent) p.set('agent', s.agent);
   try {
@@ -5406,6 +5498,10 @@ async function dispatchTemplate(id){
   } catch (e) { setMsg('派发失败：' + e.message); }
 }
 async function deleteTemplate(id){
+  const tpl = (templates || []).find(t => t.id === id);
+  if (!dangerConfirm({ action: '删除模板', id, title: tpl ? (tpl.name || tpl.title || '') : '',
+    consequence: '该派发模板被删除，不能再用它派发任务。',
+    irreversible: '删除后控制台无恢复模板入口，须重新新建。' })) return;
   try {
     const r = await apiFetch('/api/templates?id=' + encodeURIComponent(id), { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('删除失败（' + r.status + '）')); }
