@@ -1,13 +1,13 @@
 // 任务 #873：清理计划控制台只读预览。
 // 用法：node tests/test_console_cleanup_preview_873.mjs [console.html 路径]
-// 缺省测仓库 ../console.html（现行版，#1015 改指；原缺省 console-v115.html 已删）。
+// 缺省测仓库 ../console-v115.html；传 v114 基线路径做对照（应有失败）。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console", "console.html");
+const target = process.argv[2] || [join(here, "..", "console", "console.html"), join(here, "..", "console.html"), join(here, "..", "console-v115.html")].find(p => { try { readFileSync(p); return true; } catch { return false; } }); // #1049 缺省测现行版，传基线路径做对照
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -17,6 +17,18 @@ function check(name, ok) {
 }
 
 // 提取纯函数块，用桩 esc/jst/fmtBytes 运行（与页面同名函数等价口径）
+
+// #1049：现行 console 的纯函数块依赖 #951 fmtTimeAbs / #1040 fmtNum/fmtBytes，
+// 从被测 html 抽取其真实定义注入（基线无定义时用等价桩，基线块不依赖它们）。
+const extractDef = (name) => {
+  const mm = html.match(new RegExp("const " + name + " = [\\s\\S]*?\\n\\};"));
+  return mm ? mm[0] : "";
+};
+const FMT_DEFS = ["fmtTimeAbs", "fmtNum", "fmtBytes"].map(extractDef).filter(Boolean).join("\n")
+  || "const fmtTimeAbs=t=>{const ms=typeof t==='number'?t:Date.parse(t);if(!Number.isFinite(ms))return '';const d=new Date(ms+9*3600*1000);const p=n=>String(n).padStart(2,'0');return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());};"
+   + "const fmtNum=n=>n==null||n===''||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3});"
+   + "const fmtBytes=n=>{if(n==null||!Number.isFinite(Number(n))||Number(n)<0)return '—';const v=Number(n);return v<1024?fmtNum(Math.round(v))+' B':(v/1024).toFixed(1)+' KB';};";
+
 const m = html.match(/\/\* cleanup-plan-873:start \*\/([\s\S]*?)\/\* cleanup-plan-873:end \*\//);
 check("存在 cleanup-plan-873 纯函数块", !!m);
 let api = null;
@@ -24,10 +36,9 @@ if (m) {
   const ctx = {
     esc: s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])),
     jst: iso => iso ? "JST(" + iso + ")" : "—",
-    fmtBytes: n => n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB",
   };
   vm.createContext(ctx);
-  vm.runInContext(m[1] + "\nthis.__api = { cleanupPlanSummary, cleanupPlanHtml, CLEANUP_PLAN_PATHS };", ctx);
+  vm.runInContext(FMT_DEFS + m[1] + "\nthis.__api = { cleanupPlanSummary, cleanupPlanHtml, CLEANUP_PLAN_PATHS };", ctx);
   api = ctx.__api;
 }
 check("纯函数可运行", !!api);
@@ -53,7 +64,7 @@ check("三类计数与文件逐项一致", !!sum &&
 check("生成时间取 generated_at", !!sum && sum.generatedAt === "2026-12-10T15:54:24Z");
 
 const out = api ? api.cleanupPlanHtml(plan) : "";
-check("渲染含候选总数与原始总字节", out.includes("候选总数 378") && out.includes("10604807 字节"));
+check("渲染含候选总数与原始总字节", out.includes("候选总数 378") && out.includes("10,604,807 字节") /* #1040 fmtNum 千分位 */);
 check("渲染含三类计数", out.includes(">29<") && out.includes(">265<") && out.includes(">84<"));
 check("渲染含生成时间", out.includes("2026-12-10T15:54:24Z"));
 check("渲染无删除/执行按钮", !/<button/i.test(out) && !/删除|执行清理|确认清理/.test(out));

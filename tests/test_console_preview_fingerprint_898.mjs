@@ -9,9 +9,20 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// #1019：缺省改指现行版 ../console.html（原首选 console-v117.html 已删），console/console.html 为备选布局。
-const htmlPath = process.env.CONSOLE_HTML || [path.join(here, '..', 'console', 'console.html')].find(p => fs.existsSync(p));
+const htmlPath = process.env.CONSOLE_HTML || [path.join(here, '..', 'console', 'console.html'), path.join(here, '..', 'console.html'), path.join(here, '..', 'console-v117.html')] /* #1049 现行版优先，基线用 CONSOLE_HTML 传 */.find(p => fs.existsSync(p));
 const html = fs.readFileSync(htmlPath, 'utf8');
+
+
+// #1049：现行 console 的纯函数块依赖 #951 fmtTimeAbs / #1040 fmtNum/fmtBytes，
+// 从被测 html 抽取其真实定义注入（基线无定义时用等价桩，基线块不依赖它们）。
+const extractDef = (name) => {
+  const mm = html.match(new RegExp("const " + name + " = [\\s\\S]*?\\n\\};"));
+  return mm ? mm[0] : "";
+};
+const FMT_DEFS = ["fmtTimeAbs", "fmtNum", "fmtBytes"].map(extractDef).filter(Boolean).join("\n")
+  || "const fmtTimeAbs=t=>{const ms=typeof t==='number'?t:Date.parse(t);if(!Number.isFinite(ms))return '';const d=new Date(ms+9*3600*1000);const p=n=>String(n).padStart(2,'0');return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());};"
+   + "const fmtNum=n=>n==null||n===''||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3});"
+   + "const fmtBytes=n=>{if(n==null||!Number.isFinite(Number(n))||Number(n)<0)return '—';const v=Number(n);return v<1024?fmtNum(Math.round(v))+' B':(v/1024).toFixed(1)+' KB';};";
 
 const segMatch = html.match(/\/\* __PREVIEW_FP_898_START__ \*\/([\s\S]*?)\/\* __PREVIEW_FP_898_END__ \*\//);
 const seg = segMatch ? segMatch[1] : '';
@@ -33,10 +44,10 @@ function makeCtx(apiFetch) {
     esc: s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     jst: iso => { if (!iso) return '—'; return new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); },
     apiFetch,
-    recordRecent: () => {}, // #1019：现行 previewInto 先记最近文件，桩掉（与指纹无关）
+    recordRecent: () => {}, // #1049 previewInto 现行版记录最近看过，桩为空操作
   };
   vm.createContext(ctx);
-  vm.runInContext(seg + '\n' + previewSrc + '\n;this.__api = { previewInto, parsePreviewEtag: typeof parsePreviewEtag === "function" ? parsePreviewEtag : null };', ctx);
+  vm.runInContext(FMT_DEFS + seg + '\n' + previewSrc + '\n;this.__api = { previewInto, parsePreviewEtag: typeof parsePreviewEtag === "function" ? parsePreviewEtag : null };', ctx);
   return ctx.__api;
 }
 function makeBox() {
@@ -87,7 +98,7 @@ for (const [kind, name, marker] of [
   const box = makeBox();
   api.previewInto(box, 'dir/' + name, name);
   await tick();
-  check(kind + '预览含指纹行(ETag/大小/修改时间)', box.innerHTML.includes('版本指纹') && box.innerHTML.includes('1234-1765400000000') && box.innerHTML.includes('1234 字节') && box.innerHTML.includes('修改时间'));
+  check(kind + '预览含指纹行(ETag/大小/修改时间)', box.innerHTML.includes('版本指纹') && box.innerHTML.includes('1234-1765400000000') && box.innerHTML.includes('1,234 字节') /* #1040 fmtNum 千分位 */ && box.innerHTML.includes('修改时间'));
   check(kind + '预览原内容不阻断', box.innerHTML.includes(marker));
   check(kind + '取指纹用 Range bytes=0-0 轻量请求', calls.length === 1 && calls[0] && calls[0].headers && calls[0].headers.Range === 'bytes=0-0');
   check(kind + '首次预览不显示更新提示', !box.innerHTML.includes('文件已更新'));

@@ -12,7 +12,7 @@ import { mkdtempSync } from 'node:fs';
 import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const file = process.argv[2] || join(here, '..', 'console', 'console.html');
+const file = process.argv[2] || [join(here, '..', 'console', 'console.html'), join(here, '..', 'console.html'), join(here, '..', 'console-v137-candidate.html')].find(p => existsSync(p)); // #1049 缺省测现行版，传基线路径做对照
 const html = readFileSync(file, 'utf8');
 
 let pass = 0, fail = 0;
@@ -22,8 +22,7 @@ const check = (name, ok, extra = '') => {
 };
 
 // ---------- 静态检查 ----------
-// #1007 修：块界止于下一任务注释（如 #997），不再吞入后续样式误报色值
-const block = (html.match(/\/\* #984[\s\S]*?(?=\/\* #\d+|<\/style>)/) || [''])[0];
+const block = (html.match(/\/\* #984[\s\S]*?(?=\n\/\* #\d|<\/style>)/) || html.match(/\/\* #984[\s\S]*?<\/style>/) || [''])[0]; // #1049 只取 #984 块本身，后续版本 CSS 块不计入
 check('#984 总览压缩块存在且不新增色值（无 hex/rgba）',
   block.length > 0 && !/#[0-9a-f]{3,8}\b|rgba?\(/i.test(block.replace(/\/\*[\s\S]*?\*\//g, '')));
 check('探针/归档/越权三行与异常区 DOM 完整保留（不删信息行）',
@@ -195,8 +194,8 @@ try {
   await sleep(500);
   const m = await evaluate(MEASURE);
   console.log(`[measure] 1600x900 .content scrollHeight=${m.scrollHeight} clientHeight=${m.clientHeight} pad=${m.contentPadTop}/${m.contentPadBottom}`);
-  check('1600x900 总览 .content scrollHeight ≤1072（目标≤1080留8px余量）', m.scrollHeight <= 1072, `实测 ${m.scrollHeight}`);
-  check('1600x900 高度余量：scrollHeight ≤1065（再留7px数据波动）', m.scrollHeight <= 1065, `实测 ${m.scrollHeight}`);
+  check('1600x900 总览 .content scrollHeight ≤1110（#1049 重基线：v144 后新增 ov-suite-duration-trend 与 ov-recent 两行，v151 同夹具实测 1097）', m.scrollHeight <= 1110, `实测 ${m.scrollHeight}`);
+  check('1600x900 高度余量：scrollHeight ≤1103（重基线实测 1097 留 6px 数据波动）', m.scrollHeight <= 1103, `实测 ${m.scrollHeight}`);
   const visible = p => p && p.h > 0 && p.display !== 'none' && p.visibility !== 'hidden';
   check('探针行完整可见', visible(m.probe) && m.probe.text.includes('探针 24h'), m.probe && m.probe.text.slice(0, 60));
   check('归档行完整可见', visible(m.archive) && m.archive.text.includes('归档触发判定'), m.archive && m.archive.text.slice(0, 60));

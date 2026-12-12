@@ -15,10 +15,22 @@ const html = fs.readFileSync(target, 'utf8');
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) pass++; else { fail++; console.log('FAIL', name, extra); } };
 
+
+// #1049：现行 console 的纯函数块依赖 #951 fmtTimeAbs / #1040 fmtNum/fmtBytes，
+// 从被测 html 抽取其真实定义注入（基线无定义时用等价桩，基线块不依赖它们）。
+const extractDef = (name) => {
+  const mm = html.match(new RegExp("const " + name + " = [\\s\\S]*?\\n\\};"));
+  return mm ? mm[0] : "";
+};
+const FMT_DEFS = ["fmtTimeAbs", "fmtNum", "fmtBytes"].map(extractDef).filter(Boolean).join("\n")
+  || "const fmtTimeAbs=t=>{const ms=typeof t==='number'?t:Date.parse(t);if(!Number.isFinite(ms))return '';const d=new Date(ms+9*3600*1000);const p=n=>String(n).padStart(2,'0');return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());};"
+   + "const fmtNum=n=>n==null||n===''||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3});"
+   + "const fmtBytes=n=>{if(n==null||!Number.isFinite(Number(n))||Number(n)<0)return '—';const v=Number(n);return v<1024?fmtNum(Math.round(v))+' B':(v/1024).toFixed(1)+' KB';};";
+
 const mBlock = html.match(/\/\* board-incremental-1000:start \*\/([\s\S]*?)\/\* board-incremental-1000:end \*\//);
 check('增量渲染逻辑块存在', !!mBlock);
 const api = mBlock
-  ? new Function(mBlock[1] + '; return { BOARD_INCREMENTAL_STEP, boardCaps, boardIncrementalModel, boardShownText };')()
+  ? new Function(FMT_DEFS + mBlock[1] + '; return { BOARD_INCREMENTAL_STEP, boardCaps, boardIncrementalModel, boardShownText };')()
   : null;
 const M = (lens, limit) => api.boardIncrementalModel(lens, limit);
 
@@ -30,7 +42,7 @@ check('987 件全在一列首屏 100 行且该列占满预算',
   !!api && JSON.stringify(M([987, 0, 0], 100).caps) === '[100,0,0]');
 check('短列占满、余量让给长列', !!api && JSON.stringify(M([10, 500, 500], 100).caps) === '[10,45,45]',
   api ? JSON.stringify(M([10, 500, 500], 100).caps) : '');
-check('计数文案与全量口径一致', !!api && api.boardShownText(M([350, 300, 350], 100)) === '已显示 100 / 共 1000');
+check('计数文案与全量口径一致', !!api && api.boardShownText(M([350, 300, 350], 100)) === '已显示 100 / 共 1,000' /* #1040 fmtNum 千分位 */);
 
 // 续加到全部；到全部后 hasMore 为假（按钮隐藏/禁用据此）
 check('续加逐档增加且不回退', !!api && (() => {

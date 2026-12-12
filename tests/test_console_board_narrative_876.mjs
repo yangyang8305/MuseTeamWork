@@ -1,13 +1,13 @@
 // 任务 #876：看板叙事摘要（看板页顶当日进展一句）。
 // 用法：node tests/test_console_board_narrative_876.mjs [console.html 路径]
-// 缺省测仓库 ../console.html（现行版，#1015 改指；原缺省 console-v116.html 已删）。
+// 缺省测仓库 ../console-v116.html（总管入库适配）；传 v115 基线路径做对照（应有失败）。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console", "console.html");
+const target = process.argv[2] || [join(here, "..", "console", "console.html"), join(here, "..", "console.html"), join(here, "..", "console-v116.html")].find(p => { try { readFileSync(p); return true; } catch { return false; } }); // #1049 缺省测现行版，传基线路径做对照
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -16,16 +16,25 @@ function check(name, ok) {
   else { fail++; console.log("FAIL - " + name); }
 }
 
+
+// #1049：现行 console 的纯函数块依赖 #951 fmtTimeAbs / #1040 fmtNum/fmtBytes，
+// 从被测 html 抽取其真实定义注入（基线无定义时用等价桩，基线块不依赖它们）。
+const extractDef = (name) => {
+  const mm = html.match(new RegExp("const " + name + " = [\\s\\S]*?\\n\\};"));
+  return mm ? mm[0] : "";
+};
+const FMT_DEFS = ["fmtTimeAbs", "fmtNum", "fmtBytes"].map(extractDef).filter(Boolean).join("\n")
+  || "const fmtTimeAbs=t=>{const ms=typeof t==='number'?t:Date.parse(t);if(!Number.isFinite(ms))return '';const d=new Date(ms+9*3600*1000);const p=n=>String(n).padStart(2,'0');return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());};"
+   + "const fmtNum=n=>n==null||n===''||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3});"
+   + "const fmtBytes=n=>{if(n==null||!Number.isFinite(Number(n))||Number(n)<0)return '—';const v=Number(n);return v<1024?fmtNum(Math.round(v))+' B':(v/1024).toFixed(1)+' KB';};";
+
 const m = html.match(/\/\* board-narrative-876:start \*\/([\s\S]*?)\/\* board-narrative-876:end \*\//);
 check("存在 board-narrative-876 纯函数块", !!m);
-// #1015：#951 后纯函数块依赖同页 fmtTimeAbs（东京日界走它），抽取时一并带上其定义。
-const fmtM = html.match(/const fmtTimeAbs = t => \{[\s\S]*?\n\};/);
-check("存在 fmtTimeAbs 定义（纯函数块依赖）", !!fmtM);
 let api = null;
-if (m && fmtM) {
+if (m) {
   const ctx = {};
   vm.createContext(ctx);
-  vm.runInContext(fmtM[0] + "\n" + m[1] + "\nthis.__api = { boardTokyoDay, boardNarrativeStats, boardNarrativeText };", ctx);
+  vm.runInContext(FMT_DEFS + m[1] + "\nthis.__api = { boardTokyoDay, boardNarrativeStats, boardNarrativeText };", ctx);
   api = ctx.__api;
 }
 check("纯函数可运行", !!api);

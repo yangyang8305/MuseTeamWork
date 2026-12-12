@@ -891,6 +891,20 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 /* 移动端外壳：.main-col 补 min-height:0，.content 才在 100dvh 内自己滚动
    （否则被内容撑成整页高，sticky 无从吸顶）；与桌面同口径，顶栏/导航常驻。 */
 @media (max-width:767px){.main-col{min-height:0}.content{min-height:0}}
+
+/* #1048 总览「最近动态」行宽上限与摘要截断：行改 flex 三列——时间/执行者
+   flex:none 不换行不被挤压，摘要 flex 可收缩、max-width:78ch（与消息流
+   .body-text 同一可读列宽）单行省略，悬停 title 显示全文；行本身
+   max-width:960px，2560/3840 宽视口下不通栏拉满。只用既有字号/间距，
+   不引入新配色；390 窄屏摘要 min-width:0 收缩截断、无横向溢出。
+   折叠行为（#755）与数据渲染逻辑不变。 */
+#ov-events .ov-event{display:flex;align-items:baseline;gap:8px;max-width:960px;min-width:0}
+#ov-events .ov-event__time,#ov-events .ov-event__actor{flex:none;white-space:nowrap}
+#ov-events .ov-event__summary{flex:0 1 auto;min-width:0;max-width:78ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:720px){
+  #ov-events .ov-event{gap:6px}
+  #ov-events .ov-event__summary{flex:1 1 auto;max-width:100%}
+}
 </style>
 </head>
 <body>
@@ -2308,7 +2322,8 @@ function zhSummary(e){
   return s || e.type || '';
 }
 function eventLine(e){
-  return `<div class="line-item"><span class="text-dim">${jst(e.at)}</span> <strong>${esc(e.actor)}</strong> ${esc(zhSummary(e))}</div>`;
+  const summary = zhSummary(e);
+  return `<div class="line-item ov-event"><span class="text-dim ov-event__time">${jst(e.at)}</span><strong class="ov-event__actor">${esc(e.actor)}</strong><span class="ov-event__summary" title="${esc(summary)}">${esc(summary)}</span></div>`;
 }
 /* #782 用量页「最近动态」分页：每页 20 条；翻页状态存模块变量，主刷新
    重渲染不重置（v92 该列表无筛选控件，翻页即当前浏览状态）；总览折叠列表不变。 */

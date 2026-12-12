@@ -1,6 +1,6 @@
 // #1044 控制台筛选条吸顶（均衡清单 UI 类）
 // 用法: CONSOLE_HTML=console.html node --test tests/test_console_sticky_filter_0349.mjs
-// 基线对照: CONSOLE_HTML=baseline.html node --test tests/test_console_sticky_filter_0349.mjs
+// 基线对照: CONSOLE_HTML 指向上一版 console 文件再跑本测试
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
