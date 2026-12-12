@@ -1,10 +1,10 @@
-// #972 探针汇总总览行测试。缺省 ../console-v134-candidate.html，可传参指定基线（预期至少 3 项失败）。
+// #972 探针汇总总览行测试。缺省 ../console/console.html，可传参指定基线（预期至少 3 项失败）。
 // 跑法: node tests/test_console_probe_summary_972.mjs [path-to-console.html]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || path.join(here, '..', 'console-v134-candidate.html');
+const target = process.argv[2] || (fs.existsSync(path.join(here, '..', 'console', 'console.html')) ? path.join(here, '..', 'console', 'console.html') : path.join(here, '..', 'console.html'));
 const html = fs.readFileSync(target, 'utf8');
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) pass++; else { fail++; console.log('FAIL', name, extra); } };
@@ -102,7 +102,7 @@ check('刷新接线含 loadProbeSummary 且渲染后刷新异常区',
   /async function loadProbeSummary\(\)\{[\s\S]*?renderProbeSummaryLine\(\);\s*renderExceptionZone\(\);/.test(html));
 check('异常区含探针延迟类并传入 probeSummaryRaw',
   html.includes("{ key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' }") &&
-  html.includes('bootTunnelRaw, probeSummaryRaw)'));
+  /bootTunnelRaw, probeSummaryRaw[,)]/.test(html));
 check('未知时探针类不进异常区正常计数行',
   html.includes("!(c.key === 'probeSummary' && !z.probeSummary.known)"));
 

@@ -751,7 +751,8 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
           <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
           <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
-          <div class="text-dim" id="ov-probe-summary" style="margin:0 0 16px;overflow-wrap:anywhere">探针汇总读取中…</div>
+          <div class="text-dim" id="ov-probe-summary" style="margin:0;overflow-wrap:anywhere">探针汇总读取中…</div>
+          <div class="text-dim" id="ov-archive-trigger" style="margin:0 0 16px;overflow-wrap:anywhere">归档触发判定读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -4271,6 +4272,89 @@ async function loadProbeSummary(){
   renderExceptionZone();
 }
 
+/* #975 归档触发判定总览行：经现有 /api/ws/file 读共享区固定文件
+   archive-trigger-latest.json（只读，格式 {at, decision,
+   consecutive_warn_or_above, required_consecutive, latest_level}），
+   总览异常区下方加一行判定。decision=trigger 进异常区计数 1 并标红，
+   其余判定不进；文件缺失/坏 JSON/字段缺失或非法/时间不可解析一律
+   显示「未知」，不报错、不阻断总览。不新增服务端接口，不改 server.mjs。 */
+/* archive-trigger-0949:start */
+const ARCHIVE_TRIGGER_PATH = 'archive-trigger-latest.json';
+const ARCHIVE_TRIGGER_DECISIONS = {
+  'trigger': '建议触发归档',
+  'no-trigger': '不触发',
+  'insufficient-history': '历史不足',
+  'unreadable-history': '历史不可读',
+};
+const ARCHIVE_TRIGGER_LEVELS = ['ok', 'warn', 'critical', null];
+function archiveTriggerModel(data){
+  const unknown = { known: false, at: null, atJst: null, decision: null,
+    decisionText: null, consecutiveWarnOrAbove: null, requiredConsecutive: null,
+    latestLevel: null, exception: false, exceptionCount: 0 };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown;
+  if (typeof data.at !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(ARCHIVE_TRIGGER_DECISIONS, data.decision) ||
+      !Number.isInteger(data.consecutive_warn_or_above) || data.consecutive_warn_or_above < 0 ||
+      !Number.isInteger(data.required_consecutive) || data.required_consecutive < 1 ||
+      !Object.prototype.hasOwnProperty.call(data, 'latest_level') ||
+      !ARCHIVE_TRIGGER_LEVELS.includes(data.latest_level)) return unknown;
+  const abs = fmtTimeAbs(data.at);
+  if (!Number.isFinite(Date.parse(data.at)) || !abs) return unknown;
+  const exception = data.decision === 'trigger';
+  return { known: true, at: data.at, atJst: abs + ' JST',
+    decision: data.decision, decisionText: ARCHIVE_TRIGGER_DECISIONS[data.decision],
+    consecutiveWarnOrAbove: data.consecutive_warn_or_above,
+    requiredConsecutive: data.required_consecutive,
+    latestLevel: data.latest_level,
+    exception, exceptionCount: exception ? 1 : 0 };
+}
+function archiveTriggerParse(text){
+  try { return archiveTriggerModel(JSON.parse(text)); }
+  catch (e) { return archiveTriggerModel(null); }
+}
+function archiveTriggerLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : archiveTriggerModel(model);
+  if (!m.known) return '归档触发判定：未知';
+  return '归档触发判定（' + m.atJst + '）：' + m.decisionText +
+    ' · 连续 warn 以上 ' + m.consecutiveWarnOrAbove + '/' + m.requiredConsecutive +
+    ' · 最近 level ' + (m.latestLevel == null ? 'null' : m.latestLevel);
+}
+function archiveTriggerLineHtml(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : archiveTriggerModel(model);
+  if (!m.known) return '归档触发判定：未知';
+  const decision = m.exception
+    ? '<span class="text-err">' + m.decisionText + '</span>'
+    : m.decisionText;
+  return '归档触发判定（' + m.atJst + '）：' + decision +
+    ' · 连续 warn 以上 ' + m.consecutiveWarnOrAbove + '/' + m.requiredConsecutive +
+    ' · 最近 level ' + (m.latestLevel == null ? 'null' : m.latestLevel);
+}
+/* archive-trigger-0949:end */
+let archiveTriggerRaw = null;
+let archiveTriggerReq = 0;
+function renderArchiveTriggerLine(){
+  const box = $('ov-archive-trigger');
+  if (box) box.innerHTML = archiveTriggerLineHtml(archiveTriggerModel(archiveTriggerRaw));
+}
+async function loadArchiveTrigger(){
+  const req = ++archiveTriggerReq;
+  try {
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(ARCHIVE_TRIGGER_PATH));
+    if (req !== archiveTriggerReq) return;
+    if (!r.ok) { archiveTriggerRaw = null; }
+    else {
+      const text = await r.text();
+      if (req !== archiveTriggerReq) return;
+      try { archiveTriggerRaw = JSON.parse(text); } catch (e) { archiveTriggerRaw = null; }
+    }
+  } catch (e) { if (req === archiveTriggerReq) archiveTriggerRaw = null; }
+  if (req !== archiveTriggerReq) return;
+  renderArchiveTriggerLine();
+  renderExceptionZone();
+}
+
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
    口径（与服务端 v105 同源，只读现有接口，不新增接口）：
    - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
@@ -4288,8 +4372,9 @@ const EXC_CATS = [
   { key: 'depCooldown', label: '依赖冷却', tab: 'workspace', badge: 'badge--warn' },
   { key: 'bootTunnel', label: '开机自检', tab: 'workspace', badge: 'badge--bad' },
   { key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' },
+  { key: 'archiveTrigger', label: '归档触发', tab: 'workspace', badge: 'badge--bad' },
 ];
-function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary){
+function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary, archiveTrigger){
   const now = Date.now();
   const s = st || {};
   const claimed = Array.isArray(s.claimed) ? s.claimed : [];
@@ -4313,12 +4398,16 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel
   const psModel = typeof probeSummaryModel === 'function' ? probeSummaryModel(probeSummary)
     : { known: false, exception: false, exceptionCount: 0, services: [] };
   const psCount = psModel.exception ? psModel.exceptionCount : 0;
-  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount;
+  const atModel = typeof archiveTriggerModel === 'function' ? archiveTriggerModel(archiveTrigger)
+    : { known: false, exception: false, exceptionCount: 0 };
+  const atCount = atModel.exception ? atModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount + atCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
     depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
     bootTunnel: { count: btCount, items: btModel.known ? [btModel] : [], known: btModel.known, model: btModel },
     probeSummary: { count: psCount, items: psModel.known ? psModel.services.filter(s => s.overThreshold) : [], known: psModel.known, model: psModel },
+    archiveTrigger: { count: atCount, items: atModel.exception ? [atModel] : [], known: atModel.known, model: atModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -4329,6 +4418,7 @@ function excDetail(key, item){
   if (key === 'depCooldown') return item.items.length ? `待冷却 ${item.items[0].pendingCooldown} · 缺依据 ${item.items[0].exceptionMissingBasis}（判定 ${item.items[0].checkedAtJst}）` : `依赖冷却异常 ${n} 项`;
   if (key === 'bootTunnel') return item.items.length ? `FAIL${item.items[0].summary ? ' · ' + item.items[0].summary : ''}（判定 ${item.items[0].atJst}）` : `开机自检异常 ${n} 项`;
   if (key === 'probeSummary') return item.items.length ? item.items.map(s => `${s.name} p95 ${probeSummaryFmtMs(s.p95Ms)}ms · 抖动 ${probeSummaryFmtMs(s.jitterMs)}ms`).join('；') : `探针超阈 ${n} 项`;
+  if (key === 'archiveTrigger') return item.items.length ? `建议触发归档 · 连续 warn 以上 ${item.items[0].consecutiveWarnOrAbove}/${item.items[0].requiredConsecutive} · 最近 level ${item.items[0].latestLevel == null ? 'null' : item.items[0].latestLevel}（判定 ${item.items[0].atJst}）` : `归档触发异常 ${n} 项`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
 }
@@ -4337,11 +4427,11 @@ function renderExceptionZone(){
   if (!box) return;
   if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
   const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
-  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw, probeSummaryRaw);
+  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw, probeSummaryRaw, archiveTriggerRaw);
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known));
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known) && !(c.key === 'archiveTrigger' && !z.archiveTrigger.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -5089,7 +5179,7 @@ async function refresh(){
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
