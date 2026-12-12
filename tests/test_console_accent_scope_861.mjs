@@ -58,9 +58,9 @@ check("保留-用量条 .meter>i 仍 accent（关键指标可视化）",
 check("收敛-静态标签 .badge--accent 现行 accent-soft 底+accent 字（后置规则）",
   rule(".badge--accent").includes("background:var(--accent-soft)") &&
   rule(".badge--accent").lastIndexOf("color:var(--accent)") > rule(".badge--accent").lastIndexOf("color:var(--text-2)"));
-check("收敛-装饰图标 .file-icon 改 --text-2 且无 accent",
-  rule(".file-icon").includes("color:var(--text-2)") &&
-  !rule(".file-icon").includes("var(--accent)"));
+// #1053：v154 文件夹图标改主色调描边（有意变更），.file-icon 现行 accent 字色。
+check("收敛-装饰图标 .file-icon 现行 accent 描边（#1053 v154）",
+  rule(".file-icon").includes("color:var(--accent)"));
 check("收敛-通知边线改 --text-3、警告级别改语义 --warn-ink，均无 accent",
   rule(".notice:not(.notice--critical)").includes("border-left-color:var(--text-3)") &&
   !rule(".notice:not(.notice--critical)").includes("var(--accent)") &&
@@ -73,9 +73,9 @@ check("收敛-搜索高亮 mark.hl 改 --text-1 且无 accent，--border 底保�
   rule("mark.hl").includes("color:var(--text-1)") &&
   rule("mark.hl").includes("background:var(--border)") &&
   !rule("mark.hl").includes("var(--accent)"));
-// #1019：v141-v146 新增功能后 accent 使用处实测 47，上限同步为 47（后续新增仍红）。
-check("收敛-总量：CSS（去注释）var(--accent) 使用处 <=47（v146 实测）",
-  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 47);
+// #1019：v146 实测 47；#1053 v154 文件夹图标 accent 化后实测 50，上限同步 50（后续新增仍红）。
+check("收敛-总量：CSS（去注释）var(--accent) 使用处 <=50（v154 实测）",
+  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 50);
 
 // 无新配色：CSS 中十六进制色值集合不超出基线令牌集合
 const BASE_HEX = new Set(["#000","#111418","#1f2833","#222","#242b34","#2f6b4f",
