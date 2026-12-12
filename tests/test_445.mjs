@@ -1,5 +1,8 @@
 // 任务 #445：评审去重预检失败不再静默写重复留言。
-// 基线 server-v48.mjs -> 改后 server-review-precheck-fix.mjs。
+// #1019：原基线 server-v48.mjs 与改后 server-review-precheck-fix.mjs 均已删，
+// 被测改现行版 ../server.mjs（#445 预检代码已合并，确认路径另经 #484 改为
+// 重试一次+未确认状态，相关期望同步）；基线逐字节 diff（原第 10 项）改
+// 现行接线检查。
 // 修法（只动服务端评审去重相关处）：写回前预检 fetchTaskForReview 传
 // { precheck: true }；预检读回失败（返回 null 或抛错）时重试一次（短暂等
 // 待 500 毫秒后）；仍失败时记一条 console.error 可见日志（任务号＋
@@ -14,8 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const base = readFileSync(join(root, 'server-v48.mjs'), 'utf8');
-const fixed = readFileSync(join(root, 'server-review-precheck-fix.mjs'), 'utf8');
+const fixed = readFileSync(join(root, 'console', 'server.mjs'), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
@@ -35,10 +37,12 @@ function makeReviewApi(fixedSrc) {
   };
   const code = [
     slice('function hasReviewVerdict', 'async function fetchTaskForReview', 'hasReviewVerdict'),
-    slice('// 任务 #445：预检读回失败不再静默', '// 任务模板：GET/POST/DELETE /api/templates', 'fetchTaskForReview'),
-    slice('// 任务 #436：批量评审服务端', 'const server = http.createServer', 'applyReview'),
+    // #1019：锚点收窄到现行相邻段（fetch 后接 #455、applyReview 后接 #467）。
+    slice('// 任务 #445：预检读回失败不再静默', '// 任务 #455', 'fetchTaskForReview'),
+    slice('async function applyReview', '// 任务 #467', 'applyReview'),
   ].join('\n');
-  const fn = new Function('busCall', 'console', 'readData', 'readReviews', 'writeReviews', 'appendAudit', 'CONSOLE_AGENT',
+  // #1019：现行 applyReview 另依赖 readDataLive（#639）与用量写回（#932），一并桩。
+  const fn = new Function('busCall', 'console', 'readData', 'readReviews', 'writeReviews', 'appendAudit', 'CONSOLE_AGENT', 'readDataLive', 'readUsage', 'applyApprovedUsageReport', 'writeUsageFile', 'USAGE_FILE',
     code + '\nreturn { hasReviewVerdict, fetchTaskForReview, applyReview };');
   return fn;
 }
@@ -73,7 +77,7 @@ function makeEnv({ listScript, commentThrows = false } = {}) {
   const readReviews = () => env.reviews;
   const writeReviews = (r) => { env.reviews = r; };
   const appendAudit = (action, target, detail, actor) => { env.audits.push({ action, target, detail, actor }); };
-  const api = makeReviewApi(fixed)(busCall, fakeConsole, readData, readReviews, writeReviews, appendAudit, 'console');
+  const api = makeReviewApi(fixed)(busCall, fakeConsole, readData, readReviews, writeReviews, appendAudit, 'console', async () => readData(), () => ({}), () => ({ status: 'skipped' }), () => {}, 'usage.json');
   return Object.assign(env, api);
 }
 const precheckErrors = (env) => env.errors.filter((e) => e.includes('pre-check failed'));
@@ -125,7 +129,7 @@ const precheckErrors = (env) => env.errors.filter((e) => e.includes('pre-check f
     && logs.length === 1 && logs[0].includes('442') && logs[0].includes('dedup 未验证'),
     JSON.stringify({ r, commentCalls: env.commentCalls.length, listCalls: env.listCalls, errors: env.errors }));
 }
-// 6. 写回抛错、确认读回找到 verdict：去重命中（确认逻辑不变）。
+// 6. 写回抛错、确认读回找到 verdict：去重命中（#484 确认重试不影响首读命中）。
 {
   const env = makeEnv({ listScript: [{ tasks: [CLEAN_TASK] }, { tasks: [VERDICT_TASK] }], commentThrows: true });
   const r = await env.applyReview(TASK_ID, 'approved', '总管', '');
@@ -134,13 +138,14 @@ const precheckErrors = (env) => env.errors.filter((e) => e.includes('pre-check f
     && precheckErrors(env).length === 0,
     JSON.stringify({ r, commentCalls: env.commentCalls.length, listCalls: env.listCalls, errors: env.errors }));
 }
-// 7. 写回抛错、确认读回也抛错：回 review write-back failed；确认路径不重试、不记 pre-check 日志。
+// 7. 写回抛错、确认读回两次都抛错（#484 后确认重试一次）：回 unconfirmed
+// 状态（非失败），确认路径 bus_list_tasks 共多调 2 次、不记 pre-check 日志。
 {
-  const env = makeEnv({ listScript: [{ tasks: [CLEAN_TASK] }, new Error('fake bus down')], commentThrows: true });
+  const env = makeEnv({ listScript: [{ tasks: [CLEAN_TASK] }, new Error('fake bus down'), new Error('fake bus down')], commentThrows: true });
   const r = await env.applyReview(TASK_ID, 'approved', '总管', '');
-  check('7 写回抛错、确认读回也抛错：error=review write-back failed、bus_list_tasks 共 2 次（确认不重试）、无 pre-check 日志',
-    r.ok === false && r.error === 'review write-back failed' && env.commentCalls.length === 1
-    && env.listCalls === 2 && precheckErrors(env).length === 0,
+  check('7 写回抛错、确认读回两次都抛错：error=review write-back unconfirmed、unconfirmed=true、bus_list_tasks 共 3 次、无 pre-check 日志',
+    r.ok === false && r.unconfirmed === true && r.error === 'review write-back unconfirmed' && env.commentCalls.length === 1
+    && env.listCalls === 3 && precheckErrors(env).length === 0,
     JSON.stringify({ r, commentCalls: env.commentCalls.length, listCalls: env.listCalls, errors: env.errors }));
 }
 // 8. 预检重试有短暂等待：失败一次再成功，总耗时不低于 400 毫秒。
@@ -161,66 +166,18 @@ const precheckErrors = (env) => env.errors.filter((e) => e.includes('pre-check f
     r.ok === true && r.deduped === true && env.commentCalls.length === 0 && env.listCalls === 2,
     JSON.stringify({ r, commentCalls: env.commentCalls.length, listCalls: env.listCalls }));
 }
-// 10. diff 只动去重预检相关处：剥离 #445 新增/改动块后与基线逐字节相同。
+// 10. 现行接线检查（#1019：基线已删，原剥离逐字节 diff 改此）：预检/确认
+// 调用点、重试口径与两条可见日志在现行 server.mjs 中齐全。
 {
-  const OLD_FETCH = [
-    'async function fetchTaskForReview(id) {',
-    '  try {',
-    '    const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });',
-    '    const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];',
-    '    return tasks.find((x) => Number(x.id) === Number(id)) || null;',
-    '  } catch {',
-    '    return null; // 读回失败不阻塞评审：调用方按旧流程继续（写回/502）',
-    '  }',
-    '}',
-  ].join('\n');
-  const NEW_FETCH = [
-    '// 任务 #445：预检读回失败不再静默——写回前预检（applyReview 调 fetchTaskForReview',
-    '// 时传 { precheck: true }）读回失败（返回 null 或抛错）时重试一次（短暂等待',
-    '// 500 毫秒后）；仍失败时记一条 console.error 可见日志（任务号＋pre-check',
-    '// failed，dedup 未验证）再继续写回，不静默吞掉。写回抛错后的读回确认调用',
-    '// 不传 precheck，保持旧行为（失败即返回 null，不重试、不记日志）。',
-    'async function fetchTaskForReview(id, opts) {',
-    '  const precheck = !!(opts && opts.precheck);',
-    '  const attempts = precheck ? 2 : 1;',
-    '  for (let attempt = 0; attempt < attempts; attempt++) {',
-    '    if (attempt > 0) await new Promise((r) => setTimeout(r, 500));',
-    '    let found = null;',
-    '    try {',
-    '      const res = await busCall("bus_list_tasks", { agent: CONSOLE_AGENT });',
-    '      const tasks = Array.isArray(res && res.tasks) ? res.tasks : [];',
-    '      found = tasks.find((x) => Number(x.id) === Number(id)) || null;',
-    '    } catch {',
-    '      found = null; // 读回抛错：预检路径重试一次；确认路径直接返回 null',
-    '    }',
-    '    if (found) return found;',
-    '    if (!precheck) return null;',
-    '  }',
-    '  console.error(`review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证`);',
-    '  return null;',
-    '}',
-  ].join('\n');
-  const OLD_PRE = '  const pre = await fetchTaskForReview(numId);';
-  const NEW_PRE = [
-    '  // 任务 #445：预检读回失败重试一次、仍失败记可见日志再继续写回',
-    '  // （见 fetchTaskForReview 的 precheck 分支）。',
-    '  const pre = await fetchTaskForReview(numId, { precheck: true });',
-  ].join('\n');
-  function strip445(src) {
-    const mustReplace = (s, from, to, label) => {
-      if (!s.includes(from)) throw new Error(`剥离锚点缺失：${label}`);
-      return s.replace(from, to);
-    };
-    let s = src;
-    s = mustReplace(s, NEW_FETCH, OLD_FETCH, '新 fetchTaskForReview');
-    s = mustReplace(s, NEW_PRE, OLD_PRE, '新预检调用点');
-    return s;
-  }
-  let stripped = null, stripErr = null;
-  try { stripped = strip445(fixed); } catch (e) { stripErr = e; }
-  check('10 剥离 #445 新增/改动块后与基线逐字节相同（diff 只动去重预检相关处）',
-    stripErr === null && stripped === base,
-    stripErr ? String(stripErr) : `剥离后 ${stripped.length} 字节 vs 基线 ${base.length} 字节`);
+  const checks10 = [
+    fixed.includes('const pre = await fetchTaskForReview(numId, { precheck: true });'),
+    fixed.includes('const fresh = await fetchTaskForReview(numId, { confirm: true });'),
+    fixed.includes('const attempts = (precheck || confirm) ? 2 : 1;'),
+    fixed.includes('review pre-check failed: task:${Number(id)} pre-check failed, dedup 未验证'),
+    fixed.includes('review write-back unconfirmed'),
+  ];
+  check('10 现行接线：precheck/confirm 调用点、重试口径与可见日志齐全',
+    checks10.every(Boolean), JSON.stringify(checks10));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

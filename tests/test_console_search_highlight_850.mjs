@@ -1,7 +1,11 @@
-// #850 搜索关键词高亮测试：node test_console_search_highlight_850.mjs <console.html>
+// #850 搜索关键词高亮测试：node tests/test_console_search_highlight_850.mjs [console.html]
+// 缺省测 ../console.html（现行版，#1019 改指；原缺省 console-v107.html 已删且相对 cwd）。
 // 抽取页面内 esc + hl 定义实测，并静态核对四处搜索渲染接线与 mark.hl 令牌样式。
 import fs from 'node:fs';
-const path = process.argv[2] || 'console-v107.html';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const here = dirname(fileURLToPath(import.meta.url));
+const path = process.argv[2] || join(here, '..', 'console', 'console.html');
 const html = fs.readFileSync(path, 'utf8');
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -40,8 +44,9 @@ ok('待审区待审列表传 review-q 高亮标题与结果',
 ok('工作区搜索高亮路径且记住查询词',
   (html.match(/\$\{hl\(rel, wsSearchQ\)\}/g) || []).length === 2 && html.includes('wsSearchQ = q;'));
 ok('命令面板高亮标签', html.includes("${hl(it.label, $('cmdk-input') ? $('cmdk-input').value : '')}"));
-ok('mark.hl 只用现有令牌（--border/--accent，无新色值）',
-  /mark\.hl\{background:var\(--border\);color:var\(--accent\);/.test(html) &&
+// #1019：#861 收敛后 mark.hl 字色改 --text-1（无 accent），--border 底保留。
+ok('mark.hl 只用现有令牌（--border/--text-1，无新色值）',
+  /mark\.hl\{background:var\(--border\);color:var\(--text-1\);/.test(html) &&
   !/mark\.hl\{[^}]*#[0-9a-fA-F]{3,8}/.test(html));
 console.log(`\n${pass} passed, ${fail} failed (${path})`);
 process.exit(fail ? 1 : 0);

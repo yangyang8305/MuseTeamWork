@@ -1,5 +1,7 @@
 // 任务 #443：改派后通知原成员。
-// 基线 server-v47.mjs -> 改后 server-auto-reassign-notify.mjs。
+// #1019：原基线 server-v47.mjs 与改后 server-auto-reassign-notify.mjs 均已删，
+// 被测改现行版 ../server.mjs（#443 通知代码已合并入现行版）；基线逐字节
+// diff 检查（原第 12 项）改现行接线检查，行为断言 1-11 不变。
 // 新增：buildReassignNotice（通知正文：任务号、改派原因、新成员三要素 +
 // “请立即停手，不要再做这件；不用回复”）与 notifyReassign（经 bus_send
 // 发通知给原成员；失败只记审计 auto-reassign.notify-failed，不阻断改派）；
@@ -13,8 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const base = readFileSync(join(root, 'server-v47.mjs'), 'utf8');
-const fixed = readFileSync(join(root, 'server-auto-reassign-notify.mjs'), 'utf8');
+const fixed = readFileSync(join(root, 'console', 'server.mjs'), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
@@ -23,10 +24,11 @@ function check(name, ok, detail = '') {
 }
 
 // 抽取通知函数：从“// 改派后通知原成员（任务 #443）”起到
-// “let autoReassignRunning”之前，桩 busCall/appendAudit/CONSOLE_AGENT。
+// “// 任务 #599”之前（#1019 收窄锚点，现行版其间已插入问询等代码），
+// 桩 busCall/appendAudit/CONSOLE_AGENT。
 function makeNotifier(fixedSrc) {
   const start = fixedSrc.indexOf('// 改派后通知原成员（任务 #443）：');
-  const end = fixedSrc.indexOf('let autoReassignRunning = false;');
+  const end = fixedSrc.indexOf('// 任务 #599', start); // #1019：文件头亦有 #599 字样，从起点后找
   if (start < 0 || end < 0 || end <= start) throw new Error('通知函数源码未找到');
   const code = fixedSrc.slice(start, end);
   const fn = new Function('busCall', 'appendAudit', 'CONSOLE_AGENT', 'console',
@@ -130,33 +132,25 @@ const REASON = '任务 #501 领取后超 30 分钟无完成';
 {
   const autoSite = fixed.includes('await notifyReassign({ taskId: t.id, from: from || t.assignee, to: target, reason });');
   const manualSite = fixed.includes('await notifyReassign({ taskId: id, from: t.claimedBy || t.assignee, to: agent, reason });');
-  const sendSites = fixed.split('busCall("bus_send"').length - 1;
-  check('11 自动与手动改派各调一次 notifyReassign；bus_send 只在 notifyReassign 内调一次',
+  // #1019：现行版 bus_send 另有问询/放行等合法调用点，只数通知块内。
+  const blockStart = fixed.indexOf('// 改派后通知原成员（任务 #443）：');
+  const blockEnd = fixed.indexOf('// 任务 #599', blockStart);
+  const sendSites = fixed.slice(blockStart, blockEnd).split('busCall("bus_send"').length - 1;
+  check('11 自动与手动改派各调一次 notifyReassign；通知块内 bus_send 只调一次',
     autoSite && manualSite && sendSites === 1, `auto=${autoSite} manual=${manualSite} busCall("bus_send")出现=${sendSites}`);
 }
-// 12. diff 只动改派通知相关处：剥离 #443 新增块后与基线逐字节相同。
+// 12. 现行接线检查（#1019：基线已删，原剥离逐字节 diff 改此）：顶栏/自动/
+// 手动三处 #443 注释与失败审计口径在现行 server.mjs 中齐全。
 {
-  function strip443(src) {
-    const must = (s, sub, label) => {
-      if (!s.includes(sub)) throw new Error(`剥离锚点缺失：${label}`);
-      return s.replace(sub, '');
-    };
-    let s = src;
-    s = must(s, `// 任务 #443：改派后通知原成员（见 buildReassignNotice 与 notifyReassign）：\n//   自动改派与手动改派在取消原任务、建出新任务后，经中转 bus_send 给原\n//   assignee 发一条通知消息（不是任务），正文含任务号、改派原因、新成员\n//   三要素，并写明“请立即停手，不要再做这件；不用回复”；通知失败只记\n//   审计 auto-reassign.notify-failed，不影响改派本身。只改服务端。\n`, '顶栏注释');
-    s = must(s, `// 任务 #443：成功改派后通知原成员（见 buildReassignNotice 与 notifyReassign），\n// 经 bus_send 发通知消息（不是任务），正文含任务号、改派原因、新成员；\n// 通知失败只记审计 auto-reassign.notify-failed，不阻断改派。\n`, '自动改派注释');
-    const bStart = s.indexOf('// 改派后通知原成员（任务 #443）：');
-    const bEnd = s.indexOf('let autoReassignRunning = false;');
-    if (bStart < 0 || bEnd < 0 || bEnd <= bStart) throw new Error('剥离锚点缺失：通知函数块');
-    s = s.slice(0, bStart) + s.slice(bEnd);
-    s = must(s, `      // 任务 #443：改派成功后通知原成员停手；通知失败不阻断改派\n      // （notifyReassign 内部消化错误，只记审计与日志）。\n      await notifyReassign({ taskId: t.id, from: from || t.assignee, to: target, reason });\n`, '自动调用点');
-    s = must(s, `  // 任务 #443：成功后经 bus_send 通知原成员停手（见 notifyReassign），\n  // 通知失败不影响本次改派结果。\n`, '手动注释');
-    s = must(s, `        // 任务 #443：改派成功后通知原成员停手；通知失败不影响本次改派结果\n        // （notifyReassign 内部消化错误，只记审计与日志）。\n        await notifyReassign({ taskId: id, from: t.claimedBy || t.assignee, to: agent, reason });\n`, '手动调用点');
-    return s;
-  }
-  let stripped = null, stripErr = null;
-  try { stripped = strip443(fixed); } catch (e) { stripErr = e; }
-  check('12 剥离 #443 新增块后与基线逐字节相同（diff 只动改派通知相关处）',
-    stripErr === null && stripped === base, stripErr ? String(stripErr) : `剥离后 ${stripped.length} 字节 vs 基线 ${base.length} 字节`);
+  const checks12 = [
+    fixed.includes('// 任务 #443：改派后通知原成员（见 buildReassignNotice 与 notifyReassign）'),
+    fixed.includes('// 任务 #443：成功改派后通知原成员（见 buildReassignNotice 与 notifyReassign）'),
+    fixed.includes('appendAudit("auto-reassign.notify-failed"'),
+    fixed.includes('改派本身不受影响'),
+    (fixed.match(/await notifyReassign\(/g) || []).length === 2,
+  ];
+  check('12 现行接线：#443 注释/notify-failed 审计齐全，notifyReassign 调用点恰 2 处',
+    checks12.every(Boolean), JSON.stringify(checks12));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

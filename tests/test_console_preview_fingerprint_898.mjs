@@ -9,7 +9,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const htmlPath = process.env.CONSOLE_HTML || [path.join(here, '..', 'console-v117.html'), path.join(here, '..', 'console', 'console.html'), path.join(here, '..', 'console.html')].find(p => fs.existsSync(p));
+// #1019：缺省改指现行版 ../console.html（原首选 console-v117.html 已删），console/console.html 为备选布局。
+const htmlPath = process.env.CONSOLE_HTML || [path.join(here, '..', 'console', 'console.html')].find(p => fs.existsSync(p));
 const html = fs.readFileSync(htmlPath, 'utf8');
 
 const segMatch = html.match(/\/\* __PREVIEW_FP_898_START__ \*\/([\s\S]*?)\/\* __PREVIEW_FP_898_END__ \*\//);
@@ -32,6 +33,7 @@ function makeCtx(apiFetch) {
     esc: s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     jst: iso => { if (!iso) return '—'; return new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Tokyo', hour12: false }); },
     apiFetch,
+    recordRecent: () => {}, // #1019：现行 previewInto 先记最近文件，桩掉（与指纹无关）
   };
   vm.createContext(ctx);
   vm.runInContext(seg + '\n' + previewSrc + '\n;this.__api = { previewInto, parsePreviewEtag: typeof parsePreviewEtag === "function" ? parsePreviewEtag : null };', ctx);
