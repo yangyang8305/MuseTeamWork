@@ -84,7 +84,15 @@
 | 探针连续失败 | 失败历史是偶发还是持续、是否共现 | `probe_history_stats.py`、`docs/probe-history-stats.md`、`anomaly_cooccur_scan.py` |
 | 共享区体积暴涨 | 哪类文件在增长、是否到归档时机 | `relay_volume_check.py`、`archive_trigger_check.py`、`docs/history-retention.md` |
 
+## 9. 主人常用路径
+
+- `docs/owner-quick-paths.md`：主人常用路径速查一页，看成员在岗、看用量、看待审、派活、找文件五条路径的入口页签、步数与确认方式，附深链格式表与快捷键表；与本索引互链。
+
 ## 维护本索引
 
 新增 `docs/` 说明或运维脚本时，同步在本页对应场景加一行，再运行
 `docs/check_ops_index.py` 核对：引用路径缺失或说明未被引用都会退出 1 并打印清单。
+- `docs/deliveries-audit.md`：交付清单证据槽审计，查 deliveries/ 每件五槽是否齐全。
+- `docs/git-tracked-secret-scan.md`：Git 已跟踪文件密钥扫描的口径与白名单。
+- `docs/repo-root-catalog.md`：仓库根目录条目分类盘点，只盘点不删除。
+- `docs/workspace-quota-cleanup.md`：共享区配额候选规则与人工确认流程。

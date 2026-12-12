@@ -43,8 +43,13 @@ function makeEnv() {
     addEventListener: (t, fn) => { if (t === 'keydown') handlers.push(fn); } };
   document.activeElement = document.body;
   const $ = id => els[id] || null;
-  const api = m ? new Function('$', 'document',
-    m[0] + '; return { openDrawer, closeDrawer, drawerEscShouldClose };')($, document) : null;
+  // #988 后 closeDrawer 引用深链函数：抽真实 deeplink 块进沙箱，location/history/activeTab 给桩
+  const dl = html.match(/\/\* deeplink-988:start \*\/[\s\S]*?\/\* deeplink-988:end \*\//);
+  const location = { hash: '', pathname: '/', search: '', origin: 'http://x' };
+  const history = { replaceState() {} };
+  const deepLinkTabs = () => ['overview', 'board'];
+  const api = m ? new Function('$', 'document', 'location', 'history', 'activeTab', 'deepLinkTabs',
+    (dl ? dl[0] : '') + '\n' + m[0] + '; return { openDrawer, closeDrawer, drawerEscShouldClose };')($, document, location, history, 'board', deepLinkTabs) : null;
   const esc = () => handlers.forEach(fn => fn({ key: 'Escape', preventDefault() {} }));
   const key = k => handlers.forEach(fn => fn({ key: k, preventDefault() {} }));
   return { els, document, api, esc, key, handlers };
