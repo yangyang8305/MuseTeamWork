@@ -183,7 +183,7 @@ textarea{line-height:1.5}
    不动其他页、不动数据逻辑。 */
 .member-card__head .badge{font-size:14px;font-weight:600;line-height:22px}
 .member-card__seen{margin-top:8px;font-size:14px;font-weight:600;color:var(--text-2)}
-.member-card__usage{margin-top:8px;font-size:12px;font-weight:400;color:var(--text-2)}
+.member-card__usage{margin-top:8px;font-size:12px;font-weight:400;color:var(--text-2);font-variant-numeric:tabular-nums}
 .avatar{border-radius:50%;object-fit:cover;vertical-align:-6px;background:var(--surface-2);color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-weight:500;flex:0 0 auto}
 .avatar--sm{width:22px;height:22px;font-size:12px}
 .avatar--md{width:40px;height:40px;font-size:16px}
@@ -266,7 +266,7 @@ table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-wei
 table.data-table td{padding:8px 12px;line-height:1.55;border-bottom:1px solid var(--border);vertical-align:top}
 table.data-table tr:last-child td{border-bottom:0}
 table.data-table td.nowrap,table.data-table th.nowrap{white-space:nowrap}
-table.data-table td.num,table.data-table th.num{white-space:nowrap}
+table.data-table td.num,table.data-table th.num{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
 table.data-table td.ident{white-space:nowrap;font-variant-numeric:tabular-nums}
 table.data-table tr.is-clickable{cursor:pointer}
 /* #864 表格行高与斑马纹全站统一：各表 td/th 上下内边距同为 8px、line-height 同为 1.55（原继承 body 值，显式写明，行高不增）；偶数行斑马纹同用 --surface-2，悬停在后且改用已有 --border 令牌，悬停优先于斑马纹。 */
@@ -576,7 +576,7 @@ body{font:var(--fs-body)/1.6 var(--font);-webkit-font-smoothing:antialiased}
 .nav-item{padding:9px 12px;border-radius:10px;font-size:14px;line-height:1.45;transition:background-color .15s ease,color .15s ease}
 .nav-item:hover{background:var(--accent-softer);color:var(--text-1)}
 .nav-item.is-active{background:var(--accent-soft);color:var(--accent);font-weight:600;box-shadow:none}
-.nav-badge{font-weight:600;padding:0 8px}
+.nav-badge{font-weight:600;padding:0 8px;font-variant-numeric:tabular-nums}
 .nav-foot{padding:14px 20px;font-size:var(--fs-sub)}
 .top-bar{height:60px;flex-basis:60px;padding:0 24px;background:var(--surface-1)}
 .top-bar-title{font-size:var(--fs-page);font-weight:650;letter-spacing:.01em}
@@ -1551,6 +1551,30 @@ const jst = iso => timeHtml(iso);
 const ago = iso => iso ? fmtTimeRel(iso) : '—';
 const secs = n => n == null ? '—' : (n < 60 ? n + ' 秒' : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒');
 const fmtTs = t => t ? timeHtml(t) : '';
+/* #1040 数字格式统一：计数/百分比/字节只走 fmtNum/fmtPct/fmtBytes。
+   计数整数千分位（小数至多三位）；百分比一位小数；字节 1024 进制，
+   B 整数千分位、KB 起一位小数（进位到 1024.0 时升一档单位）。
+   负数保留负号、零显示 0、缺失或非有限显示 —，不出现 NaN/undefined。 */
+const fmtNum = n => {
+  if (n == null || n === '' || !Number.isFinite(Number(n))) return '—';
+  const v = Number(n);
+  return (v === 0 ? 0 : v).toLocaleString('zh-CN', { maximumFractionDigits: 3 });
+};
+const fmtPct = n => {
+  if (n == null || n === '' || !Number.isFinite(Number(n))) return '—';
+  const t = Number(n).toFixed(1);
+  return (t === '-0.0' ? '0.0' : t) + '%';
+};
+const fmtBytes = n => {
+  if (n == null || n === '' || !Number.isFinite(Number(n)) || Number(n) < 0) return '—';
+  const v0 = Number(n);
+  if (v0 < 1024) return fmtNum(Math.round(v0)) + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB'];
+  let v = v0, i = -1;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  if (v >= 1023.95 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + ' ' + u[i];
+};
 let curDir = '';
 /* #852 工作区浏览器分页与 ETag：每页 200 条（与服务端 limit 缺省一致），
    wsEtag 只对同一目录同一页有效（wsEtagKey），换目录/翻页不带旧 ETag。 */
@@ -2212,12 +2236,12 @@ function renderKpis(){
   const online = state.agents.filter(a => a.present).length;
   const pend = reviewData ? reviewData.counts.pending : null;
   $('kpis').innerHTML =
-    `<div class="kpi-card${online === state.agents.length ? '' : ' is-warn'}"><div class="kpi-card__value">${online}/${state.agents.length}</div><div class="kpi-card__label">成员在岗</div></div>` +
-    `<div class="kpi-card"><div class="kpi-card__value">${c.queued}</div><div class="kpi-card__label">排队中</div></div>` +
-    `<div class="kpi-card"><div class="kpi-card__value">${c.claimed}</div><div class="kpi-card__label">进行中</div></div>` +
-    `<div class="kpi-card${pend ? ' is-warn' : ''}"><div class="kpi-card__value">${pend == null ? '—' : pend}</div><div class="kpi-card__label">待审</div></div>` +
-    `<div class="kpi-card"><div class="kpi-card__value">${c.done}</div><div class="kpi-card__label">已完成（累计）</div></div>` +
-    `<div class="kpi-card"><div class="kpi-card__value">${c.cancelled}</div><div class="kpi-card__label">已取消（累计）</div></div>`;
+    `<div class="kpi-card${online === state.agents.length ? '' : ' is-warn'}"><div class="kpi-card__value">${fmtNum(online)}/${fmtNum(state.agents.length)}</div><div class="kpi-card__label">成员在岗</div></div>` +
+    `<div class="kpi-card"><div class="kpi-card__value">${fmtNum(c.queued)}</div><div class="kpi-card__label">排队中</div></div>` +
+    `<div class="kpi-card"><div class="kpi-card__value">${fmtNum(c.claimed)}</div><div class="kpi-card__label">进行中</div></div>` +
+    `<div class="kpi-card${pend ? ' is-warn' : ''}"><div class="kpi-card__value">${fmtNum(pend)}</div><div class="kpi-card__label">待审</div></div>` +
+    `<div class="kpi-card"><div class="kpi-card__value">${fmtNum(c.done)}</div><div class="kpi-card__label">已完成（累计）</div></div>` +
+    `<div class="kpi-card"><div class="kpi-card__value">${fmtNum(c.cancelled)}</div><div class="kpi-card__label">已取消（累计）</div></div>`;
 }
 /* #693 成员卡用量行数据时间：显示 asof 原文（用量行内小字、辅助色）；按
    usageFreshness 口径（asof 开头 YYYY-MM-DD HH:MM，东京时间，超 24 小时过期）
@@ -2241,7 +2265,7 @@ function renderAgents(){
       <div class="text-dim" style="margin-top:8px;font-size:12px">账号：${esc((a.account && a.account.accountName) || '未记录')} · 助手：${esc((a.account && a.account.assistantName) || '未记录')}</div>
       <div class="member-card__seen" style="margin-top:8px">最近出现 ${jst(a.lastSeenAt)}</div>
       <div class="member-card__tasks">${tasks}</div>
-      ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${usage.week_pct}%（警戒 ${state.usage.alert_at_pct}%）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Math.min(100, usage.week_pct)}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
+      ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${fmtPct(usage.week_pct)}（警戒 ${fmtPct(state.usage.alert_at_pct)}）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Number.isFinite(Number(usage.week_pct)) ? Math.min(100, Math.max(0, Number(usage.week_pct))) : 0}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
@@ -2280,7 +2304,7 @@ function renderEvents(){
   const ov = $('ov-events');
   if (ov) ov.innerHTML = all.slice(0, 80).map(eventLine).join('') || '<span class="text-dim">无</span>';
   const cnt = $('ov-events-count');
-  if (cnt) cnt.textContent = all.length ? `（${all.length} 条）` : '';
+  if (cnt) cnt.textContent = all.length ? `（${fmtNum(all.length)} 条）` : '';
 }
 /* #755 总览「最近动态」默认折叠：折叠态只隐藏展示层，列表数据照常渲染不丢；
    10 秒主刷新只重渲染列表，不重置折叠态；点标题展开/收起。 */
@@ -2307,7 +2331,7 @@ function fmtDur(ms){
 }
 function fmtUptime(v){
   if (v == null || !Number.isFinite(Number(v))) return '暂无采样';
-  return (Number(v) * 100).toFixed(1) + '%';
+  return fmtPct(Number(v) * 100);
 }
 async function openMemberDetail(name){
   recordRecent('member', name, name);
@@ -2578,7 +2602,7 @@ function renderMemberDetail(d, prof, soul){
     `<div class="detail-block"><h3 class="sub-title">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block"><h3 class="sub-title">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block detail-block--wide"><h3 class="sub-title">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="line-item"><span class="text-dim">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="text-dim">无</span>') + '</div>' +
-    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${u.week_pct ?? '—'}% · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><div class="text-dim" id="member-usage-chart-note" style="margin-bottom:8px">读取用量历史…</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
+    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${fmtPct(u.week_pct)} · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><div class="text-dim" id="member-usage-chart-note" style="margin-bottom:8px">读取用量历史…</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
     heartbeatTimelineHtml(d) +
     diagnosisSnapshotsHtml(d) +
     `</div>`;
@@ -2704,7 +2728,7 @@ function boardIncrementalModel(lengths, limit){
     nextLimit: (Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : BOARD_INCREMENTAL_STEP) + BOARD_INCREMENTAL_STEP };
 }
 function boardShownText(model){
-  return '已显示 ' + model.shown + ' / 共 ' + model.total;
+  return '已显示 ' + fmtNum(model.shown) + ' / 共 ' + fmtNum(model.total);
 }
 /* board-incremental-1000:end */
 let boardVisibleLimit = BOARD_INCREMENTAL_STEP;
@@ -2741,7 +2765,7 @@ function boardMeta(t){
    标签 + .board-column__count（N）+ 可选 .board-column__note；
    “最近 20” 只作已完成列未筛选分支的备注，不进计数括号 */
 function setBoardHeader(id, label, count, note){
-  $(id).innerHTML = esc(label) + '<span class="board-column__count">（' + count + '）</span>' + (note ? '<span class="board-column__note">' + esc(note) + '</span>' : '');
+  $(id).innerHTML = esc(label) + '<span class="board-column__count">（' + fmtNum(count) + '）</span>' + (note ? '<span class="board-column__note">' + esc(note) + '</span>' : '');
 }
 /* board-narrative-876:start */
 /* 876 看板叙事摘要：只用 /api/state 现有字段实时拼一句，不写死数字。
@@ -2779,11 +2803,10 @@ function boardNarrativeStats(st, nowMs){
 }
 function boardNarrativeText(st, nowMs){
   const n = boardNarrativeStats(st, nowMs);
-  const fmt = x => Number(x).toLocaleString('zh-CN');
   const donePart = n.todayDone === 0 ? '今日暂无完成'
-    : '今日已完成' + (n.todayCapped ? '至少 ' : ' ') + fmt(n.todayDone) + ' 件';
-  const stuckPart = n.stuck === 0 ? '无卡住项' : fmt(n.stuck) + ' 件卡住超 30 分钟';
-  const pendingPart = n.pending === 0 ? '无待审' : fmt(n.pending) + ' 件待审';
+    : '今日已完成' + (n.todayCapped ? '至少 ' : ' ') + fmtNum(n.todayDone) + ' 件';
+  const stuckPart = n.stuck === 0 ? '无卡住项' : fmtNum(n.stuck) + ' 件卡住超 30 分钟';
+  const pendingPart = n.pending === 0 ? '无待审' : fmtNum(n.pending) + ' 件待审';
   return donePart + '，' + stuckPart + '，' + pendingPart + '。';
 }
 /* board-narrative-876:end */
@@ -2813,7 +2836,7 @@ function renderBoard(){
       $('col-d').innerHTML = d.length ? d.slice(0, inc.caps[2]).map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
     }
     renderBoardMore(inc);
-    $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
+    $('board-counts').textContent = `筛选出 ${fmtNum(boardResults.length)} 条`;
   } else {
     setBoardHeader('h-q', '排队', state.counts.queued);
     setBoardHeader('h-c', '进行中', state.counts.claimed);
@@ -3748,7 +3771,7 @@ function renderWs(){
   const total = wsTotal != null ? wsTotal : ((state && state.wsCurrent) || []).length;
   const pageNo = total ? Math.floor(wsOffset / WS_PAGE_SIZE) + 1 : 1;
   const pageCount = Math.max(1, Math.ceil(total / WS_PAGE_SIZE));
-  const pager = `<span id="ws-pager" style="float:right"><span class="text-dim" id="ws-total">共 ${total} 项 · 第 ${pageNo}/${pageCount} 页</span> <button class="btn btn--small" id="ws-prev" ${wsOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="ws-next" ${wsOffset + WS_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button> <button class="btn btn--small" id="ws-refresh">刷新</button></span>`;
+  const pager = `<span id="ws-pager" style="float:right"><span class="text-dim" id="ws-total">共 ${fmtNum(total)} 项 · 第 ${fmtNum(pageNo)}/${fmtNum(pageCount)} 页</span> <button class="btn btn--small" id="ws-prev" ${wsOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="ws-next" ${wsOffset + WS_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button> <button class="btn btn--small" id="ws-refresh">刷新</button></span>`;
   $('crumb').innerHTML = `<a data-dir="">根目录</a>` + parts.map((p, i) => ` / <a data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('') + pager;
   $('crumb').querySelectorAll('a').forEach(a => a.onclick = () => { curDir = a.dataset.dir; loadWs(); });
   $('ws-prev').onclick = () => { if (wsOffset > 0) { wsOffset = Math.max(0, wsOffset - WS_PAGE_SIZE); loadWs(); } };
@@ -3758,7 +3781,7 @@ function renderWs(){
     const rel = curDir ? curDir + '/' + f.name : f.name;
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
-    return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span class="file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
+    return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span class="file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
   }).join('') || emptyStateHtml({ compact: true, icon: '▤', title: '这个目录是空的', text: '用上方上传按钮往当前目录放文件，或点子目录进入。' });
   $('wslist').querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; loadWs(); });
   $('wslist').querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
@@ -3805,12 +3828,12 @@ function renderWsSearch(){
     box.innerHTML = '<span class="text-dim">未找到匹配的文件</span>';
     return;
   }
-  $('ws-search-msg').textContent = '共 ' + wsSearchResults.length + ' 个结果';
+  $('ws-search-msg').textContent = '共 ' + fmtNum(wsSearchResults.length) + ' 个结果';
   box.innerHTML = wsSearchResults.map(f => {
     const rel = wsSearchRel(f);
     const name = f.name || rel.split('/').pop();
     if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${hl(rel, wsSearchQ)}</span></div>`;
-    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span class="file-name" title="${esc(rel)}">📄 ${hl(rel, wsSearchQ)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+    return `<div class="file-row" data-file="${esc(rel)}" data-name="${esc(name)}"><span class="file-name" title="${esc(rel)}">📄 ${hl(rel, wsSearchQ)}</span><span class="file-size">${f.size != null ? fmtBytes(f.size) : ''}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-dir]').forEach(el => el.onclick = () => { curDir = el.dataset.dir; clearWsSearch(); loadWs(); });
   box.querySelectorAll('[data-file]').forEach(el => el.onclick = () => previewInto($('preview'), el.dataset.file, el.dataset.name));
@@ -3881,9 +3904,9 @@ function cleanupPlanHtml(plan){
   const sum = cleanupPlanSummary(plan);
   if (!sum) return '<span class="text-dim">无计划</span>';
   const rows = sum.cats.map(c =>
-    `<tr><td>${esc(c.label)} <span class="text-dim">${esc(c.key)}</span></td><td class="num">${c.count}</td><td>${fmtBytes(c.bytes)} <span class="text-dim">(${c.bytes} 字节)</span></td></tr>`).join('');
-  return `<div class="text-dim" style="margin-bottom:8px">候选总数 ${sum.count} · 总字节 ${fmtBytes(sum.bytes)} (${sum.bytes} 字节) · 生成时间 ${sum.generatedAt ? jst(sum.generatedAt) : '—'}</div>` +
-    `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th class="num">候选数</th><th>字节</th></tr>${rows}</table></div>`;
+    `<tr><td>${esc(c.label)} <span class="text-dim">${esc(c.key)}</span></td><td class="num">${fmtNum(c.count)}</td><td class="num">${fmtBytes(c.bytes)} <span class="text-dim">(${fmtNum(c.bytes)} 字节)</span></td></tr>`).join('');
+  return `<div class="text-dim" style="margin-bottom:8px">候选总数 ${fmtNum(sum.count)} · 总字节 ${fmtBytes(sum.bytes)} (${fmtNum(sum.bytes)} 字节) · 生成时间 ${sum.generatedAt ? jst(sum.generatedAt) : '—'}</div>` +
+    `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th class="num">候选数</th><th class="num">字节</th></tr>${rows}</table></div>`;
 }
 /* cleanup-plan-873:end */
 let wsCleanupPlanReq = 0;
@@ -3937,7 +3960,7 @@ async function uploadWsFile(){
     if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
     const name = d.name || rel;
     wsNewFile = name.includes('/') ? name : (curDir ? curDir + '/' : '') + name;
-    msg.textContent = '已上传 ' + name + (d.size != null ? '（' + d.size + ' 字节）' : '');
+    msg.textContent = '已上传 ' + name + (d.size != null ? '（' + fmtBytes(d.size) + '）' : '');
     input.value = '';
     await loadWs();
     const ext = name.split('.').pop().toLowerCase();
@@ -3964,7 +3987,7 @@ async function showWsVersions(rel, name, restoredName){
     if (!Array.isArray(list)) throw new Error('版本列表格式错误');
     if (!list.length) { $('drawer-body').innerHTML = '<span class="text-dim">无旧版本</span>'; return; }
     $('drawer-body').innerHTML = `<div class="text-dim" style="margin-bottom:8px">共 ${list.length} 个旧版本，取回会覆盖当前文件。</div>` + list.map(v =>
-      `<div class="version-row"><span>${esc(v.name)} <span class="text-dim">${v.size != null ? v.size + ' 字节' : ''} · ${v.mtime ? jst(v.mtime) : ''}</span>${v.name === restoredName ? ' <span class="text-ok">已恢复</span>' : ''}</span><button class="btn btn--small" data-restore="${esc(v.name)}">取回</button></div>`
+      `<div class="version-row"><span>${esc(v.name)} <span class="text-dim">${v.size != null ? fmtBytes(v.size) : ''} · ${v.mtime ? jst(v.mtime) : ''}</span>${v.name === restoredName ? ' <span class="text-ok">已恢复</span>' : ''}</span><button class="btn btn--small" data-restore="${esc(v.name)}">取回</button></div>`
     ).join('');
     $('drawer-body').querySelectorAll('[data-restore]').forEach(b => b.onclick = () => restoreWsVersion(rel, name, b.dataset.restore));
   } catch (e) { showErrorState($('drawer-body'), { title: '版本列表没加载出来', error: e, retry: () => showWsVersions(rel, name, restoredName), retryKey: 'ws-versions' }); }
@@ -4008,7 +4031,7 @@ function previewFingerprintHtml(relPath, info){
   const changed = prev != null && prev !== info.etag;
   previewFingerprints.set(relPath, info.etag);
   const when = info.mtimeMs != null ? jst(new Date(info.mtimeMs).toISOString()) : '—';
-  const size = info.size != null ? info.size + ' 字节' : '大小未知';
+  const size = info.size != null ? fmtBytes(info.size) + '（' + fmtNum(info.size) + ' 字节）' : '大小未知';
   return '<div class="text-dim" data-preview-fingerprint="' + esc(relPath) + '">版本指纹 ' + esc(info.etag)
     + ' · 修改时间 ' + when + ' · ' + esc(size)
     + (changed ? ' <span class="badge">文件已更新（指纹已变化）</span>' : '') + '</div>';
@@ -4143,7 +4166,7 @@ function renderFmCrumb(){
   const pageNo = total ? Math.floor(fmOffset / FM_PAGE_SIZE) + 1 : 1;
   const pageCount = Math.max(1, Math.ceil(total / FM_PAGE_SIZE));
   box.innerHTML = fmCrumbParts(fmDir).map(p => `<a data-fm-crumb="${esc(p.dir)}">${esc(p.label)}</a>`).join(' / ')
-    + `<span style="float:right"><span class="text-dim">共 ${total} 项 · 第 ${pageNo}/${pageCount} 页</span> <button class="btn btn--small" id="fm-prev" ${fmOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="fm-next" ${fmOffset + FM_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button></span>`;
+    + `<span style="float:right"><span class="text-dim">共 ${fmtNum(total)} 项 · 第 ${fmtNum(pageNo)}/${fmtNum(pageCount)} 页</span> <button class="btn btn--small" id="fm-prev" ${fmOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="fm-next" ${fmOffset + FM_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button></span>`;
   box.querySelectorAll('[data-fm-crumb]').forEach(a => a.onclick = () => { fmOffset = 0; loadFm(a.dataset.fmCrumb); });
   const prev = $('fm-prev'), next = $('fm-next');
   if (prev) prev.onclick = () => { if (fmOffset > 0) { fmOffset = Math.max(0, fmOffset - FM_PAGE_SIZE); loadFm(); } };
@@ -4187,7 +4210,7 @@ function renderFmList(){
       + `<a class="btn btn--small" href="${fmDownloadUrl(rel)}" download="${esc(f.name)}">下载</a>`
       + `<button class="btn btn--small" data-fm-rename="${esc(rel)}" data-fm-name="${esc(f.name)}" title="同目录重命名，目标已存在会被拒绝">重命名</button>`
       + `<button class="btn btn--small btn--danger" data-fm-delete="${esc(rel)}" title="移入回收站 trash/，可恢复">删除</button></span>`
-      + `<span class="fm-meta">${f.size != null ? fmtBytes(f.size) + '（' + f.size + ' 字节）' : '大小未知'}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+      + `<span class="fm-meta">${f.size != null ? fmtBytes(f.size) + '（' + fmtNum(f.size) + ' 字节）' : '大小未知'}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-fm-open-dir]').forEach(el => el.onclick = () => { fmOffset = 0; loadFm(el.dataset.fmOpenDir); });
   box.querySelectorAll('[data-fm-preview]').forEach(el => el.onclick = () => previewInto($('fm-preview'), el.dataset.fmPreview, el.dataset.fmName));
@@ -4276,7 +4299,7 @@ async function uploadFmFile(){
     const r = await apiFetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
-    fmMsg('已上传到 ' + (d.name || rel) + (d.size != null ? '（' + d.size + ' 字节）' : ''));
+    fmMsg('已上传到 ' + (d.name || rel) + (d.size != null ? '（' + fmtBytes(d.size) + '）' : ''));
     input.value = '';
     await loadFm();
   } catch (e) {
@@ -4315,7 +4338,7 @@ function renderWsTrash(){
     const st = wsTrashStatus(e);
     const badge = st.over ? '<span class="badge badge--warn">' + esc(st.label) + '</span>' : '<span class="badge">' + esc(st.label) + '</span>';
     return '<div class="trash-row"><div class="trash-row__main"><span class="trash-row__path">' + esc(e.path || '') + '</span>' + badge + '</div>'
-      + '<div class="trash-row__meta">删除于 ' + (e.deletedAt ? jst(e.deletedAt) : '—') + ' · ' + (e.size != null ? e.size + ' 字节' : '大小未知') + '</div>'
+      + '<div class="trash-row__meta">删除于 ' + (e.deletedAt ? jst(e.deletedAt) : '—') + ' · ' + (e.size != null ? fmtBytes(e.size) : '大小未知') + '</div>'
       + '<div class="trash-row__sha">sha256 ' + esc(e.sha256 || '—') + '</div>'
       + '<div class="trash-row__actions"><button class="btn btn--small" data-trash-restore="' + esc(e.path || '') + '">恢复</button><button class="btn btn--small btn--danger" data-trash-purge="' + esc(e.path || '') + '" title="需总管侧工具带管理令牌执行，浏览器不保存管理令牌">彻底清除（需管理令牌）</button></div></div>';
   }).join('');
@@ -4398,7 +4421,7 @@ function usageFreshnessBadge(asof){
 function renderUsage(){
   const u = state.usage;
   $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><colgroup><col style="width:20%"><col style="width:18%"><col style="width:22%"><col style="width:26%"><col style="width:14%"></colgroup><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置 / 数据时间</th><th>催报</th></tr>` +
-    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${m.week_pct}%<div class="meter"><i style="width:${Math.min(100, m.week_pct)}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><div>重置 <span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></div><div class="text-dim">数据 <span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</div></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${u.alert_at_pct}%：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
+    (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${fmtPct(m.week_pct)}<div class="meter"><i style="width:${Number.isFinite(Number(m.week_pct)) ? Math.min(100, Math.max(0, Number(m.week_pct))) : 0}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><div>重置 <span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></div><div class="text-dim">数据 <span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</div></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${fmtPct(u.alert_at_pct)}：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
   document.querySelectorAll('#usage [data-nudge]').forEach(b => { b.onclick = () => nudgeUsage(b.dataset.nudge); });
 }
 /* #430 用量页催报：每成员一行「催报」按钮，点后 POST /api/usage/nudge {member}；
@@ -4439,25 +4462,17 @@ let wsCleanupReq = 0;
 let wsCleanupMsg = '';
 let wsCleanupErr = '';
 let wsCleaning = false;
-function fmtBytes(n){
-  if (typeof n !== 'number' || !isFinite(n) || n < 0) return '—';
-  if (n < 1024) return n + ' B';
-  const u = ['KB', 'MB', 'GB', 'TB'];
-  let v = n, i = -1;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return (v >= 100 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i];
-}
 function renderWsUsage(){
   const box = $('ws-usage');
   if (!box) return;
   if (!wsUsageData) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
   const d = wsUsageData;
-  box.innerHTML = `<div class="text-dim" style="margin-bottom:8px">总计 ${fmtBytes(d.totalBytes)} · ${d.totalFiles ?? '—'} 个文件</div>` +
-    `<div class="table-scroll"><table class="data-table"><tr><th>顶层目录</th><th>占用</th><th class="num">文件数</th></tr>` +
-    ((d.dirs || []).map(x => `<tr><td class="ident">${esc(x.name)}</td><td>${fmtBytes(x.bytes)}</td><td class="num">${x.files ?? '—'}</td></tr>`).join('') || '<tr><td colspan="3"><span class="text-dim">暂无目录</span></td></tr>') + `</table></div>`;
+  box.innerHTML = `<div class="text-dim" style="margin-bottom:8px">总计 ${fmtBytes(d.totalBytes)} · ${fmtNum(d.totalFiles)} 个文件</div>` +
+    `<div class="table-scroll"><table class="data-table"><tr><th>顶层目录</th><th class="num">占用</th><th class="num">文件数</th></tr>` +
+    ((d.dirs || []).map(x => `<tr><td class="ident">${esc(x.name)}</td><td class="num">${fmtBytes(x.bytes)}</td><td class="num">${fmtNum(x.files)}</td></tr>`).join('') || '<tr><td colspan="3"><span class="text-dim">暂无目录</span></td></tr>') + `</table></div>`;
   renderWsCleanDir();
   const cs = $('ws-clean-summary');
-  if (cs) cs.textContent = `工作区 ${fmtBytes(d.totalBytes)} · ${d.totalFiles ?? '—'} 个文件；选目录列出超期文件。`;
+  if (cs) cs.textContent = `工作区 ${fmtBytes(d.totalBytes)} · ${fmtNum(d.totalFiles)} 个文件；选目录列出超期文件。`;
 }
 async function loadWsUsage(){
   const my = ++wsUsageReq;
@@ -4550,7 +4565,7 @@ async function submitWsCleanup(){
     if (!r.ok) throw new Error(data.error || ('清理失败（' + r.status + '）'));
     const n = data.deletedFiles != null ? data.deletedFiles : (Array.isArray(data.deleted) ? data.deleted.length : 0);
     const bytes = data.deletedBytes != null ? data.deletedBytes : 0;
-    wsCleanupMsg = `已删除 ${n} 个文件，释放 ${fmtBytes(bytes)}。`;
+    wsCleanupMsg = `已删除 ${fmtNum(n)} 个文件，释放 ${fmtBytes(bytes)}。`;
     await loadWsUsage();
     await loadWsCleanupList();
   } catch (e) {
@@ -4800,7 +4815,7 @@ async function loadProject(name){
     if (!r.ok) throw new Error('项目不存在');
     const p = await r.json();
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
-    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="file-name project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
+    const filesHtml = p.files.length ? p.files.map(f => `<div class="file-row project-file-row" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><span class="file-name project-file-name" title="${esc(f.path)}">📄 ${esc(f.path)}</span><span class="file-size">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`).join('') : '<span class="text-dim">无文件</span>';
     const tasksHtml = p.tasks.length ? p.tasks.map(t => `<div class="task-card" data-task="${t.id}"><div class="task-card__title"><span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${esc(t.title)}</span><span class="badge">${statusMap[t.status] || t.status}</span></div><div class="task-card__meta"><span>${esc(t.claimedBy || t.assignee)} · 派发 ${jst(t.createdAt)}</span></div>${t.result ? `<div class="task-card__result">结果：${esc(t.result)}</div>` : ''}</div>`).join('') : '<span class="text-dim">无相关任务</span>';
     const msgHtml = p.messages.length ? p.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     $('project').innerHTML = `<h3 class="sub-title">文件（${p.files.length}）</h3>${filesHtml}
@@ -4820,7 +4835,7 @@ function renderOutputs(){
   const shown = outputsList.slice(0, outputsShown);
   box.innerHTML = `<div class="text-dim" style="margin-bottom:12px">共 ${outputsList.length} 个，已显示 ${shown.length} 个</div><div class="output-grid">` + shown.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
-    const cap = `<div class="output-card__cap">${esc(f.path)}<br><span class="text-faint">${f.size != null ? f.size + ' 字节' : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
+    const cap = `<div class="output-card__cap">${esc(f.path)}<br><span class="text-faint">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
     if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${f.thumb || url}" alt="${esc(f.name)}" loading="lazy">${cap}</div>`;
     if (f.kind === 'video') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><video src="${url}" controls preload="metadata"></video>${cap}</div>`;
     return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><div class="output-card__placeholder">📄 ${esc(f.name)}</div>${cap}</div>`;
@@ -5006,7 +5021,7 @@ function reviewItem(t, hlQ){
   const outs = t.outputs.length ? `<div class="thumb-row">` + t.outputs.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
     if (f.kind === 'image') return `<span><img src="${url}" alt="${esc(f.name)}" loading="lazy"><div class="text-dim">${esc(f.path)}</div></span>`;
-    return `<span class="text-dim">产出：${esc(f.path)}${f.size != null ? ' · ' + f.size + ' 字节' : ''}</span>`;
+    return `<span class="text-dim">产出：${esc(f.path)}${f.size != null ? ' · ' + fmtBytes(f.size) : ''}</span>`;
   }).join('') + `</div>` : '<div class="text-dim" style="margin-top:8px">无关联产出文件</div>';
   const statusPill = t.status === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.status === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
   const btns = t.status === 'pending'
@@ -5793,15 +5808,15 @@ function usageSpikeHtml(alerts){
 let usageForecastText = '预测读取中…';
 function usageForecastLine(f){
   if (f == null || typeof f.current !== 'number') return `${f.member}：无当前用量`;
-  const cur = `当前 ${f.current}%`;
+  const cur = `当前 ${fmtPct(f.current)}`;
   if (f.status === 'reset-passed') return `${f.member}：${cur} · 重置时间已过，不预测`;
   if (f.status === 'no-reset') return `${f.member}：${cur} · 台账无重置时间，不预测`;
   if (f.status === 'reset-unparseable') return `${f.member}：${cur} · 重置时间格式无法解析（${f.reset || ''}），不预测`;
   if (f.status === 'insufficient-history') return `${f.member}：${cur} · 24 小时内历史不足两点，不预测`;
-  if (f.status === 'no-growth') return `${f.member}：${cur} · 增速 ${f.ratePerHour} 点/小时 · 重置时约 ${f.forecast}% · 不触线`;
+  if (f.status === 'no-growth') return `${f.member}：${cur} · 增速 ${fmtNum(f.ratePerHour)} 点/小时 · 重置时约 ${fmtPct(f.forecast)} · 不触线`;
   if (f.status === 'ok') {
     const hit = f.willHit95 ? '将触 95% 线' : f.willHit80 ? '将触 80% 线' : '不触线';
-    return `${f.member}：${cur} · 增速 +${f.ratePerHour} 点/小时 · 重置时约 ${f.forecast}% · ${hit}`;
+    return `${f.member}：${cur} · 增速 +${fmtNum(f.ratePerHour)} 点/小时 · 重置时约 ${fmtPct(f.forecast)} · ${hit}`;
   }
   return `${f.member}：${cur}`;
 }
