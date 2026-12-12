@@ -27,9 +27,14 @@ let api = null;
 try {
   const pure = extract("/* dep-cooldown-910:start */", "/* dep-cooldown-910:end */");
   const exc = extract("const EXC_STUCK_MS", "function excDetail");
-  if (pure && exc) {
+  // #1030：#951 时间统一后纯函数块改走 fmtTimeAbs，沙箱须带上
+  // 页面真实的 fmtTimeAbs 一组（抽取而非桩，同 changelog_930 #958 法）。
+  const ta = html.indexOf("const fmtTimeAbs = ");
+  const tb = html.indexOf("const jst = ");
+  const timeHelpers = (ta >= 0 && tb > ta) ? html.slice(ta, tb) : "";
+  if (pure && exc && timeHelpers) {
     api = new Function(
-      pure + "\n" + exc +
+      timeHelpers + pure + "\n" + exc +
       "\nreturn { DEP_COOLDOWN_PATH, depCooldownModel, depCooldownParse," +
       " depCooldownLineText, depCooldownJst, computeExceptionZone, EXC_CATS };"
     )();
@@ -45,7 +50,7 @@ test("待冷却 1 项：显示行三数正确且异常计数加一", () => {
   const m = api.depCooldownModel(OK);
   assert.equal(m.known, true);
   assert.equal(api.depCooldownLineText(m),
-    "依赖冷却判定 2026-12-11 14:49:00 JST · 待冷却 1 · 可采用 3 · 缺依据 0");
+    "旧文件清理核查（2026-12-11 14:49:00 JST）：待观察 1 · 可清理 3 · 缺依据 0");
   const z0 = api.computeExceptionZone(emptyState, [], 0,
     { ...OK, pendingCooldown: 0 });
   const z1 = api.computeExceptionZone(emptyState, [], 0, OK);
@@ -81,7 +86,7 @@ test("文件缺失（null）显示未知、不进异常", () => {
   need();
   const m = api.depCooldownModel(null);
   assert.equal(m.known, false);
-  assert.equal(api.depCooldownLineText(m), "依赖冷却判定未知");
+  assert.equal(api.depCooldownLineText(m), "旧文件清理核查：暂无判定结果（不影响派活，核查脚本跑过后这里会显示）");
   const z = api.computeExceptionZone(emptyState, [], 0, null);
   assert.equal(z.depCooldown.count, 0);
   assert.equal(z.depCooldown.known, false);
@@ -92,7 +97,7 @@ test("坏 JSON 显示未知", () => {
   need();
   const m = api.depCooldownParse("{not json");
   assert.equal(m.known, false);
-  assert.equal(api.depCooldownLineText(m), "依赖冷却判定未知");
+  assert.equal(api.depCooldownLineText(m), "旧文件清理核查：暂无判定结果（不影响派活，核查脚本跑过后这里会显示）");
   assert.equal(api.depCooldownParse("").known, false);
 });
 

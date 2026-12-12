@@ -28,9 +28,14 @@ try {
   const dep = extract("/* dep-cooldown-910:start */", "/* dep-cooldown-910:end */");
   const pure = extract("/* boot-tunnel-920:start */", "/* boot-tunnel-920:end */");
   const exc = extract("const EXC_STUCK_MS", "function excDetail");
-  if (dep && pure && exc) {
+  // #1030：#951 时间统一后纯函数块改走 fmtTimeAbs，沙箱须带上
+  // 页面真实的 fmtTimeAbs 一组（抽取而非桩，同 changelog_930 #958 法）。
+  const ta = html.indexOf("const fmtTimeAbs = ");
+  const tb = html.indexOf("const jst = ");
+  const timeHelpers = (ta >= 0 && tb > ta) ? html.slice(ta, tb) : "";
+  if (dep && pure && exc && timeHelpers) {
     api = new Function(
-      dep + "\n" + pure + "\n" + exc +
+      timeHelpers + dep + "\n" + pure + "\n" + exc +
       "\nreturn { BOOT_TUNNEL_PATH, bootTunnelModel, bootTunnelParse," +
       " bootTunnelLineText, bootTunnelJst, bootTunnelRedact," +
       " computeExceptionZone, EXC_CATS };"
@@ -76,7 +81,7 @@ test("文件缺失（null）显示未知、不进异常区", () => {
   need();
   const m = api.bootTunnelModel(null);
   assert.equal(m.known, false);
-  assert.equal(api.bootTunnelLineText(m), "开机自检未知");
+  assert.equal(api.bootTunnelLineText(m), "开机自检：暂无结果（设备重启后自检脚本会写这里，不影响使用）");
   const z = api.computeExceptionZone(emptyState, [], 0, null, null);
   assert.equal(z.bootTunnel.count, 0);
   assert.equal(z.bootTunnel.known, false);
@@ -87,7 +92,7 @@ test("坏 JSON 显示未知", () => {
   need();
   assert.equal(api.bootTunnelParse("{not json").known, false);
   assert.equal(api.bootTunnelParse("").known, false);
-  assert.equal(api.bootTunnelLineText(api.bootTunnelParse("[]")), "开机自检未知");
+  assert.equal(api.bootTunnelLineText(api.bootTunnelParse("[]")), "开机自检：暂无结果（设备重启后自检脚本会写这里，不影响使用）");
 });
 
 test("非法 result 显示未知、不进异常区", () => {

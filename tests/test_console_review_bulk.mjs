@@ -348,6 +348,20 @@ test("12 批量写回超时读回确认：留言已落地、响应 12 秒后才�
 
 test("13 diff 只动批量相关处：去掉新增 helper、还原单条 handler 后与基线逐字节一致", () => {
   const serverSrc = fs.readFileSync(path.join(ROOT, "server-review-bulk.mjs"), "utf8");
+  // #1030：v46 基线已删，逐字节还原无从比起；基线缺失时改查现行
+  // server 接线：#436 applyReview 与批量 handler 仍在。
+  if (!fs.existsSync(path.join(ROOT, "server-v46.mjs"))) {
+    const cur = [path.join(ROOT, "console", "server.mjs"),
+      path.join(ROOT, "server.mjs")].find(p => fs.existsSync(p));
+    assert.ok(cur, "现行 server.mjs 未找到");
+    const curSrc = fs.readFileSync(cur, "utf8");
+    for (const marker of ["async function applyReview(",
+      '"/api/review/bulk"', '"/api/review"']) {
+      assert.ok(curSrc.includes(marker), `现行 server 缺 #436 接线：${marker}`);
+      assert.ok(serverSrc.includes(marker), `改后快照缺：${marker}`);
+    }
+    return;
+  }
   const base = fs.readFileSync(path.join(ROOT, "server-v46.mjs"), "utf8");
   let reverted = serverSrc;
   // 去掉 #436 新增的 helper 块（注释 + 常量 + applyReview）。

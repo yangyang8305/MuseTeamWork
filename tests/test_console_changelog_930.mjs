@@ -49,11 +49,10 @@ function extractPure() {
   const tb = html.indexOf("const jst = ");
   if (ta < 0 || tb < 0 || tb <= ta) return null;
   const timeHelpers = html.slice(ta, tb);
-  // #963 空状态统一模板后 changelogEmptyHtml 改走 emptyStateHtml，
-  // 沙箱同样抽取页面真实函数（不打桩）。
+  // #1030：changelogEmptyHtml 改走 emptyStateHtml，沙箱须带上其真实定义。
   const ea = html.indexOf("function emptyStateHtml(");
   const eb = html.indexOf("/* #850", ea);
-  if (ea < 0 || eb < 0 || eb <= ea) return null;
+  if (ea < 0 || eb <= ea) return null;
   const emptyHelper = html.slice(ea, eb);
   return new Function("esc", "jst",
     timeHelpers + emptyHelper + html.slice(a, b) +
@@ -78,12 +77,13 @@ const SAMPLE = {
   ],
 };
 
-test("页面含更新日志标签页（第 12 个）与面板", () => {
+test("页面含更新日志标签页（共 14 个）与面板", () => {
   assert.ok(html.includes('data-tab="changelog">更新日志</button>'));
   assert.ok(html.includes('data-pane="changelog"'));
   assert.ok(html.includes('id="changelog-list"'));
   assert.ok(html.includes("changelog:'更新日志'"));
-  assert.equal((html.match(/data-tab=/g) || []).length, 12);
+  // #1030：现行版新增 files/terminal 两页，标签 12→14（同 #1024 test_385 口径）。
+  assert.equal((html.match(/data-tab=/g) || []).length, 14);
 });
 
 test("切换到更新日志页时取数，列表区限高内部滚动", () => {

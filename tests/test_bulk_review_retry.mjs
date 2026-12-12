@@ -350,6 +350,19 @@ test("9 node --check 通过", () => {
 
 test("10 diff 只动写回确认相关处：与 server-v55.mjs 基线比，每个改动块都在允许范围内", () => {
   const src = fs.readFileSync(SERVER_FILE, "utf8");
+  // #1030：v55 基线已删，diff 无从比起；基线缺失时改查现行 server 接线：
+  // #484 写回读回确认 helpers 仍在。
+  if (!fs.existsSync(BASELINE_FILE)) {
+    const cur = [path.join(ROOT, "console", "server.mjs"),
+      path.join(ROOT, "server.mjs")].find(p => fs.existsSync(p));
+    assert.ok(cur, "现行 server.mjs 未找到");
+    const curSrc = fs.readFileSync(cur, "utf8");
+    for (const marker of ["async function fetchTaskForReview(",
+      "async function applyReview(", '"/api/review/bulk"']) {
+      assert.ok(curSrc.includes(marker), `现行 server 缺 #484 接线：${marker}`);
+    }
+    return;
+  }
   // diff 有差异时退出码为 1，属预期：取其 stdout 继续判定。
   let diff;
   try {

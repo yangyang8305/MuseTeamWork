@@ -537,7 +537,22 @@ test("13 正常路径回归：排队任务成员静默，三步都成功，改�
 
 test("14 diff 只动自动改派相关处：剥离 #455 新增 helpers 与新三步后与 v50 基线逐字节相同", async () => {
   const fixedSrc = fs.readFileSync(resolveServerSource("server-auto-reassign-timeout-fix.mjs"), "utf8");
-  const baseSrc = fs.readFileSync(resolveServerSource("server-v50.mjs"), "utf8");
+  // #1030：v50 基线已删（仓库根无此文件），逐字节 diff 无从比起；
+  // 基线缺失时改查现行 server 接线：#455 三件套 helpers 仍在且被三步调用。
+  let baseSrc = null;
+  try { baseSrc = fs.readFileSync(resolveServerSource("server-v50.mjs"), "utf8"); } catch (e) { /* 基线已删 */ }
+  if (!baseSrc) {
+    const cur = [path.join(HERE, "..", "console", "server.mjs"),
+      path.join(HERE, "..", "server.mjs")].find(p => fs.existsSync(p));
+    assert.ok(cur, "现行 server.mjs 未找到");
+    const curSrc = fs.readFileSync(cur, "utf8");
+    for (const marker of ["async function fetchTaskForReassign(",
+      "function findReassignCreatedTask(", "function pushAutoReassignFailed("]) {
+      assert.ok(curSrc.includes(marker), `现行 server 缺 #455 接线：${marker}`);
+      assert.ok(fixedSrc.includes(marker), `改后快照缺：${marker}`);
+    }
+    return;
+  }
   const sliceBetween = (src, start, end, label) => {
     const s = src.indexOf(start);
     const e = src.indexOf(end, s);

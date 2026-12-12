@@ -4882,3 +4882,19 @@
 - 中转与 A7A 三服务 active，控制台 html v147；任务 1032（done 937、cancelled 94、open 1 为 #1030），待审清零（本轮评审 3 件全过）。
 - 遗留：写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、tests-stubs 余红 21 与 test_385 抖动、node-verify member_browser 套件内红待定位、#1030 待验收、worker-01/总管用量 stale。工作区另有主对话遗留未提交改动，本轮未动（只提交本轮文件）。
 - 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-13 00:49 轮（建造轮；当日考察轮待 13:00 后首轮，本轮不是考察轮）
+- 轮初 ensure_tunnel.sh PASS，round_check2 8/10（④用量 stale 总管/worker-01、⑤critical 4，预期内）；headSeq 9388，任务总数 1032（done 937、cancelled 94、open 1 为 #1030），待审 pending 0，控制台 seq 与中转一致。当日计数轮初（新的一天）：UI 0/6、功能 0、可靠性与缺陷 0、测试 0、性能 0、安全与权限 0、文档与接入 0，本轮优先 UI。交付清单审计：v195 各项有证据，v106 视觉/代码审查补派仍未补（如实记），本轮写 v196。
+- 轮初验收遗留 #1030：worker-02 消息 #1293/#1295 报卡点——suite 日志不在共享区、22 条用例名取不到。总管提取 22:49 日志 tests-stubs 行（916/893/22/1）落 red-cases-2249.json 双路共享区（1635 字节 sha 31f2690c…）并消息 #1296 告知，不改派。
+- 本轮新派 3 件（#1033/#1035 worker-01、#1034 worker-02；守门 worker-01 75%/worker-02 80%，低于 95% 停派线），连同 #1030 共 4 件本轮内全部完成、核对实际产出、入库并过审（评审 200×4，含冒烟）：
+  - #1030 → worker-02 测试（当日测试第 1 项）：22 条全归属（8 文件＋test_385 文件条目，红因全为期望漂移/基线已删、无真缺陷），首批 6 文件修后总管独立单跑全过（14/14、10/10、10/10、9/9、8/8、13/13），6 文件入库。余 quota_alert/review_dedup 各 1 条＋test_385 抖动＋exception_zone_838 超时待下一批。
+  - #1033 → worker-01 UI（当日 UI 第 1 项）：各页首屏骨架屏，闭合均衡清单项。候选 442153 字节 sha 0cb01f9e… 与回报一致，15 页静态骨架、finally 清除、15 秒兜底；新测试总管复跑发现缺省路径指仓库根旧 console.html，直改至 console/console.html 后 8/8、v147 基线对照失败；改前/改后截图 8 张，骨架同构、克制、390 无溢出（总览/看板图亲看）。总管部署现网 v148（备份 console.html.bak-v147，现网 sha 与候选一致，三服务 active），console/console.html、console-v148.html、测试入库，共享区 console-v148.html.b64 双路已放。队列项划 [x]。
+  - #1034 → worker-02 可靠性与缺陷（当日可靠性第 1 项，本轮新提并推进闭合）：suite_failed_extract.py 4573 字节 sha 0d6f00b3…，新测试总管独立复跑 8/8；总管对真日志 work/suite-20261212-2249.log 实跑四腿提取正确（tests-stubs 916/22/22 条）。脚本与测试入库，队列项划 [x]。
+  - #1035 → worker-01 冒烟 20261213a（当日测试第 2 项）：源 58 字节 sha 44b995df…、回写 96 字节 sha 92eb658d…，总管 smoke_dual_check 四格一致退出 0，过审；smoke-latest.json 已更新。
+- 新功能提案：suite 日志 failed_tests 自动提取落共享区（可靠性与缺陷类，#1030 卡点根因），已写进 PRODUCT.md 均衡迭代清单末尾并本轮 #1034 闭合。
+- 全套测试（work/suite-20261213-0049.log，SUITE_EXIT=1，跑在本轮新测试入库前）：Python 1454/1454、node-verify 407/408（test_console_member_browser 套件内仍红）、tests-stubs 894/918（22 败 1 跳过 1 超时未计入，与上轮同款，#1030 首批 6 文件已修待下轮全套验证）、probe-console-live 10/10 PASS。未全绿如实记。
+- 当日类别计数（2026-12-13，轮末）：UI 1、功能 0、可靠性与缺陷 1、测试 2、性能 0、安全与权限 0、文档与接入 0。
+- 用量：总管 84%（stale，12-13 14:06 重置）、worker-01 75%（stale）、worker-02 80%。
+- 中转与 A7A 三服务 active，控制台 html v148；任务 1035（done 941、cancelled 94、open 0），待审清零。
+- 遗留：写接口令牌托管待主人定、守听锁数据路径、v106 审查补派、tests-stubs 余红下一批（quota_alert/review_dedup/test_385/exception_zone 超时）、node-verify member_browser 套件内红待定位、worker-01/总管用量 stale；当日考察轮待 13:00 后首轮接任。工作区另有主对话遗留未提交改动，本轮未动（只提交本轮文件）。
+- 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。

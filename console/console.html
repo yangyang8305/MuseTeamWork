@@ -816,6 +816,46 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .term-input{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .term-cwd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
 @media (max-width:480px){.term-out{height:340px}.term-prompt{display:none}}
+
+/* #1033 各页首屏加载骨架屏：静态 HTML 内置占位（首帧即有，不等脚本），与各页真实
+   布局同构（总览 KPI+双栏、看板三列+侧栏、告警双栏、其余面板行列）；只用既有
+   雾蓝灰令牌，低对比慢呼吸（1.6s、opacity .45-.8），reduced-motion 时静止。
+   数据到达或加载失败后由 clearFirstPaintSkeleton() 一次性移除，真实内容原地
+   替换；占位带 min-height 且高度封顶，不撑高页面。390 下网格收单列、
+   minmax(0,1fr)+max-width:100%，无横向溢出。 */
+.page.is-skel-loading>*:not(.skel){display:none!important}
+.skel{max-width:100%;overflow:hidden;min-height:520px}
+.skel-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skel-panel{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-card);padding:16px;min-width:0}
+.skel-bar{display:block;height:12px;border-radius:6px;background:var(--border);animation:skel-pulse 1.6s ease-in-out infinite alternate}
+@keyframes skel-pulse{from{opacity:.45}to{opacity:.8}}
+.skel-title{height:18px;width:180px;max-width:55%;margin-bottom:14px}
+.skel-line{margin-bottom:10px}
+.skel-row{display:flex;gap:12px;align-items:center;min-width:0}
+.skel-row>.skel-bar{min-width:0}
+.skel-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+.skel-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.skel-kpi{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-card);padding:14px 16px;min-width:0}
+.skel-kpi .skel-bar:first-child{height:10px;width:55%;margin-bottom:10px}
+.skel-kpi .skel-bar:last-child{height:24px;width:70%}
+.skel-grid-ov{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start;margin-bottom:16px}
+.skel-grid-main{display:grid;grid-template-columns:minmax(0,8fr) minmax(0,4fr);gap:16px;align-items:start}
+.skel-members{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:16px}
+.skel-member{border:1px solid var(--border);border-radius:var(--radius-card);padding:15px;min-width:0}
+.skel-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.skel-col{background:var(--surface-2);border-radius:var(--radius-card);padding:12px;min-width:0}
+.skel-card{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px;margin-bottom:10px}
+.skel-toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.skel-toolbar .skel-bar{height:30px;border-radius:var(--radius-ctl)}
+.skel-exc{margin-bottom:14px;padding-top:12px;padding-bottom:12px}
+.skel[data-skel="overview"]{min-height:min(740px,calc(100dvh - 120px))}
+.skel[data-skel="board"]{min-height:min(680px,calc(100dvh - 120px))}
+@media (max-width:1999px){.skel[data-skel="board"] .skel-grid-main{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1599px){.skel-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.skel-grid-ov{grid-template-columns:minmax(0,1fr)}.skel[data-skel="alerts"] .skel-grid-main{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1199px){.skel-board{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1100px){.skel-grid-main{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:767px){.skel{min-height:440px}.skel-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.skel-board{grid-template-columns:minmax(0,1fr)}.skel-panel{padding:14px}.skel-member:nth-child(n+3){display:none}.skel-col:nth-child(n+3){display:none}.skel-card:nth-child(n+4){display:none}}
+@media (prefers-reduced-motion:reduce){.skel-bar{animation:none;opacity:.6}}
 </style>
 </head>
 <body>
@@ -851,8 +891,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         <div id="alertbar"></div>
         <div id="deeplink-notice" class="notice" role="status" aria-live="polite" hidden></div>
 
-        <div class="page is-active" data-pane="overview">
-          <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
+        <div class="page is-skel-loading is-active" data-pane="overview" aria-busy="true">
+          <div class="skel" data-skel="overview" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel skel-exc"><span class="skel-bar " style="width:58%"></span></section><span class="skel-bar skel-line" style="width:72%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:56%"></span><div class="skel-kpis"><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div></div><div class="skel-grid-ov"><section class="skel-panel"><span class="skel-bar skel-title"></span><div class=skel-members><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div></div></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:85%"></span><span class="skel-bar skel-line" style="width:70%"></span><span class="skel-bar skel-line" style="width:60%"></span><span class="skel-bar skel-line" style="width:75%"></span></section></div><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:50%"></span></section></div>
+                    <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
           <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
           <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
           <div class="text-dim" id="ov-probe-summary" style="margin:0;overflow-wrap:anywhere">探针汇总读取中…</div>
@@ -868,8 +909,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <section class="panel" id="ov-events-panel"><h2 class="panel-title"><button class="fold-toggle" id="ov-events-toggle" aria-expanded="false" aria-controls="ov-events"><span class="fold-toggle__chev" aria-hidden="true">▸</span><span class="fold-toggle__label">最近动态</span><span class="fold-toggle__count" id="ov-events-count"></span></button></h2><div id="ov-events" hidden>—</div></section>
         </div>
 
-        <div class="page" data-pane="alerts">
-          <div class="toolbar">
+        <div class="page is-skel-loading" data-pane="alerts" aria-busy="true">
+          <div class="skel" data-skel="alerts" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-grid-main"><div class="skel-stack"><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div><div class="skel-stack"><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span><span class="skel-bar skel-line" style="width:72%"></span></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:60%"></span></section></div></div></div>
+                    <div class="toolbar">
             <span class="text-dim">级别：</span><select id="alert-level-filter"><option value="">全部</option><option value="critical">严重</option><option value="warning">注意</option></select>
             <span class="text-dim">状态：</span><select id="alert-state-filter"><option value="">全部</option><option value="open">未清除</option><option value="cleared">已清除</option></select>
             <input type="search" id="alert-q" placeholder="搜类型 / 成员 / 任务号">
@@ -898,8 +940,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </div>
         </div>
 
-        <div class="page" data-pane="audit">
-          <section class="panel"><h2 class="panel-title">操作审计</h2>
+        <div class="page is-skel-loading" data-pane="audit" aria-busy="true">
+          <div class="skel" data-skel="audit" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">操作审计</h2>
             <div class="toolbar">
               <span class="text-dim">类别：</span><select id="audit-kind-filter"><option value="">全部</option><option value="模板派发">模板派发</option><option value="评审决定">评审决定</option><option value="告警静默">告警静默</option><option value="其他操作">其他操作</option></select>
               <input type="search" id="audit-q" placeholder="搜操作者 / 动作 / 对象 / 详情">
@@ -909,8 +952,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
             <div id="audit-list">—</div></section>
         </div>
 
-        <div class="page" data-pane="board">
-          <div class="board-layout">
+        <div class="page is-skel-loading" data-pane="board" aria-busy="true">
+          <div class="skel" data-skel="board" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><div class="skel-grid-main"><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:76%"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-board"><div class="skel-col"><span class="skel-bar skel-line" style="width:42%"></span><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div></div><div class="skel-col"><span class="skel-bar skel-line" style="width:42%"></span><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div></div><div class="skel-col"><span class="skel-bar skel-line" style="width:42%"></span><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div><div class="skel-card"><span class="skel-bar skel-line" style="width:88%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:40%"></span></div></div></div></section><div class="skel-stack"><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:90%"></span><span class="skel-bar skel-line" style="width:90%"></span><span class="skel-bar skel-line" style="width:55%"></span></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:70%"></span><span class="skel-bar skel-line" style="width:82%"></span></section></div></div></div>
+                    <div class="board-layout">
             <section class="panel"><h2 class="panel-title">任务看板（点任务看轨迹）</h2>
               <p class="text-dim board-narrative" id="board-narrative">—</p>
               <div class="toolbar">
@@ -960,8 +1004,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </div>
         </div>
 
-        <div class="page" data-pane="review">
-          <section class="panel"><h2 class="panel-title">待审区（质量门：产出过审才算完成）</h2>
+        <div class="page is-skel-loading" data-pane="review" aria-busy="true">
+          <div class="skel" data-skel="review" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">待审区（质量门：产出过审才算完成）</h2>
             <div class="toolbar">
               <span class="text-dim">审核人：</span><select id="reviewer"><option value="总管">总管</option><option value="主人">主人</option></select>
               <input type="search" id="review-q" placeholder="搜标题 / 编号 / 成员">
@@ -999,8 +1044,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="inbox">
-          <section class="panel"><h2 class="panel-title">对话（按参与者整合，点开一条看全部消息）</h2>
+        <div class="page is-skel-loading" data-pane="inbox" aria-busy="true">
+          <div class="skel" data-skel="inbox" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">对话（按参与者整合，点开一条看全部消息）</h2>
             <div class="toolbar"><span class="pager"><button class="chip is-on" data-inboxview="msgs">对话</button><button class="chip" data-inboxview="channels">频道</button></span></div>
             <div id="inbox-msgs-view">
             <div class="toolbar"><span id="inbox-counts" class="text-dim">—</span>
@@ -1041,15 +1087,17 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="project">
-          <section class="panel"><h2 class="panel-title">项目视图</h2>
+        <div class="page is-skel-loading" data-pane="project" aria-busy="true">
+          <div class="skel" data-skel="project" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">项目视图</h2>
             <div class="toolbar"><select id="proj-sel"><option value="">— 选择项目 —</option></select></div>
             <div id="project"><div class="empty-state"><div class="empty-state__icon">◎</div><p class="empty-state__title">还没有选择项目</p><p class="empty-state__text">从上方下拉里选一个项目，这里会列出它的文件、相关任务和相关消息。</p><div class="empty-state__actions"><button class="btn btn--primary" data-goto="outputs">去产出库看看</button><button class="btn" data-goto="workspace">去共享工作区</button></div></div></div>
           </section>
         </div>
 
-        <div class="page" data-pane="outputs">
-          <section class="panel"><h2 class="panel-title">产出库（点开预览）</h2>
+        <div class="page is-skel-loading" data-pane="outputs" aria-busy="true">
+          <div class="skel" data-skel="outputs" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">产出库（点开预览）</h2>
             <div class="toolbar" id="out-filters">
               <button class="chip is-on" data-kind="">全部</button><button class="chip" data-kind="image">图片</button><button class="chip" data-kind="video">视频</button><button class="chip" data-kind="doc">文档/代码</button>
             </div>
@@ -1057,8 +1105,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="workspace">
-          <section class="panel"><h2 class="panel-title">共享工作区</h2>
+        <div class="page is-skel-loading" data-pane="workspace" aria-busy="true">
+          <div class="skel" data-skel="workspace" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">共享工作区</h2>
             <div class="toolbar">
               <label class="file-picker"><input type="file" id="ws-file"><span class="btn" role="button">选择文件</span><span class="file-picker-name" id="ws-file-name">未选择文件</span></label>
               <button class="btn btn--primary" id="ws-upload-btn" disabled>上传</button>
@@ -1092,8 +1141,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="files">
-          <section class="panel"><h2 class="panel-title">文件管理</h2>
+        <div class="page is-skel-loading" data-pane="files" aria-busy="true">
+          <div class="skel" data-skel="files" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-grid-main"><div><span class="skel-bar skel-line" style="width:70%"></span><span class="skel-bar skel-line" style="width:82%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:76%"></span><span class="skel-bar skel-line" style="width:58%"></span></div><div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></div></div></section></div>
+                    <section class="panel"><h2 class="panel-title">文件管理</h2>
             <div class="toolbar">
               <label class="file-picker"><input type="file" id="fm-file"><span class="btn" role="button">选择文件</span><span class="file-picker-name" id="fm-file-name">未选择文件</span></label>
               <button class="btn btn--primary" id="fm-upload-btn" disabled>上传到当前目录</button>
@@ -1117,8 +1167,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="usage">
-          <div class="usage-layout">
+        <div class="page is-skel-loading" data-pane="usage" aria-busy="true">
+          <div class="skel" data-skel="usage" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><div class="skel-stack"><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:66%"></span><span class="skel-bar skel-line" style="width:52%"></span></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:74%"></span><span class="skel-bar skel-line" style="width:48%"></span></section></div></div>
+                    <div class="usage-layout">
             <section class="panel"><h2 class="panel-title">用量台账</h2>
               <div class="toolbar">
                 <span class="text-dim">导出：</span><select id="report-format-usage"><option value="json">JSON</option><option value="csv">CSV</option></select>
@@ -1142,8 +1193,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </div>
         </div>
 
-        <div class="page" data-pane="diagnosis">
-          <section class="panel diag-bundle-panel"><h2 class="panel-title">诊断包节清单 <span class="text-dim" id="diag-bundle-count"></span></h2>
+        <div class="page is-skel-loading" data-pane="diagnosis" aria-busy="true">
+          <div class="skel" data-skel="diagnosis" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel diag-bundle-panel"><h2 class="panel-title">诊断包节清单 <span class="text-dim" id="diag-bundle-count"></span></h2>
             <p class="diag-bundle-note">口径来源：check_diag_bundle_docs.py 对 diag_bundle.py 的静态解析与 diag-bundle.md 逐节 unknown 口径；核心节取不到标 partial，可选节取不到标 unknown、不置 partial。</p>
             <div class="diag-bundle-grid" id="diag-bundle-sections"></div>
           </section>
@@ -1153,8 +1205,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="changelog">
-          <section class="panel"><h2 class="panel-title">更新日志</h2>
+        <div class="page is-skel-loading" data-pane="changelog" aria-busy="true">
+          <div class="skel" data-skel="changelog" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <section class="panel"><h2 class="panel-title">更新日志</h2>
             <div class="toolbar"><button class="btn" id="changelog-refresh">刷新</button><span class="text-dim" id="changelog-counts"></span></div>
             <div class="changelog-meta" id="changelog-meta">最近 7 天的 GitHub 提交，最多 150 条，时间均为 JST（Asia/Tokyo）。</div>
             <div id="changelog-list"><span class="text-dim">读取中…</span></div>
@@ -1162,8 +1215,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         </div>
 
 
-        <div class="page" data-pane="terminal">
-          <section class="panel"><h2 class="panel-title">终端</h2>
+        <div class="page is-skel-loading" data-pane="terminal" aria-busy="true">
+          <div class="skel" data-skel="terminal" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar" style="width:100%;height:min(420px,50dvh);border-radius:8px"></span><div style="height:12px"></div><span class="skel-bar " style="width:46%"></span></section></div>
+                    <section class="panel"><h2 class="panel-title">终端</h2>
             <div class="toolbar">
               <span class="text-dim">当前目录：</span><span class="term-cwd" id="term-cwd">/home/radxa</span>
               <button class="btn" id="term-clear">清屏</button>
@@ -1179,8 +1233,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
-        <div class="page" data-pane="member">
-          <div style="margin-bottom:12px"><button class="btn" id="member-back">← 返回总览</button></div>
+        <div class="page is-skel-loading" data-pane="member" aria-busy="true">
+          <div class="skel" data-skel="member" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel"><span class="skel-bar skel-title"></span><div class="skel-toolbar"><span class="skel-bar" style="width:130px;max-width:40%"></span><span class="skel-bar" style="width:200px;max-width:40%"></span><span class="skel-bar" style="width:90px;max-width:40%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div><div class="skel-row" style="margin-bottom:14px"><span class="skel-bar " style="width:62%"></span><span class="skel-bar " style="width:18%"></span><span class="skel-bar " style="width:12%"></span></div></section></div>
+                    <div style="margin-bottom:12px"><button class="btn" id="member-back">← 返回总览</button></div>
           <section class="panel"><h2 class="panel-title">成员详情</h2><div id="member-detail">—</div></section>
         </div>
 
@@ -6411,6 +6466,22 @@ async function deleteTemplate(id){
 $('tpl-create').onclick = () => createTemplate();
 draftBindDispatch();
 
+
+/* #1033 首屏骨架屏收尾：主刷新首次 settle（成功渲染后或失败进既有错误态后）
+   一次性移除全部骨架，真实内容原地替换；15 秒兜底防接口挂起时骨架常驻。
+   只清一次，后续 10 秒轮询刷新不再出现骨架、不闪烁。 */
+let firstPaintSkelDone = false;
+function clearFirstPaintSkeleton(){
+  if (firstPaintSkelDone) return;
+  firstPaintSkelDone = true;
+  document.querySelectorAll('.page.is-skel-loading').forEach(p => {
+    p.classList.remove('is-skel-loading');
+    p.removeAttribute('aria-busy');
+  });
+  document.querySelectorAll('.skel').forEach(el => el.remove());
+}
+setTimeout(clearFirstPaintSkeleton, 15000);
+
 /* ---------- 主刷新 ---------- */
 async function refresh(){
   try {
@@ -6431,6 +6502,7 @@ async function refresh(){
     if (activeTab === 'workspace') loadWsTrash();
     loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
+  finally { clearFirstPaintSkeleton(); }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-inbfilter]').forEach(x => x.classList.remove('is-on'));
