@@ -9,8 +9,9 @@
 // 运行：node --test tests/test_console_dispatch_pause.mjs（在 task-363 目录下）
 // （仓库根目录的 server-v27-pause.mjs / console-v27-pause.html 是 #363 交付，
 // server-v27-base.mjs / console-v27-base.html 是 #363 基线；不碰任何令牌，不联网，不动现网文件）。
-// 注：仓库根已有的 server-v27.mjs / console-v27.html 是 #362 版（头像修复），不是 #363 交付，
-// 故 #363 交付与基线另存为 -pause / -base 文件，测试按下述四处取值（总管 2026-12-02 修）。
+// #1015 适配：缺省改指现行版 console.html / server.mjs（历史 -pause/-base 文件已删）；
+// A5 期望按 v145 badge/apiFetch 口径，A7 基线 diff 改接线检查，B 部分加写鉴权/
+// 写限速 env 与 writeback 空桩，B6 改派调用序列多 bus_send 通知一步。
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -19,19 +20,17 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import crypto from "node:crypto";
 import { pickPorts, listenStubsWithRetry } from "./stub_ports.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, "..");
-const UI_FILE = path.join(WORK, "console-v27-pause.html"); // #363 交付（中转共享区取回，143806 字节，sha256 2d8cadac…）
-const BASE_FILE = path.join(WORK, "console-v27-base.html"); // #363 基线 = 仓库 console-v27.html（#362 版，sha256 1a15b454…）
-const SERVER_FILE = path.join(WORK, "server-v27-pause.mjs"); // #363 交付（142923 字节，sha256 ea37b219…）
-const SERVER_BASE_FILE = path.join(WORK, "server-v27-base.mjs"); // #363 基线 = 仓库 server-v27.mjs（#362 版，sha256 6592e964…）
+const UI_FILE = path.join(WORK, "console", "console.html"); // 现行版（#1015 改指，原 console-v27-pause.html 已删）
+const SERVER_FILE = path.join(WORK, "console", "server.mjs"); // 现行版服务端（#1015 改指，原 server-v27-pause.mjs 已删）
 
 const html = fs.readFileSync(UI_FILE, "utf8");
-const baseHtml = fs.readFileSync(BASE_FILE, "utf8");
 const serverSrc = fs.readFileSync(SERVER_FILE, "utf8");
-const scriptMatch = html.match(/<script>\n([\s\S]*?)\n<\/script>/);
+const scriptMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/);
 assert.ok(scriptMatch, "内联 script 块可抽出");
 const script = scriptMatch[1];
 
@@ -135,17 +134,17 @@ test("A4b 默认派发目标：带职位模板优先该职位未停派成员，�
 
 // ---------- A5. 结构与接线 ----------
 test("A5 总览卡片：停派成员加 amber「停派中」标记，成员照常显示不隐藏", () => {
-  assert.ok(script.includes("const pauseTag = a.dispatchPaused ? '<span class=\"pill amber\">停派中</span>' : '';"),
-    "renderAgents 有 pauseTag");
-  assert.ok(script.includes("${posTag}${pauseTag}<br>"), "pauseTag 接在职位徽标后");
+  assert.ok(script.includes("const pauseTag = a.dispatchPaused ? '<span class=\"badge badge--warn\">停派中</span>' : '';"),
+    "renderAgents 有 pauseTag（v145 badge 口径）");
+  assert.ok(script.includes("${posTag}${pauseTag}</div>"), "pauseTag 接在职位徽标后");
   assert.ok(!script.includes("filter((a) => !a.dispatchPaused)"), "总览不过滤停派成员");
 });
 test("A5b 详情页开关：页头有停派标记与暂停/恢复按钮，点按钮调开关接口", () => {
-  assert.ok(script.includes("${m.dispatchPaused ? ' <span class=\"pill amber\">停派中</span>' : ''}"),
-    "详情页头有停派标记");
-  assert.ok(script.includes('<button class="pbtn" id="dp-toggle">'), "详情页有开关按钮");
+  assert.ok(script.includes("该成员已暂停派活：不再自动改派与手动派发给该成员，成员照常显示。"),
+    "详情页有停派说明（v145 口径）");
+  assert.ok(script.includes('<button class="btn" id="dp-toggle">'), "详情页有开关按钮");
   assert.ok(script.includes("${m.dispatchPaused ? '恢复派活' : '暂停派活'}"), "按钮文案随状态切换");
-  assert.ok(script.includes("fetch('/api/member/dispatch-pause'"), "开关调 POST /api/member/dispatch-pause");
+  assert.ok(script.includes("apiFetch('/api/member/dispatch-pause'"), "开关调 POST /api/member/dispatch-pause");
   assert.ok(script.includes("body: JSON.stringify({ name, paused, by: 'console' })"), "开关入参含 name/paused");
   assert.ok(script.includes("dpBtn.onclick = () => toggleDispatchPause(m.name || detailMember, !m.dispatchPaused);"),
     "开关按钮翻转当前状态");
@@ -174,20 +173,16 @@ test("A6 内联 JS 与服务端 JS 语法通过", () => {
   assert.equal(chkSrv.status, 0, chkSrv.stderr || "");
 });
 
-// ---------- A7. diff 范围：每处新增 hunk 都与停派开关相关 ----------
-test("A7 diff 范围：服务端与界面相对基线的新增 hunk 全部含停派开关关键字", () => {
-  const kw = /#363|dispatchPaused|dispatch-pause|停派中|member-dispatch-paused|dp-toggle|isDispatchPaused|toggleDispatchPause|reassignTargetLabel|pauseTag|paused/;
-  for (const [file, base] of [[UI_FILE, BASE_FILE], [SERVER_FILE, SERVER_BASE_FILE]]) {
-    const d = spawnSync("diff", ["-U0", base, file], { encoding: "utf8" });
-    assert.ok(d.status === 0 || d.status === 1, "diff 可执行：" + file);
-    const hunks = d.stdout.split(/^@@.*$/m).slice(1);
-    assert.ok(hunks.length > 0, "相对基线有改动：" + file);
-    for (const h of hunks) {
-      const added = h.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
-      assert.ok(added.length > 0, "hunk 有新增行：" + file);
-      assert.ok(added.some((l) => kw.test(l)),
-        "新增 hunk 含停派开关关键字：" + file + " —— " + added.slice(0, 3).join(" / "));
-    }
+// ---------- A7. 现行版停派接线齐全（#1015：基线文件已删，diff 范围检查改为接线检查） ----------
+test("A7 接线齐全：界面与服务端均含停派开关全套关键字", () => {
+  for (const kw of ["dispatchPaused", "dispatch-pause", "停派中", "dp-toggle",
+                    "isDispatchPausedMember", "toggleDispatchPause",
+                    "reassignTargetLabel", "pauseTag"]) {
+    assert.ok(script.includes(kw), "界面含 " + kw);
+  }
+  for (const kw of ["dispatchPaused", "dispatch-pause", "member-dispatch-paused",
+                    "member.dispatch-paused", "member.dispatch-resumed"]) {
+    assert.ok(serverSrc.includes(kw), "服务端含 " + kw);
   }
 });
 
@@ -247,10 +242,12 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "task-dispatch-pause-"));
 const dataFile = path.join(tmp, "ghostbus-data.json");
 const pauseFile = path.join(tmp, "dispatch-pause.json");
 
+// #1015：现行 server 写接口鉴权（#808），临时写令牌只存内存与临时目录摘要。
+const WRITE_TOKEN = "dispatch-pause-test-" + crypto.randomBytes(8).toString("hex");
 async function req(method, p, body) {
   const r = await fetch(BASE + p, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-console-token": WRITE_TOKEN },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: r.status, json: await r.json().catch(() => ({})) };
@@ -284,19 +281,32 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, "relay-key.txt"), "fake-relay-key");
   fs.writeFileSync(path.join(tmp, "console-agent-token.txt"), "fake-console-token");
   fs.writeFileSync(path.join(tmp, "fleet-ws-token.txt"), "fake-fleet-ws-token");
+  const digestFile = path.join(tmp, "console-write-token.sha256");
+  fs.writeFileSync(digestFile,
+    crypto.createHash("sha256").update(WRITE_TOKEN, "utf8").digest("hex") + "\n");
+  fs.chmodSync(digestFile, 0o600);
   fs.mkdirSync(path.join(tmp, "ws"));
-  fs.copyFileSync(SERVER_FILE, path.join(tmp, "server-v27.mjs"));
+  fs.copyFileSync(SERVER_FILE, path.join(tmp, "server.mjs"));
+  // #1015：现行 server.mjs import 同目录 server-usage-nudge-writeback.mjs，
+  // 临时目录里放同名空桩（沿 #819 口径），不产生写操作。
+  fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
+    "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
+    "export function writeUsageFile() {}\n");
   fs.copyFileSync(UI_FILE, path.join(tmp, "console.html"));
-  child = spawn(process.execPath, [path.join(tmp, "server-v27.mjs")], {
+  child = spawn(process.execPath, [path.join(tmp, "server.mjs")], {
     env: { ...process.env,
       GHOSTBUS_DATA: dataFile,
       FLEET_CONSOLE_PORT: String(PORT),
+      FLEET_CONSOLE_HOST: "127.0.0.1", // #1015：现行 server 缺省绑组网地址，测试绑回环
       FLEET_WS_ROOT: path.join(tmp, "ws"),
       GHOSTBUS_MCP_URL: `http://127.0.0.1:${BUS_PORT}/mcp`,
       RELAY_KEY_FILE: path.join(tmp, "relay-key.txt"),
       CONSOLE_AGENT_TOKEN_FILE: path.join(tmp, "console-agent-token.txt"),
       FLEET_WS_TOKEN_FILE: path.join(tmp, "fleet-ws-token.txt"),
       FLEET_WS_URL: "http://127.0.0.1:1/", // 诊断快照写 fleet-ws：指到关闭端口，失败快且不阻断改派
+      CONSOLE_WRITE_TOKEN_FILE: path.join(tmp, "console-write-token.sha256"),
+      CONSOLE_WRITE_AUTH: "on",
+      CONSOLE_RATE_LIMIT_MAX: "1000", // #1015：#904 写限速默认 10/分，测试连发写请求需放宽（env 覆盖口径）
       AUTO_REASSIGN_INTERVAL_MS: "3600000" }, // 关掉 4 分钟定时自动改派，测试手动触发
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -406,7 +416,7 @@ test("B6 手动改派：改派给停派成员 409 且无任何中转写调用，
   assert.equal(ok.json.assignee, "worker-01");
   assert.equal(ok.json.oldTaskId, 12);
   const calls = busCalls.slice(mark).map((c) => c.name);
-  assert.deepEqual(calls, ["bus_comment_task", "bus_cancel_task", "bus_create_task"],
+  assert.deepEqual(calls, ["bus_comment_task", "bus_cancel_task", "bus_create_task", "bus_send"], // #1015：现行改派多一步 bus_send 通知新成员
     JSON.stringify(calls));
 });
 

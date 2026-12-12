@@ -1,13 +1,13 @@
 // 任务 #873：清理计划控制台只读预览。
 // 用法：node tests/test_console_cleanup_preview_873.mjs [console.html 路径]
-// 缺省测仓库 ../console-v115.html；传 v114 基线路径做对照（应有失败）。
+// 缺省测仓库 ../console.html（现行版，#1015 改指；原缺省 console-v115.html 已删）。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console-v115.html");
+const target = process.argv[2] || join(here, "..", "console", "console.html");
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;

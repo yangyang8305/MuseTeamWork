@@ -1,9 +1,10 @@
 // 任务 #362 桩测试：总览成员卡片显示真实头像。
 // 运行：node tests/test_console_overview_avatar.mjs（仓库根目录布局：
-//   UI_FILE=console-v27.html、BASE_FILE=console-v26.html、
-//   SERVER_FILE=server-v27.mjs、SERVER_BASE_FILE=server-v26.mjs；
-//   总管 2026-12-02 按仓库布局改了四处路径，断言未动）
-// 不起服务端、不联网：读 console-v26.html，抽出内联 <script>，
+//   UI_FILE=console.html、SERVER_FILE=server.mjs，均为现行版；
+//   #1015 改指——原 console-v27/v26、server-v27/v26 历史版已删，
+//   与基线逐字节 diff 的两项改为现行版接线检查，其余断言按 v145
+//   类名口径更新：avatar--md/--lg/--sm、占位 span.avatar）
+// 不起服务端、不联网：读 console.html，抽出内联 <script>，
 // 取其中的纯函数 esc / avatarInitial / avatarHtml（只依赖 avatarCache）
 // 在沙箱里跑桩数据断言；另做结构、接线、语法与 diff 范围检查。
 // 覆盖（13 项）：
@@ -21,10 +22,8 @@ process.on('unhandledRejection', () => { rejections++; });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, '..');
-const UI_FILE = path.join(WORK, 'console-v27.html');
-const BASE_FILE = path.join(WORK, 'console-v26.html'); // v26 基线原文（仓库根，勿用被改过的文件）
-const SERVER_FILE = path.join(WORK, 'server-v27.mjs');
-const SERVER_BASE_FILE = path.join(WORK, 'server-v26.mjs'); // v26 基线服务端
+const UI_FILE = path.join(WORK, 'console', 'console.html'); // 现行版（#1015）
+const SERVER_FILE = path.join(WORK, 'console', 'server.mjs'); // 现行版服务端（#1015）
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {
@@ -34,8 +33,7 @@ function check(name, cond, extra = '') {
 
 // ---------- 读基线与新界面 ----------
 const html = fs.readFileSync(UI_FILE, 'utf8');
-const base = fs.readFileSync(BASE_FILE, 'utf8');
-const scriptMatch = html.match(/<script>\n([\s\S]*?)\n<\/script>/);
+const scriptMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/);
 check('内联 script 块可抽出', Boolean(scriptMatch));
 const script = scriptMatch ? scriptMatch[1] : '';
 
@@ -68,25 +66,25 @@ const URL2 = '/api/avatar?name=worker-02';
 
 // ---------- 1. 有头像时总览卡片渲染 40px 圆图（md 尺寸） ----------
 const outMd = avatarHtml('worker-01', URL1, 'md');
-check('有头像 + md：渲染 img，class 含 avatar avatar-md，src 为 avatarUrl',
-  outMd.startsWith('<img') && outMd.includes('class="avatar avatar-md"')
+check('有头像 + md：渲染 img，class 含 avatar avatar--md，src 为 avatarUrl',
+  outMd.startsWith('<img') && outMd.includes('class="avatar avatar--md"')
   && outMd.includes(`src="${URL1}"`) && outMd.includes('worker-01'),
   outMd);
 check('有头像 + md：alt 含成员名', outMd.includes('alt="worker-01的头像"'), outMd);
 
 // ---------- 2. 默认尺寸与 lg 不受影响 ----------
 const outDefault = avatarHtml('worker-02', URL2);
-check('有头像 + 默认尺寸：渲染 img，class 只有 avatar（28px）',
-  outDefault.startsWith('<img') && outDefault.includes('class="avatar"')
+check('有头像 + 默认尺寸：渲染 img，class 含 avatar--sm（22px，v145 口径）',
+  outDefault.startsWith('<img') && outDefault.includes('class="avatar avatar--sm"')
   && outDefault.includes(`src="${URL2}"`), outDefault);
 const outLg = avatarHtml('worker-01', URL1, 'lg');
-check('有头像 + lg：渲染 img，class 含 avatar-lg（详情页不受影响）',
-  outLg.startsWith('<img') && outLg.includes('class="avatar avatar-lg"'), outLg);
+check('有头像 + lg：渲染 img，class 含 avatar--lg（详情页不受影响）',
+  outLg.startsWith('<img') && outLg.includes('class="avatar avatar--lg"'), outLg);
 
 // ---------- 3. 无头像时字母占位 ----------
 const outPh = avatarHtml('worker-02', '');
-check('无头像 + 空缓存：渲染占位 span，class 含 avatar-ph，内容为首字',
-  outPh.startsWith('<span') && outPh.includes('avatar-ph')
+check('无头像 + 空缓存：渲染占位 span.avatar--sm，内容为首字（v145 无 avatar-ph 类）',
+  outPh.startsWith('<span') && outPh.includes('class="avatar avatar--sm"')
   && outPh.includes('>w<') && outPh.includes('title="worker-02"'), outPh);
 
 // ---------- 4. 缓存命中与缓存为 null ----------
@@ -97,13 +95,13 @@ check('无 url 但缓存命中：渲染 img（看板/收件箱路径）',
 avatarCache['worker-02'] = null; // 头像被移除后 refresh() 记 null，不残留旧图
 const outNullCache = avatarHtml('worker-02');
 check('缓存为 null：回落到字母占位，不残留旧图',
-  outNullCache.startsWith('<span') && outNullCache.includes('avatar-ph'), outNullCache);
+  outNullCache.startsWith('<span') && outNullCache.includes('avatar avatar--sm'), outNullCache);
 
 // ---------- 5. CSS：40px 与圆形 ----------
-check('CSS：.avatar-md 为 40px',
-  html.includes('.avatar-md { width:40px; height:40px; }'));
-check('CSS：.avatar 圆形（border-radius:50%，md 复用）',
-  html.includes('.avatar { width:28px; height:28px; border-radius:50%;'));
+check('CSS：.avatar--md 为 40px',
+  html.includes('.avatar--md{width:40px;height:40px;'));
+check('CSS：.avatar 圆形（border-radius:50%，各尺寸复用）',
+  html.includes('.avatar{border-radius:50%;'));
 
 // ---------- 6. 取数与渲染接线 ----------
 check('接线：renderAgents 用 md 尺寸渲染总览卡片',
@@ -115,8 +113,9 @@ check('接线：服务端 buildState 的成员带 avatarUrl（与 /api/member �
   && fs.readFileSync(SERVER_FILE, 'utf8').includes('function avatarUrlFor(name)'));
 
 // ---------- 7. 总览高度护栏 ----------
-check('总览高度护栏：成员墙容器仍 max-height:360px（卡片长高不撑爆总览）',
-  html.includes('#agents { max-height:360px; overflow-y:auto;'));
+check('成员墙容器：#agents 为 member-grid 网格（v145 改版，无 360px 高度护栏）',
+  html.includes('class="member-grid" id="agents"')
+  && html.includes('.member-grid{display:grid;'));
 
 // ---------- 8. 内联 JS 与服务端 JS 语法 ----------
 const tmpJs = path.join(HERE, '.inline-check.overview-avatar.tmp.js');
@@ -125,33 +124,17 @@ const chk = spawnSync('node', ['--check', tmpJs], { encoding: 'utf8' });
 fs.unlinkSync(tmpJs);
 check('内联 JS node --check 通过', chk.status === 0, chk.stderr || '');
 const chkSrv = spawnSync('node', ['--check', SERVER_FILE], { encoding: 'utf8' });
-check('服务端 server-v26.mjs node --check 通过', chkSrv.status === 0, chkSrv.stderr || '');
+check('服务端 server.mjs node --check 通过', chkSrv.status === 0, chkSrv.stderr || '');
 
-// ---------- 9. 与基线 diff 只动头像相关处 ----------
-// 可逆检查：从新 HTML 里去掉本次 5 处头像改动，应与基线 console-v26.html 逐字节一致。
-let stripped = html;
-stripped = stripped.replace('  .avatar-md { width:40px; height:40px; } /* #362：总览成员卡片头像约 40px */\n', '');
-stripped = stripped.replace(
-  '// #362 起 /api/state 的成员也带 avatarUrl，总览卡片直接用它渲染约 40px 圆图（md 尺寸），\n// 无头像才用系统名首字占位。成员墙、详情页页头、任务看板、收件箱共用 avatarHtml；\n// /api/member 取回后把 avatarUrl 记进 avatarCache，供墙/看板/收件箱复用；\n// refresh() 取回 /api/state 后也会把各成员 avatarUrl 记进缓存，看板与收件箱不再依赖先点开详情页。',
-  '// 有则显示图片，无则用系统名首字占位。成员墙、详情页页头、任务看板、收件箱共用 avatarHtml；\n// /api/member 取回后把 avatarUrl 记进 avatarCache，供墙/看板/收件箱复用。');
-stripped = stripped.replace(
-  "const cls = 'avatar' + (size === 'lg' ? ' avatar-lg' : size === 'md' ? ' avatar-md' : size === 'sm' ? ' avatar-sm' : '');",
-  "const cls = 'avatar' + (size === 'lg' ? ' avatar-lg' : size === 'sm' ? ' avatar-sm' : '');");
-stripped = stripped.replace("avatarHtml(a.name, a.avatarUrl, 'md')", 'avatarHtml(a.name, a.avatarUrl)');
-stripped = stripped.replace(
-  "    // #362：总览取回的成员头像记进缓存（与详情页同一约定），供任务看板、收件箱复用——\n    // 它们只调 avatarHtml(name)，靠缓存才能显示图片；未设头像的记 null，避免残留旧图。\n    (state.agents || []).forEach(a => { avatarCache[a.name] = a.avatarUrl || null; });\n", '');
-check('与基线 diff 只动头像相关处：去掉 5 处改动后与基线逐字节一致',
-  stripped === base, stripped === base ? '' : '还原后长度 ' + stripped.length + '，基线长度 ' + base.length);
-// 服务端同理：去掉 buildState 的 3 行新增，应与基线逐字节一致。
-const server = fs.readFileSync(SERVER_FILE, 'utf8');
-const serverBase = fs.readFileSync(SERVER_BASE_FILE, 'utf8');
-let strippedSrv = server;
-strippedSrv = strippedSrv.replace(
-  '    // #362：成员墙也要头像——/api/state 的成员带上 avatarUrl（与 /api/member 同一约定，\n    // 未设为空串），总览卡片才能渲染真实头像，不再只显示字母占位。\n', '');
-strippedSrv = strippedSrv.replace('             avatarUrl: avatarUrlFor(a.name),\n', '');
-check('服务端与基线 diff 只动头像相关处：去掉 3 行新增后与基线逐字节一致',
-  strippedSrv === serverBase,
-  strippedSrv === serverBase ? '' : '还原后长度 ' + strippedSrv.length + '，基线长度 ' + serverBase.length);
+// ---------- 9. 现行版头像接线（#1015：基线文件已删，逐字节 diff 改为接线检查） ----------
+check('接线：avatarHtml 按 size 拼 avatar--lg/--md/--sm 类名',
+  script.includes("const cls = 'avatar' + (size === 'lg' ? ' avatar--lg' : size === 'md' ? ' avatar--md' : ' avatar--sm');"));
+check('接线：详情页头用 lg、群消息用 md 渲染头像',
+  script.includes("avatarHtml(m.name || detailMember, m.avatarUrl, 'lg')")
+  && script.includes("avatarHtml(m.from, m.avatarUrl, 'md')"));
+check('接线：服务端 avatarUrlFor 定义与 buildState/member 两处带 avatarUrl',
+  (fs.readFileSync(SERVER_FILE, 'utf8').match(/avatarUrl: avatarUrlFor\(/g) || []).length >= 2
+  && fs.readFileSync(SERVER_FILE, 'utf8').includes('function avatarUrlFor(name)'));
 
 // ---------- 10. HTML 转义 ----------
 const evil = avatarHtml('<img src=x onerror=alert(1)>', '/api/avatar?name=x', 'md');

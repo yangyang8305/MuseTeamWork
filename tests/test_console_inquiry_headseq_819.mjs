@@ -1,9 +1,9 @@
 // 任务 #819 新测试：问询关卡事件窗口改走 headSeq 锚定＋单次原子判定
 // 用法（总管独立复跑）：在 task-819/ 目录下执行
 //   node tests/test_console_inquiry_headseq_819.mjs
-// 仓库内适配（总管，沿 #808/#794 口径）：默认被测模块改为仓库根 server-v101.mjs，
-// 基线对照为仓库根 server-v100.mjs.b64；仓库根 server.mjs 是 12 月 3 日钉住的旧夹具，绝不覆盖。
-// 只依赖仓库根的 server-v101.mjs（交付物）与 server-v100.mjs.b64（基线对照）；
+// 仓库内适配：默认被测模块为仓库根 server.mjs（现行版，#1015 改指；
+// 原 server-v101.mjs 与基线 server-v100.mjs.b64 历史版已删，B1-B3 基线
+// 对照段随之移除，T1/T5/T8 同场景在现行版上的断言即回归护栏）。
 // 假中转（127.0.0.1 随机端口）实现 bus_sync 分页（sinceSeq/limit、truncated、
 // headSeq）与 bus_agents/bus_list_tasks/bus_send/改派三件套；服务端在临时运行
 // 目录中启动（127.0.0.1 随机端口），数据文件、审计、工作区均为夹具，
@@ -21,8 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASK_DIR = path.dirname(HERE);
-const SERVER_FILE = path.join(TASK_DIR, "server-v101.mjs");
-const BASELINE_B64 = path.join(TASK_DIR, "server-v100.mjs.b64");
+const SERVER_FILE = path.join(TASK_DIR, "console", "server.mjs"); // 现行版（#1015）
 const PORT = 21000 + Math.floor(Math.random() * 9000);
 const BUS_PORT = 22000 + Math.floor(Math.random() * 9000);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -159,6 +158,7 @@ function startServer(dir, port) {
       FLEET_WS_URL: "http://127.0.0.1:9",
       CONSOLE_WRITE_TOKEN_FILE: path.join(dir, "console-write-token.sha256"),
       CONSOLE_WRITE_AUTH: "on",
+      CONSOLE_RATE_LIMIT_MAX: "1000", // #1015：#904 写限速放宽（env 覆盖口径）
       AUTO_REASSIGN_INTERVAL_MS: "3600000" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -382,54 +382,6 @@ async function main() {
     await stopServer();
   }
 
-  // ---------- v100 基线对照：同一场景在基线上应复现旧缺陷 ----------
-  const baselineSrc = Buffer.from(fs.readFileSync(BASELINE_B64, "utf8"), "base64").toString("utf8");
-  const baseDir = makeRunDir(baselineSrc);
-  startServer(baseDir, PORT);
-  try {
-    await waitReady();
-
-    // B1：T1 场景在基线上——回复在 25 条窗口外，关卡看不到，误改派（缺陷复现）。
-    setScenario(baseDir, gap40Scenario("message.send", 8));
-    {
-      const r = await runCheck();
-      check("B1 基线对照：T1 场景在 v100 上误改派（reassigned=1，缺陷复现）",
-        r.reassigned === 1 && r.results.some((x) => x.outcome === "reassigned"),
-        JSON.stringify(r));
-    }
-
-    // B2：T5 场景在基线上——同 tick 两条相反结论（“继续改派”＋“暂缓”），缺陷复现。
-    {
-      setScenario(baseDir, claimScenario());
-      const r = await runCheck();
-      const inqAudits = auditFor(baseDir, 808, "auto-reassign");
-      check("B2 基线对照：T5 场景在 v100 上同 tick 双结论（继续改派＋暂缓，缺陷复现）",
-        r.deferred === 1 && r.results.some((x) => x.outcome === "deferred")
-        && inqAudits.some((a) => a.action === "auto-reassign.inquiry")
-        && inqAudits.some((a) => a.action === "auto-reassign.deferred"),
-        `results=${JSON.stringify(r.results)} audits=${JSON.stringify(inqAudits.map((a) => a.action))}`);
-    }
-
-    // B3：T8 场景在基线上——回复在尾部、超 25 条窗口，误改派（缺陷复现）。
-    {
-      const live = fillerEvents(1001, 244);
-      live.push(ev(1245, "message.send", "worker-01", 8));
-      live.push(...fillerEvents(1246, 5));
-      live.sort((a, b) => a.seq - b.seq);
-      setScenario(baseDir, {
-        snapSeq: 1000, headSeq: 1250,
-        snapEvents: [ev(999, "task.claim", "worker-01", 40, "task #808 claimed by worker-01")],
-        liveEvents: live, agents: agents(), tasks: [stuckTask()],
-        inquiries: expiredInquiry(),
-      });
-      const r = await runCheck();
-      check("B3 基线对照：T8 场景在 v100 上误改派（reassigned=1，缺陷复现）",
-        r.reassigned === 1 && r.results.some((x) => x.outcome === "reassigned"),
-        JSON.stringify(r));
-    }
-  } finally {
-    await stopServer();
-  }
   bus.close();
   console.log(`\n结果：${passes} 通过，${failures} 失败。`);
   process.exit(failures ? 1 : 0);

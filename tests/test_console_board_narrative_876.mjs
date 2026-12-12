@@ -1,13 +1,13 @@
 // 任务 #876：看板叙事摘要（看板页顶当日进展一句）。
 // 用法：node tests/test_console_board_narrative_876.mjs [console.html 路径]
-// 缺省测仓库 ../console-v116.html（总管入库适配）；传 v115 基线路径做对照（应有失败）。
+// 缺省测仓库 ../console.html（现行版，#1015 改指；原缺省 console-v116.html 已删）。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console-v116.html");
+const target = process.argv[2] || join(here, "..", "console", "console.html");
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -18,11 +18,14 @@ function check(name, ok) {
 
 const m = html.match(/\/\* board-narrative-876:start \*\/([\s\S]*?)\/\* board-narrative-876:end \*\//);
 check("存在 board-narrative-876 纯函数块", !!m);
+// #1015：#951 后纯函数块依赖同页 fmtTimeAbs（东京日界走它），抽取时一并带上其定义。
+const fmtM = html.match(/const fmtTimeAbs = t => \{[\s\S]*?\n\};/);
+check("存在 fmtTimeAbs 定义（纯函数块依赖）", !!fmtM);
 let api = null;
-if (m) {
+if (m && fmtM) {
   const ctx = {};
   vm.createContext(ctx);
-  vm.runInContext(m[1] + "\nthis.__api = { boardTokyoDay, boardNarrativeStats, boardNarrativeText };", ctx);
+  vm.runInContext(fmtM[0] + "\n" + m[1] + "\nthis.__api = { boardTokyoDay, boardNarrativeStats, boardNarrativeText };", ctx);
   api = ctx.__api;
 }
 check("纯函数可运行", !!api);

@@ -857,6 +857,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
           <div class="text-dim" id="ov-probe-summary" style="margin:0;overflow-wrap:anywhere">探针汇总读取中…</div>
           <div class="text-dim" id="ov-archive-trigger" style="margin:0;overflow-wrap:anywhere">归档触发判定读取中…</div>
+          <div class="text-dim" id="ov-suite-duration-trend" style="margin:0;overflow-wrap:anywhere">测试耗时趋势读取中…</div>
           <div class="text-dim" id="ov-forbidden-attempts" style="margin:0 0 16px;overflow-wrap:anywhere">越权尝试读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="recent-row" id="ov-recent" aria-label="最近看过"><span class="text-dim">最近看过：</span><span class="text-dim">暂无</span></div>
@@ -5239,6 +5240,137 @@ async function loadArchiveTrigger(){
   renderExceptionZone();
 }
 
+
+/* #1014 测试耗时趋势 warning 进总览异常区：经现有 /api/ws/file 读
+   共享区固定文件 suite-duration-trend-latest.json（suite_duration_
+   trend.py --json-out 落盘，只读；字段与脚本输出同口径
+   {generatedAt, window, suites:[{suite, latest, median, pct, diff,
+   prior_samples, total_samples, verdict}], summary}，pct 可为
+   "inf"）。有 warning 腿进异常区计数（按腿数）并在异常区下方行
+   显示腿名＋涨幅（数字与文件一致，最多 3 位小数），可点进共享
+   工作区看详情文件。文件缺失/坏 JSON/字段非法/generatedAt 超
+   48 小时（过期）一律显示 unknown，不报错、不进异常计数。
+   不新增服务端接口，不新增色值（复用 badge--warn/text-dim）。 */
+/* suite-duration-trend-1014:start */
+const SUITE_DURATION_TREND_PATH = 'suite-duration-trend-latest.json';
+const SUITE_DURATION_TREND_STALE_MS = 48 * 3600 * 1000;
+const SUITE_DURATION_VERDICTS = ['ok', 'warning', 'unknown'];
+function suiteDurationTrendEsc(v){
+  return String(v == null ? '' : v).replace(/[&<>"]/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function suiteDurationTrendFmt(v){
+  if (v === 'inf' || v === Infinity) return 'inf';
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'n/a';
+  return String(Number(v.toFixed(3)));
+}
+function suiteDurationTrendPctText(pct){
+  const s = suiteDurationTrendFmt(pct);
+  return (s !== 'n/a' && !s.startsWith('-') ? '+' : '') + s + '%';
+}
+function suiteDurationTrendSuite(raw){
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const num = v => (typeof v === 'number' && Number.isFinite(v)) ? v : null;
+  const latest = num(raw.latest);
+  const median = raw.median === null ? null : num(raw.median);
+  const pct = raw.pct === null ? null
+    : (raw.pct === 'inf' ? 'inf' : num(raw.pct));
+  const diff = raw.diff === null ? null : num(raw.diff);
+  if (typeof raw.suite !== 'string' || !raw.suite ||
+      latest == null || latest < 0 ||
+      (raw.median !== null && (median == null || median < 0)) ||
+      (raw.pct !== null && pct == null) ||
+      (raw.diff !== null && diff == null) ||
+      !SUITE_DURATION_VERDICTS.includes(raw.verdict)) return null;
+  if (raw.verdict === 'warning' && (median == null || pct == null)) return null;
+  return { suite: raw.suite, latest, median, pct, diff,
+    priorSamples: Number.isInteger(raw.prior_samples) ? raw.prior_samples : null,
+    totalSamples: Number.isInteger(raw.total_samples) ? raw.total_samples : null,
+    verdict: raw.verdict };
+}
+function suiteDurationTrendModel(data, nowMs){
+  const unknown = { known: false, stale: false, generatedAt: null,
+    generatedAtJst: null, suites: [], warnings: [],
+    exception: false, exceptionCount: 0 };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown;
+  if (typeof data.generatedAt !== 'string' || !Array.isArray(data.suites))
+    return unknown;
+  const genMs = Date.parse(data.generatedAt);
+  const abs = fmtTimeAbs(data.generatedAt);
+  if (!Number.isFinite(genMs) || !abs) return unknown;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const suites = data.suites.map(suiteDurationTrendSuite);
+  if (suites.some(s => s === null)) return unknown;
+  if (now - genMs > SUITE_DURATION_TREND_STALE_MS || genMs - now > 3600 * 1000)
+    return { ...unknown, stale: true, generatedAt: data.generatedAt,
+      generatedAtJst: abs + ' JST' };
+  const warnings = suites.filter(s => s.verdict === 'warning');
+  return { known: true, stale: false, generatedAt: data.generatedAt,
+    generatedAtJst: abs + ' JST', suites, warnings,
+    exception: warnings.length > 0, exceptionCount: warnings.length };
+}
+function suiteDurationTrendParse(text, nowMs){
+  try { return suiteDurationTrendModel(JSON.parse(text), nowMs); }
+  catch (e) { return suiteDurationTrendModel(null, nowMs); }
+}
+function suiteDurationTrendWarningText(s){
+  return s.suite + ' ' + suiteDurationTrendPctText(s.pct) +
+    '（最近 ' + suiteDurationTrendFmt(s.latest) + 's / 中位 ' +
+    suiteDurationTrendFmt(s.median) + 's）';
+}
+function suiteDurationTrendLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : suiteDurationTrendModel(model);
+  if (!m.known) return '测试耗时趋势：unknown';
+  if (!m.warnings.length)
+    return '测试耗时趋势（' + m.generatedAtJst + '）：无 warning（' +
+      m.suites.length + ' 腿）';
+  return '测试耗时趋势（' + m.generatedAtJst + '）：warning ' +
+    m.warnings.map(suiteDurationTrendWarningText).join('；');
+}
+function suiteDurationTrendLineHtml(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : suiteDurationTrendModel(model);
+  if (!m.known) return '测试耗时趋势：unknown';
+  if (!m.warnings.length)
+    return suiteDurationTrendEsc(suiteDurationTrendLineText(m));
+  const segs = m.warnings.map(s =>
+    suiteDurationTrendEsc(s.suite) + ' ' +
+    suiteDurationTrendEsc(suiteDurationTrendPctText(s.pct)) +
+    '（最近 ' + suiteDurationTrendFmt(s.latest) + 's / 中位 ' +
+    suiteDurationTrendFmt(s.median) + 's）').join('；');
+  return '测试耗时趋势（' + m.generatedAtJst + '）：' +
+    '<span class="badge badge--warn">warning</span> ' + segs +
+    ' <button class="link-button" data-suite-duration-goto="workspace">查看详情 →</button>';
+}
+/* suite-duration-trend-1014:end */
+let suiteDurationTrendRaw = null;
+let suiteDurationTrendReq = 0;
+function renderSuiteDurationTrendLine(){
+  const box = $('ov-suite-duration-trend');
+  if (!box) return;
+  box.innerHTML = suiteDurationTrendLineHtml(
+    suiteDurationTrendModel(suiteDurationTrendRaw));
+  const btn = box.querySelector('[data-suite-duration-goto]');
+  if (btn) btn.onclick = () => switchTab('workspace');
+}
+async function loadSuiteDurationTrend(){
+  const req = ++suiteDurationTrendReq;
+  try {
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(SUITE_DURATION_TREND_PATH));
+    if (req !== suiteDurationTrendReq) return;
+    if (!r.ok) { suiteDurationTrendRaw = null; }
+    else {
+      const text = await r.text();
+      if (req !== suiteDurationTrendReq) return;
+      try { suiteDurationTrendRaw = JSON.parse(text); } catch (e) { suiteDurationTrendRaw = null; }
+    }
+  } catch (e) { if (req === suiteDurationTrendReq) suiteDurationTrendRaw = null; }
+  if (req !== suiteDurationTrendReq) return;
+  renderSuiteDurationTrendLine();
+  renderExceptionZone();
+}
+
 /* #978 越权尝试总览行：数据只用现有 state.events（#976 中转三门
    FORBIDDEN 拒绝时记 forbidden.attempt 事件，含 actor/at）。总览异常区
    附近加一行：近 24 小时计数、累计计数、最近一次调用者与时间（JST，
@@ -5323,9 +5455,10 @@ const EXC_CATS = [
   { key: 'bootTunnel', label: '开机自检', tab: 'workspace', badge: 'badge--bad' },
   { key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' },
   { key: 'archiveTrigger', label: '归档触发', tab: 'workspace', badge: 'badge--bad' },
+  { key: 'suiteDurationTrend', label: '测试耗时', tab: 'workspace', badge: 'badge--warn' },
   { key: 'forbidden', label: '越权尝试', tab: 'audit', badge: 'badge--bad' },
 ];
-function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary, archiveTrigger){
+function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary, archiveTrigger, suiteDurationTrend){
   const now = Date.now();
   const s = st || {};
   const claimed = Array.isArray(s.claimed) ? s.claimed : [];
@@ -5355,7 +5488,10 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel
   const fbModel = typeof forbiddenAttemptModel === 'function' ? forbiddenAttemptModel(s.events)
     : { known: false, recent24h: null, total: null, exception: false, exceptionCount: 0 };
   const fbCount = fbModel.exception ? fbModel.exceptionCount : 0;
-  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount + atCount + fbCount;
+  const sdModel = typeof suiteDurationTrendModel === 'function' ? suiteDurationTrendModel(suiteDurationTrend)
+    : { known: false, warnings: [], exception: false, exceptionCount: 0 };
+  const sdCount = sdModel.exception ? sdModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount + atCount + fbCount + sdCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
     depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
@@ -5363,6 +5499,7 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel
     probeSummary: { count: psCount, items: psModel.known ? psModel.services.filter(s => s.overThreshold) : [], known: psModel.known, model: psModel },
     archiveTrigger: { count: atCount, items: atModel.exception ? [atModel] : [], known: atModel.known, model: atModel },
     forbidden: { count: fbCount, items: fbModel.exception ? [fbModel] : [], known: fbModel.known, model: fbModel },
+    suiteDurationTrend: { count: sdCount, items: sdModel.known ? sdModel.warnings : [], known: sdModel.known, model: sdModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -5374,6 +5511,7 @@ function excDetail(key, item){
   if (key === 'bootTunnel') return item.items.length ? `FAIL${item.items[0].summary ? ' · ' + item.items[0].summary : ''}（判定 ${item.items[0].atJst}）` : `开机自检异常 ${n} 项`;
   if (key === 'probeSummary') return item.items.length ? item.items.map(s => `${s.name} p95 ${probeSummaryFmtMs(s.p95Ms)}ms · 抖动 ${probeSummaryFmtMs(s.jitterMs)}ms`).join('；') : `探针超阈 ${n} 项`;
   if (key === 'archiveTrigger') return item.items.length ? `建议触发归档 · 连续 warn 以上 ${item.items[0].consecutiveWarnOrAbove}/${item.items[0].requiredConsecutive} · 最近 level ${item.items[0].latestLevel == null ? 'null' : item.items[0].latestLevel}（判定 ${item.items[0].atJst}）` : `归档触发异常 ${n} 项`;
+  if (key === 'suiteDurationTrend') return item.items.length ? item.items.map(s => suiteDurationTrendWarningText(s)).join('；') : `测试耗时 warning ${n} 腿`;
   if (key === 'forbidden') return item.items.length ? `近 24 小时 ${item.items[0].recent24h} 次 · 累计 ${item.items[0].total} 次 · 最近 ${item.items[0].latestActor}（${item.items[0].latestAtJst}）` : `越权尝试 ${n} 次`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
@@ -5383,11 +5521,11 @@ function renderExceptionZone(){
   if (!box) return;
   if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
   const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
-  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw, probeSummaryRaw, archiveTriggerRaw);
+  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw, probeSummaryRaw, archiveTriggerRaw, suiteDurationTrendRaw);
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known) && !(c.key === 'archiveTrigger' && !z.archiveTrigger.known) && !(c.key === 'forbidden' && !z.forbidden.known));
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known) && !(c.key === 'archiveTrigger' && !z.archiveTrigger.known) && !(c.key === 'forbidden' && !z.forbidden.known) && !(c.key === 'suiteDurationTrend' && !z.suiteDurationTrend.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -6188,7 +6326,7 @@ async function refresh(){
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
