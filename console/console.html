@@ -403,6 +403,21 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .diag-snap-row__time{font-weight:600;font-variant-numeric:tabular-nums}
 .diag-snap-row__meta{color:var(--text-2);font-size:14px}
 .diag-snap-row__dl{margin-left:auto;white-space:nowrap}
+/* #985 诊断包节清单：诊断快照页独立 panel，浅色雾蓝灰既有令牌，
+   两列紧凑网格、390 单列，文件名与口径均可换行不横向溢出。 */
+/* diag-bundle-sections-985:css:start */
+.diag-bundle-panel{margin-bottom:16px}
+.diag-bundle-note{color:var(--text-2);margin:0 0 12px;overflow-wrap:anywhere}
+.diag-bundle-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px}
+.diag-bundle-item{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:8px 12px;background:var(--surface-2);min-width:0;overflow-wrap:anywhere}
+.diag-bundle-item__head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.diag-bundle-file{font-weight:600}
+.diag-bundle-name{color:var(--text-2)}
+.diag-bundle-unknown{color:var(--text-2);font-size:12px;line-height:1.55;margin-top:4px;overflow-wrap:anywhere}
+@media (max-width:720px){
+  .diag-bundle-grid{grid-template-columns:minmax(0,1fr)}
+}
+/* diag-bundle-sections-985:css:end */
 .form-lines label{display:block;margin-bottom:8px;font-size:14px;color:var(--text-2)}
 .form-lines input,.form-lines select{margin-left:8px}
 canvas.chart{width:100%;display:block}
@@ -1023,6 +1038,10 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         </div>
 
         <div class="page" data-pane="diagnosis">
+          <section class="panel diag-bundle-panel"><h2 class="panel-title">诊断包节清单 <span class="text-dim" id="diag-bundle-count"></span></h2>
+            <p class="diag-bundle-note">口径来源：check_diag_bundle_docs.py 对 diag_bundle.py 的静态解析与 diag-bundle.md 逐节 unknown 口径；核心节取不到标 partial，可选节取不到标 unknown、不置 partial。</p>
+            <div class="diag-bundle-grid" id="diag-bundle-sections"></div>
+          </section>
           <section class="panel"><h2 class="panel-title">诊断快照（点一行看全文）</h2>
             <div class="toolbar"><button class="btn" id="diag-refresh">刷新</button><span class="text-dim" id="diag-counts"></span></div>
             <div id="diag-list">—</div>
@@ -4792,6 +4811,37 @@ async function loadAuditLog(){
 }
 
 /* ---------- 诊断快照 ---------- */
+/* #985 诊断包节清单：与 check_diag_bundle_docs.py 同源核对——
+   脚本新增一节而此处未更新时，核对脚本 --console 退出非 0 并指出缺节。 */
+/* diag-bundle-sections-985:start */
+const DIAG_BUNDLE_SECTIONS = [
+  { file: 'manifest.json', name: '清单', unknown: '本身不标 unknown；可选节未知时其 *_status 为 unknown、计数类字段为 null' },
+  { file: 'state-summary.json', name: '控制台状态摘要', unknown: '核心节不用 unknown；接口不可达/非 200 时写 available: false，partial 为 true' },
+  { file: 'services.json', name: '三服务状态', unknown: '核心节不用 unknown；任一服务状态与预期不符记 ok: false，partial 为 true' },
+  { file: 'alerts.json', name: '最近告警摘要', unknown: '核心节不用 unknown；接口不可达/非 200 时写 available: false，partial 为 true' },
+  { file: 'audit.json', name: '最近审计摘要', unknown: '核心节不用 unknown；接口不可达/非 200 时写 available: false，partial 为 true' },
+  { file: 'round_check2.txt', name: 'round_check2 输出', unknown: '核心节不用 unknown；脚本不存在/跑不起来写明原因，partial 为 true（有 FAIL 不算取不到）' },
+  { file: 'cooccur.json', name: '异常共现扫描摘要（可选节）', unknown: '文件缺失/坏 JSON/形状不对等标 status: unknown 并写 reason_category，不置 partial' },
+  { file: 'retention.json', name: '历史分层保留核查摘要（可选节）', unknown: '文件缺失/坏 JSON/字段缺失或形状不对等标 status: unknown 并写 reason_category，不置 partial' },
+  { file: 'audit-scan.json', name: '审计敏感值扫描汇总（可选节）', unknown: '文件缺失/坏 JSON/形状不对等标 status: unknown 并写 reason_category，不置 partial；只带计数' },
+  { file: 'smoke.json', name: '冒烟双向核对摘要（可选节）', unknown: '文件缺失/坏 JSON/形状不对、sha 非 64 位十六进制或 verdict 畸形时标 status: unknown，不置 partial' },
+  { file: 'archive-trigger.json', name: '归档触发判定摘要（可选节）', unknown: '文件缺失/坏 JSON/字段畸形等标 status: unknown、decision: unknown 并写 reason_category，不置 partial' },
+  { file: 'forbidden-attempts.json', name: '越权尝试摘要（可选节）', unknown: '事件源不可达/文件缺失/坏 JSON/形状不对时标 status: unknown 并写 reason_category，不置 partial' },
+];
+function diagBundleSectionsHtml(){
+  return DIAG_BUNDLE_SECTIONS.map(sec =>
+    `<div class="diag-bundle-item"><div class="diag-bundle-item__head"><span class="diag-bundle-file">${esc(sec.file)}</span><span class="diag-bundle-name">${esc(sec.name)}</span></div>` +
+    `<div class="diag-bundle-unknown">unknown 口径：${esc(sec.unknown)}</div></div>`).join('');
+}
+function renderDiagBundleSections(){
+  const el = $('diag-bundle-sections');
+  if (!el) return;
+  el.innerHTML = diagBundleSectionsHtml();
+  const count = $('diag-bundle-count');
+  if (count) count.textContent = '共 ' + DIAG_BUNDLE_SECTIONS.length + ' 节';
+}
+renderDiagBundleSections();
+/* diag-bundle-sections-985:end */
 let diagSnaps = null;
 let diagReq = 0;
 async function loadDiagnosis(){

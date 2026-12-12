@@ -14,8 +14,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PATH = (sys.argv[1] if len(sys.argv) > 1
-        else os.environ.get("DIAG_BUNDLE_981_PATH")
+_arg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith(".py") else None
+PATH = (_arg or os.environ.get("DIAG_BUNDLE_981_PATH")
         or os.path.join(os.path.dirname(HERE), "diag_bundle.py"))
 spec = importlib.util.spec_from_file_location("diag_bundle_981", PATH)
 db = importlib.util.module_from_spec(spec)
