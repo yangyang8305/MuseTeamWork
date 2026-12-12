@@ -667,6 +667,8 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .drawer-body{padding:20px}
 /* #957 任务详情一键复制引用：按钮沿用 .btn 三态与焦点环；行可换行，390 窄屏不溢出、不遮挡标题与关闭按钮；提示用语义色 --ok-ink，不新增色值 */
 .copy-ref-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+#deeplink-notice{margin-bottom:16px}
+#deeplink-notice[hidden]{display:none}
 .copy-ref-msg{color:var(--ok-ink);font-size:13px}
 .copy-ref-text{flex:1 1 220px;min-width:0}
 .empty-state{padding:44px 24px;text-align:center}
@@ -788,6 +790,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
       </header>
       <main class="content">
         <div id="alertbar"></div>
+        <div id="deeplink-notice" class="notice" role="status" aria-live="polite" hidden></div>
 
         <div class="page is-active" data-pane="overview">
           <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
@@ -1290,8 +1293,84 @@ const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge badge-
 
 /* ---------- 导航 ---------- */
 const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'对话', project:'项目', outputs:'产出库', workspace:'共享工作区', usage:'用量与动态', diagnosis:'诊断快照', changelog:'更新日志', member:'成员详情' };
-function switchTab(name){
+/* ---------- #988 控制台深链直达（页签 + 任务号） ---------- */
+/* deeplink-988:start */
+function parseDeepLink(hash, tabs){
+  const raw = String(hash == null ? '' : hash);
+  if (raw === '' || raw === '#') return { kind: 'none' };
+  if (!raw.startsWith('#')) return { kind: 'invalid', reason: 'malformed', raw };
+  const parts = raw.slice(1).split('/');
+  const tabList = Array.isArray(tabs) ? tabs : [];
+  if (parts.length === 1 && parts[0]) {
+    return tabList.includes(parts[0])
+      ? { kind: 'tab', tab: parts[0] }
+      : { kind: 'invalid', reason: 'unknown-tab', raw };
+  }
+  if (parts.length === 3 && parts[0] === 'board' && parts[1] === 'task') {
+    return /^[1-9]\d*$/.test(parts[2])
+      ? { kind: 'task', tab: 'board', taskId: Number(parts[2]) }
+      : { kind: 'invalid', reason: 'bad-task-id', raw };
+  }
+  return { kind: 'invalid', reason: 'malformed', raw };
+}
+function deepLinkHashForTab(tab){ return '#' + tab; }
+function deepLinkHashForTask(id){ return '#board/task/' + id; }
+function deepLinkFallback(route){
+  if (route && route.reason === 'unknown-tab')
+    return { tab: 'overview', message: '链接中的页签不存在/无法识别，已回总览。' };
+  if (route && route.reason === 'bad-task-id')
+    return { tab: 'board', message: '链接中的任务号不存在/无法识别，已回任务看板。' };
+  return { tab: 'overview', message: '链接不存在/无法识别，已回总览。' };
+}
+function taskDeepLinkUrl(loc, id){
+  const origin = loc && loc.origin && loc.origin !== 'null' ? loc.origin : '';
+  const pathname = loc && loc.pathname ? loc.pathname : '';
+  return origin + pathname + deepLinkHashForTask(id);
+}
+function syncDeepLinkHash(hash, hist, loc){
+  if (!hist || typeof hist.replaceState !== 'function' || !loc) return false;
+  if (loc.hash === hash) return false;
+  hist.replaceState(null, '', (loc.pathname || '') + (loc.search || '') + hash);
+  return true;
+}
+/* deeplink-988:end */
+function deepLinkTabs(){
+  return [...document.querySelectorAll('.page[data-pane]')].map(p => p.dataset.pane);
+}
+function showDeepLinkNotice(message){
+  const n = $('deeplink-notice');
+  if (!n) return;
+  n.textContent = message;
+  n.hidden = false;
+}
+function clearDeepLinkNotice(){
+  const n = $('deeplink-notice');
+  if (n) { n.hidden = true; n.textContent = ''; }
+}
+function applyDeepLink(){
+  try {
+    const route = parseDeepLink(location.hash, deepLinkTabs());
+    if (route.kind === 'none') return;
+    if (route.kind === 'tab') { switchTab(route.tab, { syncHash: false }); closeDrawer(); return; }
+    if (route.kind === 'task') {
+      switchTab('board', { syncHash: false });
+      showTask(route.taskId);
+      return;
+    }
+    const fb = deepLinkFallback(route);
+    switchTab(fb.tab);
+    closeDrawer();
+    showDeepLinkNotice(fb.message);
+  } catch (e) {
+    try { switchTab('overview'); showDeepLinkNotice('链接不存在/无法识别，已回总览。'); } catch (_) {}
+  }
+}
+window.addEventListener('hashchange', applyDeepLink);
+
+function switchTab(name, opts){
   activeTab = name;
+  if (!opts || opts.syncHash !== false) syncDeepLinkHash(deepLinkHashForTab(name), history, location);
+  if (!opts || !opts.keepNotice) clearDeepLinkNotice();
   document.querySelectorAll('.nav-item').forEach(t => t.classList.toggle('is-active', t.dataset.tab === name));
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('is-active', p.dataset.pane === name));
   $('page-title').textContent = PAGE_TITLES[name] || name;
@@ -1439,6 +1518,8 @@ function openDrawer(title, html){
 }
 function closeDrawer(){
   if (!$('drawer').classList.contains('is-open')) return;
+  if (parseDeepLink(location.hash, deepLinkTabs()).kind === 'task')
+    syncDeepLinkHash(deepLinkHashForTab(activeTab), history, location);
   $('backdrop').style.display = 'none';
   $('drawer').classList.remove('is-open');
   const back = drawerReturnFocus;
@@ -2187,11 +2268,27 @@ async function copyTaskRef(t){
     if (msg) msg.textContent = '引用已复制';
   } catch (e) { fallback(); }
 }
+async function copyTaskLink(t){
+  const url = taskDeepLinkUrl(location, t.id);
+  const msg = $('task-copy-link-msg');
+  const box = $('task-copy-link-text');
+  const fallback = () => {
+    if (box) { box.hidden = false; box.value = url; box.focus(); box.select(); }
+    if (msg) msg.textContent = '已选中链接文本，请手动复制';
+  };
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(url);
+    if (box) box.hidden = true;
+    if (msg) msg.textContent = '链接已复制';
+  } catch (e) { fallback(); }
+}
 async function showTask(id){
+  syncDeepLinkHash(deepLinkHashForTask(id), history, location);
   openDrawer('任务 #' + id, '<span class="text-dim">读取中…</span>');
   try {
     const r = await apiFetch('/api/task?id=' + encodeURIComponent(id));
-    if (!r.ok) throw new Error('任务不存在');
+    if (!r.ok) { const err = new Error('任务不存在'); err.status = r.status; throw err; }
     const t = await r.json();
     $('drawer-title').textContent = `#${t.id} ${t.title}`;
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
@@ -2208,12 +2305,19 @@ async function showTask(id){
     const msgHtml = t.messages.length ? t.messages.map(m => `<div class="line-item"><span class="text-dim">${jst(m.at)}</span> <strong>${esc(m.from)}</strong>${m.to ? ' → ' + esc(m.to) : ''}${urgencyBadge(m)}：${esc(m.body)}</div>`).join('') : '<span class="text-dim">无相关消息</span>';
     const cmtList = Array.isArray(t.comments) ? t.comments : [];
     const cmtHtml = commentsHtml(cmtList);
-    $('drawer-body').innerHTML = `<div class="copy-ref-row"><button type="button" class="btn" id="task-copy-ref">复制引用</button><span class="copy-ref-msg" id="task-copy-ref-msg" role="status" aria-live="polite"></span><input type="text" class="copy-ref-text" id="task-copy-ref-text" readonly hidden aria-label="任务引用文本"></div><div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
+    $('drawer-body').innerHTML = `<div class="copy-ref-row"><button type="button" class="btn" id="task-copy-ref">复制引用</button><span class="copy-ref-msg" id="task-copy-ref-msg" role="status" aria-live="polite"></span><input type="text" class="copy-ref-text" id="task-copy-ref-text" readonly hidden aria-label="任务引用文本"><button type="button" class="btn" id="task-copy-link">复制链接</button><span class="copy-ref-msg" id="task-copy-link-msg" role="status" aria-live="polite"></span><input type="text" class="copy-ref-text" id="task-copy-link-text" readonly hidden aria-label="任务深链文本"></div><div class="table-scroll"><table class="kv-table">${rows.map(rw => `<tr><th style="width:80px">${rw[0]}</th><td>${rw[1]}</td></tr>`).join('')}</table></div>
       <h3 class="sub-title">事件时间线（${t.events.length} 条）</h3>${evHtml}
       <h3 class="sub-title">相关消息（${t.messages.length} 条）</h3>${msgHtml}
       <h3 class="sub-title">留言（${cmtList.length} 条）</h3>${cmtHtml}`;
     $('task-copy-ref').onclick = () => copyTaskRef(t);
-  } catch (e) { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
+    $('task-copy-link').onclick = () => copyTaskLink(t);
+  } catch (e) {
+    if (e && e.status === 404) {
+      closeDrawer();
+      switchTab('board');
+      showDeepLinkNotice('任务 #' + id + ' 不存在/无法识别，已回任务看板。');
+    } else { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
+  }
 }
 
 /* ---------- 自动改派 ---------- */
@@ -5354,6 +5458,7 @@ document.querySelectorAll('#out-filters .chip').forEach(b => b.onclick = () => {
   document.querySelectorAll('#out-filters .chip').forEach(x => x.classList.remove('is-on'));
   b.classList.add('is-on'); outKind = b.dataset.kind; loadOutputs();
 });
+applyDeepLink();
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false); loadGate(); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();
 </script>
