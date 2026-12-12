@@ -116,9 +116,13 @@ class TestProxyNoUserinfo(unittest.TestCase):
                 if p.name == "test_proxy_no_userinfo.py":
                     continue  # the scanner itself quotes the old idiom
                 text = p.read_text(encoding="utf-8", errors="ignore")
-                for pat in FORBIDDEN:
-                    if pat in text:
-                        hits.append(f"{p.relative_to(ROOT)}: {pat!r}")
+                # #1026：命中带行号，便于定位真残留（只报文件/行号/模式类别，
+                # 不抄录任何凭证值）；检测口径不变，不掩盖真缺陷。
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    for pat in FORBIDDEN:
+                        if pat in line:
+                            hits.append(
+                                f"{p.relative_to(ROOT)}:{lineno}: {pat!r}")
         self.assertEqual(hits, [], f"old proxy idiom residue: {hits}")
 
     def test_derivation_strips_credentials(self):
