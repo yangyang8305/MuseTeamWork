@@ -1,7 +1,7 @@
 // test_385_frontend_interaction.mjs — 任务 #385「v36 代码审查加全套测试」第 2 层：前端交互（真浏览器）。
 //
 // 用 /opt/meta-chromium/chrome headless + CDP 打开现网控制台，只读操作为主：
-//   1) 12 个 nav tab 逐个点开（#930 新增 changelog 更新日志页，#955 补入）：不断言具体文案，只断言页面不白屏且对应 pane 可见；
+//   1) 14 个 nav tab 逐个点开（#930 新增 changelog 更新日志页，#955 补入；#1024 现行版新增 files/terminal 两页，期望 12→14）：不断言具体文案，只断言页面不白屏且对应 pane 可见；
 //      量取前等 pane 数据回填就绪（waitPaneReady，#532 加固：首屏异步数据
 //      未到时骨架文本仅 43 字会偶发失败；断言 textLen > 50 本身未动）；
 //   2) 抽屉开关（点任务卡片/消息打开，再点关闭与 Esc 关闭）；
@@ -41,7 +41,7 @@ import { pickFreePort } from "./stub_ports.mjs";
 
 const CONSOLE_URL = process.env.CONSOLE_URL || "http://100.126.115.63:8380";
 const TABS = ["overview", "alerts", "audit", "board", "review", "inbox",
-  "project", "outputs", "workspace", "usage", "diagnosis", "changelog"];
+  "project", "outputs", "workspace", "files", "usage", "diagnosis", "changelog", "terminal"]; // #1024 现行 v146 导航顺序
 const NAV_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 
@@ -400,7 +400,7 @@ async function main() {
     }
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
-    if (navCount !== 12) fail(`导航 tab 数量异常：期望 12，实际 ${navCount}`);
+    if (navCount !== TABS.length) fail(`导航 tab 数量异常：期望 ${TABS.length}，实际 ${navCount}`); // #1024
     console.log(`控制台已加载：title=${JSON.stringify(title)}，导航 tab 数=${navCount}`);
 
     // --- 逐页切换 ---

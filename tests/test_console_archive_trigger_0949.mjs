@@ -92,7 +92,7 @@ check('刷新接线含 loadArchiveTrigger 且渲染后刷新异常区',
   /async function loadArchiveTrigger\(\)\{[\s\S]*?renderArchiveTriggerLine\(\);\s*renderExceptionZone\(\);/.test(html));
 check('异常区含归档触发类并传入 archiveTriggerRaw',
   html.includes("{ key: 'archiveTrigger', label: '归档触发', tab: 'workspace', badge: 'badge--bad' }") &&
-  html.includes('probeSummaryRaw, archiveTriggerRaw)'));
+  html.includes('probeSummaryRaw, archiveTriggerRaw, suiteDurationTrendRaw)')); // #1024 现行版 computeExceptionZone 新增 suiteDurationTrendRaw 参数
 check('未知时归档触发类不进异常区正常计数行',
   html.includes("!(c.key === 'archiveTrigger' && !z.archiveTrigger.known)"));
 

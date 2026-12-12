@@ -2,7 +2,7 @@
 // 并核对三页控件/总览最近看过/记录钩子的静态接线。
 // 用法: node test_console_saved_views_recent.mjs [console.html 路径]
 import { readFileSync } from 'node:fs';
-const path = process.argv[2] || new URL('../console.html', import.meta.url).pathname;
+const path = process.argv[2] || new URL('../console/console.html', import.meta.url).pathname; // #1024 缺省指现行版 console/console.html
 const html = readFileSync(path, 'utf8');
 let pass = 0, fail = 0;
 function ok(cond, name) {

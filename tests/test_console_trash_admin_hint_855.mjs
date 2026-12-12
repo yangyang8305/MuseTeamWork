@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console-v109.html");
+const target = process.argv[2] || join(here, "..", "console", "console.html"); // #1024 缺省指现行版（原 console-v109.html 已删）
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -45,8 +45,8 @@ check("旧的直接彻底删除确认与成功文案已移除",
   !purgeFn.includes("后无法恢复，确定吗") && !purgeFn.includes("已彻底删除"));
 check("页面不含管理令牌头名/环境变量名（更无令牌值）",
   !html.includes("x-fleet-admin-token") && !html.includes("FLEET_WS_ADMIN_TOKEN"));
-check("不新增 localStorage 存令牌：localStorage 出现次数不超基线 2 且不与令牌相关",
-  (html.match(/localStorage/g) || []).length <= 2 &&
+check("不新增 localStorage 存令牌：localStorage 出现次数不超现行基线 9 且不与令牌相关", // #1024 现行版 7 处 + #1021 草稿 2 处
+  (html.match(/localStorage/g) || []).length <= 9 &&
   !/localStorage[^\n]*(token|令牌|admin)/i.test(html));
 check("恢复入口不受影响：仍 POST /api/ws/trash/restore",
   html.includes("apiFetch('/api/ws/trash/restore?path='") &&

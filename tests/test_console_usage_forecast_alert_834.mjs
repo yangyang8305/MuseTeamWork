@@ -11,15 +11,22 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import os from "node:os"; // #1024
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_FILE = process.env.FORECAST_SERVER
   ? path.resolve(process.env.FORECAST_SERVER)
-  : path.join(HERE, "..", "server-v105.mjs");
-const BASE_FILE = path.join(HERE, "..", "server-v103.mjs");
+  : path.join(HERE, "..", "console", "server.mjs"); // #1024 缺省指现行版 server.mjs（原 server-v105.mjs 已删）
+// #1024：现行 server.mjs import 同目录 server-usage-nudge-writeback.mjs；
+// 复制到临时目录并放同名空桩再 import（沿 #1015/#819 口径），不产生写操作。
+const importDir = fs.mkdtempSync(path.join(os.tmpdir(), "forecast-834-"));
+fs.copyFileSync(SERVER_FILE, path.join(importDir, "server.mjs"));
+fs.writeFileSync(path.join(importDir, "server-usage-nudge-writeback.mjs"),
+  "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
+  "export function writeUsageFile() {}\n");
 const { computeAlertsFromData, computeUsageForecast } =
-  await import(pathToFileURL(SERVER_FILE).href);
+  await import(pathToFileURL(path.join(importDir, "server.mjs")).href);
 
 const H = 3600000;
 // usage 夹具：member 当前 current%，resetHours 小时后重置；points 为
@@ -124,22 +131,12 @@ test("node --check 通过：server.mjs 语法有效", () => {
   execFileSync(process.execPath, ["--check", SERVER_FILE], { encoding: "utf8" });
 });
 
-test("只动告警相关处：与 v103 基线相比只增不减，新增行含 usage-forecast", () => {
-  const r = spawnSync("diff", [BASE_FILE, SERVER_FILE], { encoding: "utf8" });
-  assert.ok(r.stdout.length > 0, "改后版应与基线有差异");
-  const lines = r.stdout.split("\n");
-  assert.equal(lines.filter((l) => l.startsWith("< ")).length, 0, "不应删除基线任何行");
-  const added = lines.filter((l) => l.startsWith("> "));
-  assert.ok(added.length > 0 && added.length <= 40, `新增行应在 40 行内，实为 ${added.length} 行`);
-  assert.ok(added.some((l) => l.includes("usage-forecast")), "新增行应含 usage-forecast 分支");
-  assert.ok(added.every((l) => {
-    const t = l.slice(2).trim();
-    if (t.startsWith("//") || t === "}" || t === "{") return true;
-    return ["834", "usage-forecast", "forecast", "computeUsageForecast",
-      "willHit", "ratePerHour", "forecastPct", "const fc", "const is95",
-      "const line", "alerts.push", "agent: f.member", "title:", "detail:",
-      "at: null", "fp +=", "Number.isFinite", "continue", "for (const f",
-      "hoursToReset", "reset: f.reset"]
-      .some((k) => l.includes(k));
-  }), "新增行应都在告警相关处");
+test("现行版接线：computeAlertsFromData 含 usage-forecast 预测触线分支", () => {
+  // #1024：原与 server-v103.mjs 基线逐行 diff，基线已删，改查现行 server.mjs 接线。
+  const src = fs.readFileSync(SERVER_FILE, "utf8");
+  assert.ok(src.includes("任务 #834：用量预测触线"), "应含 #834 预测触线段");
+  assert.ok(src.includes('kind: "usage-forecast"'), "应推送 usage-forecast 告警");
+  assert.ok(src.includes("const fc = computeUsageForecast(usage)"), "应复用 computeUsageForecast");
+  assert.ok(src.includes('a.kind === "usage-forecast" && Number.isFinite(a.forecastPct)'),
+    "指纹应带预测值");
 });

@@ -944,7 +944,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
                   <input type="text" id="tpl-name" placeholder="模板名字" maxlength="100">
                   <input type="text" id="tpl-title" placeholder="模板标题" maxlength="200">
                   <textarea id="tpl-body" placeholder="模板正文"></textarea>
-                  <div class="toolbar" style="margin:0"><button class="btn btn--primary" id="tpl-create">新建模板</button><span class="text-dim" id="tpl-form-msg"></span></div>
+                  <div class="toolbar" style="margin:0"><button class="btn btn--primary" id="tpl-create">新建模板</button><span class="text-dim" id="tpl-draft-mark"></span><span class="text-dim" id="tpl-form-msg"></span></div>
                 </div>
                 <div id="tpl-list">—</div>
               </section>
@@ -1020,7 +1020,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
                 <div class="toolbar"><span class="text-dim">串号</span><input id="ch-thread-id" type="text" inputmode="numeric" placeholder="如 1" style="width:80px"><button class="btn" id="ch-thread-open">打开串</button><span class="text-dim" id="ch-thread-msg"></span></div>
                 <div id="ch-thread">—</div>
                 <div id="ch-reply-box" style="margin-top:8px" hidden>
-                  <div class="toolbar" style="margin-bottom:8px"><input id="ch-reply-body" type="text" placeholder="回复内容…" style="flex:1;min-width:200px"><button class="btn btn--primary" id="ch-reply-send">发送回复</button></div>
+                  <div class="toolbar" style="margin-bottom:8px"><input id="ch-reply-body" type="text" placeholder="回复内容…" style="flex:1;min-width:200px"><span class="text-dim" id="ch-reply-draft-mark"></span><button class="btn btn--primary" id="ch-reply-send">发送回复</button></div>
                   <span class="text-dim" id="ch-reply-receipt"></span>
                 </div>
               </div>
@@ -1449,6 +1449,98 @@ let inboxFilter = '';
 const READ_KEY = 'fleet-console-read-v1';
 function readSet(){ try { return new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]')); } catch { return new Set(); } }
 function markRead(id){ const s = readSet(); s.add(Number(id)); try { localStorage.setItem(READ_KEY, JSON.stringify([...s])); } catch {} }
+/* ---------- #1021 派活与回复草稿自动保存恢复 ----------
+   派活表单正文（tpl-body）与频道回复输入（ch-reply-body）输入即存
+   localStorage 草稿，键含对象标识（派活表单 / 频道+串号），值含正文
+   与保存时间；重开/刷新恢复并在输入框旁标「草稿恢复于 HH:MM」（JST）；
+   发送成功清除对应草稿、再刷新不复活；空草稿不存（清空即删旧草稿）；
+   同一对象自动刷新/重渲染不覆盖正在输入的内容。纯逻辑在
+   draft-autosave-1021 标记内供测试提取。 */
+/* draft-autosave-1021:start */
+const DRAFT_KEY_PREFIX = 'console-draft-v1:';
+function draftKeyDispatch(){ return DRAFT_KEY_PREFIX + 'dispatch-form'; }
+function draftKeyChannelReply(channel, thread){
+  if (!channel || thread == null || thread === '') return '';
+  return DRAFT_KEY_PREFIX + 'channel-reply:' + encodeURIComponent(String(channel)) + ':' + encodeURIComponent(String(thread));
+}
+function draftSave(storage, key, body, nowMs){
+  if (!storage || !key) return false;
+  try {
+    if (body == null || String(body).trim() === '') { storage.removeItem(key); return false; }
+    storage.setItem(key, JSON.stringify({ body: String(body), savedAt: Number.isFinite(nowMs) ? nowMs : Date.now() }));
+    return true;
+  } catch { return false; }
+}
+function draftLoad(storage, key){
+  if (!storage || !key) return null;
+  try {
+    const d = JSON.parse(storage.getItem(key) || 'null');
+    if (!d || typeof d.body !== 'string' || d.body.trim() === '' || !Number.isFinite(d.savedAt)) return null;
+    return { body: d.body, savedAt: d.savedAt };
+  } catch { return null; }
+}
+function draftClear(storage, key){
+  if (!storage || !key) return;
+  try { storage.removeItem(key); } catch {}
+}
+function draftMarkText(savedAt){
+  if (!Number.isFinite(savedAt)) return '';
+  const d = new Date(savedAt + 9 * 3600 * 1000); // Asia/Tokyo 固定 UTC+9
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return '草稿恢复于 ' + hh + ':' + mm;
+}
+function draftRestoreValue(current, draft){
+  if (current != null && String(current) !== '') return null; // 正在输入，不覆盖
+  return draft ? draft.body : null;
+}
+/* draft-autosave-1021:end */
+function draftStorage(){ try { return localStorage; } catch { return null; } }
+function draftBindDispatch(){
+  const el = $('tpl-body'); if (!el || el.dataset.draftBound) return;
+  el.dataset.draftBound = '1';
+  const key = draftKeyDispatch();
+  const draft = draftLoad(draftStorage(), key);
+  const restored = draftRestoreValue(el.value, draft);
+  if (restored != null) {
+    el.value = restored;
+    const mark = $('tpl-draft-mark'); if (mark) mark.textContent = draftMarkText(draft.savedAt);
+  }
+  el.addEventListener('input', () => {
+    draftSave(draftStorage(), key, el.value);
+    const mark = $('tpl-draft-mark'); if (mark) mark.textContent = '';
+  });
+}
+function draftClearDispatch(){
+  draftClear(draftStorage(), draftKeyDispatch());
+  const mark = $('tpl-draft-mark'); if (mark) mark.textContent = '';
+}
+let chReplyDraftKey = '';
+function draftRestoreChannelReply(){
+  const el = $('ch-reply-body'); if (!el) return;
+  const key = draftKeyChannelReply(chSelected, chThreadId);
+  const mark = $('ch-reply-draft-mark');
+  if (!key) { chReplyDraftKey = ''; if (mark) mark.textContent = ''; return; }
+  const draft = draftLoad(draftStorage(), key);
+  if (key !== chReplyDraftKey) {
+    // 切到另一频道/串：换上该对象的草稿（无则清空），不串话
+    el.value = draft ? draft.body : '';
+    if (mark) mark.textContent = draft ? draftMarkText(draft.savedAt) : '';
+  } else {
+    // 同一对象重渲染/自动刷新：只在空时恢复，不覆盖正在输入的内容
+    const restored = draftRestoreValue(el.value, draft);
+    if (restored != null) {
+      el.value = restored;
+      if (mark) mark.textContent = draftMarkText(draft.savedAt);
+    }
+  }
+  chReplyDraftKey = key;
+}
+function draftClearChannelReply(){
+  draftClear(draftStorage(), draftKeyChannelReply(chSelected, chThreadId));
+  const mark = $('ch-reply-draft-mark'); if (mark) mark.textContent = '';
+}
+
 const urgencyOf = m => (m && m.urgency === 'urgent') ? 'urgent' : 'normal';
 const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge badge--bad">紧急</span>' : '';
 /* ---------- #1008 保存筛选视图与最近看过 ----------
@@ -3350,6 +3442,8 @@ function renderChannelList(){
 }
 function selectChannel(name){
   chSelected = name; chThreadId = null; chThreadData = null;
+  chReplyDraftKey = ''; $('ch-reply-body').value = '';
+  const _dm = $('ch-reply-draft-mark'); if (_dm) _dm.textContent = '';
   chThreads = []; chThreadsReady = false;
   renderChannelList();
   $('ch-thread-box').hidden = false;
@@ -3434,6 +3528,7 @@ function renderThread(){
     : '<span class="text-dim">该串暂无消息</span>';
   $('ch-reply-box').hidden = false;
   $('ch-reply-receipt').textContent = '';
+  draftRestoreChannelReply();
   if (chThreadsReady) renderChannelThreads();
 }
 async function sendChannelReply(){
@@ -3448,6 +3543,7 @@ async function sendChannelReply(){
     const d = await r.json();
     if (!d.ok) throw new Error('服务端未确认（ok=false）');
     $('ch-reply-body').value = '';
+    draftClearChannelReply();
     await openThread();
     $('ch-reply-receipt').textContent = '回复已发送';
   } catch (e) { $('ch-reply-receipt').textContent = '回复发送失败：' + e.message; }
@@ -3510,6 +3606,11 @@ $('ch-thread-open').onclick = openThread;
 $('ch-thread-id').addEventListener('keydown', e => { if (e.key === 'Enter') openThread(); });
 $('ch-reply-send').onclick = sendChannelReply;
 $('ch-reply-body').addEventListener('keydown', e => { if (e.key === 'Enter') sendChannelReply(); });
+$('ch-reply-body').addEventListener('input', () => {
+  const key = draftKeyChannelReply(chSelected, chThreadId);
+  if (key) { chReplyDraftKey = key; draftSave(draftStorage(), key, $('ch-reply-body').value); }
+  const mark = $('ch-reply-draft-mark'); if (mark) mark.textContent = '';
+});
 $('ch-new-preview').onclick = previewChannelSend;
 $('ch-new-send').onclick = confirmChannelSend;
 $('ch-new-cancel').onclick = () => { $('ch-new-confirm').hidden = true; chSendPending = null; };
@@ -6247,6 +6348,7 @@ async function createTemplate(){
     const r = await apiFetch('/api/templates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, title, body }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('新建失败（' + r.status + '）')); }
     $('tpl-name').value = ''; $('tpl-title').value = ''; $('tpl-body').value = '';
+    draftClearDispatch();
     msg.textContent = '已新建模板';
     await loadTemplates();
   } catch (e) { msg.textContent = '新建失败：' + e.message; }
@@ -6307,6 +6409,7 @@ async function deleteTemplate(id){
   } catch (e) { tplMsg[id] = '删除失败：' + e.message; renderTemplates(); }
 }
 $('tpl-create').onclick = () => createTemplate();
+draftBindDispatch();
 
 /* ---------- 主刷新 ---------- */
 async function refresh(){
