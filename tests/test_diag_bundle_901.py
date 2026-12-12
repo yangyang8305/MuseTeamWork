@@ -130,7 +130,7 @@ class TestDiagBundle(unittest.TestCase):
         self.assertEqual(names, {"manifest.json", "round_check2.txt",
                                  "services.json", "alerts.json",
                                  "audit.json", "state-summary.json",
-                                 "cooccur.json", "retention.json", "audit-scan.json", "smoke.json"})
+                                 "cooccur.json", "retention.json", "audit-scan.json", "smoke.json", "archive-trigger.json", "forbidden-attempts.json"})
         for entry in manifest["files"]:
             path = os.path.join(out, entry["name"])
             self.assertTrue(os.path.isfile(path), entry["name"])

@@ -37,6 +37,10 @@
                      warn-or-above 次数 x/y、最近 level、判定时间；
                      无判定/判定坏时 decision 标 unknown 并写明原因
                      类别，导出照常成功、不影响退出码（见下）
+  forbidden-attempts.json 越权尝试最近事件：累计计数、近 24 小时
+                     计数、最近 10 条（时间倒序，每条只带
+                     actor/tool/target/at）；事件源不可达时该节
+                     标 unknown，导出照常成功、不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -139,6 +143,27 @@ round_check2.txt 写明原因，包照常生成。
   最近 level、判定时间），源文件其余字段（如 reason）不进包；
   进包前与其它件同样过 redact_obj 脱敏，不新增令牌类内容。
 
+越权尝试最近事件的取法（只读事件，不改中转/控制台）：
+  默认复用本脚本已有的控制台取数路径：/api/state 响应里的
+  state.events，筛 type=forbidden.attempt 的条目（实际字段
+  actor/at/summary/type；tool/target 若事件带同名字段则取之，
+  summary 里带 tool=…/target=… 键值时取其值，缺失一律写 null，
+  不编造）。也可用 --forbidden-file <路径> 指定本地事件 JSON
+  文件（供离线与测试）：接受事件数组，或 {events: [...]}，
+  或 {state: {events: [...]}} 三种同形包装。显式给了
+  --forbidden-file 就只认该路径，不回退控制台。事件源不可达/
+  文件缺失/JSON 坏/形状不对时 forbidden-attempts.json 标
+  status=unknown 并写 reason_category（missing / invalid_json /
+  invalid_shape / unreadable / forbidden_filename /
+  unavailable），manifest 的 forbidden_total/forbidden_last24h
+  为 null；这是可选节，不抛栈、不改变退出码口径（不因此变 1）。
+  无尝试是有效结果：status=ok、total=0、last24h=0、recent=[]，
+  与 unknown 区分。近 24 小时口径与控制台总览一致：恰好 24
+  小时前计入，未来事件只计累计不计近 24 小时。畸形条目（非
+  对象、type 不符、at 不可解析）跳过不崩。包内每条只带
+  actor/tool/target/at 四字段，事件原文其余字段一律不进包；
+  进包前与其它件同样过 redact_obj 脱敏。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -158,6 +183,7 @@ round_check2.txt 写明原因，包照常生成。
         [--audit-scan audit-sensitive-latest.json]
         [--smoke-file smoke-latest.json]
         [--archive-trigger-file archive-trigger-latest.json]
+        [--forbidden-file events.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -286,6 +312,7 @@ class Config:
     smoke_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     archive_trigger_path: str = None  # None = 自动探测 archive-trigger-latest.json
     archive_trigger_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
+    forbidden_path: str = None  # None = 用控制台 /api/state 的 state.events
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -1124,6 +1151,154 @@ def load_archive_trigger(cfg):
         return _archive_trigger_unknown("invalid_shape", source), False
 
 
+def _forbidden_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "total": None, "last24h": None, "recent": [],
+        "summary": "越权尝试最近事件未知（unknown，%s）" % reason_category,
+    }
+
+
+def _forbidden_event_time(value):
+    """事件 at -> aware datetime；解析不了返回 None（畸形条目跳过）。
+
+    接受 ISO 字符串（Z 或带偏移；无偏移按 JST，与 _jst_iso 一致）
+    与数值型 epoch（秒或毫秒，与控制台 Date.parse 口径相容）。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        seconds = value / 1000.0 if abs(value) >= 1e12 else float(value)
+        try:
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TZ)
+    return dt
+
+
+def _forbidden_field(event, name):
+    """取 tool/target：优先事件同名字段，其次 summary 里的
+    name=值 键值；都没有写 None，不编造。"""
+    value = event.get(name)
+    if isinstance(value, str) and value.strip():
+        return _trunc(value.strip(), 200)
+    summary = event.get("summary")
+    if isinstance(summary, str):
+        m = re.search(r"(?:^|[\s,;])" + name + r"=([^\s,;]+)", summary)
+        if m:
+            return _trunc(m.group(1), 200)
+    return None
+
+
+def summarize_forbidden(events, now=None, source=None):
+    """state.events -> 包内 forbidden-attempts 节摘要。
+
+    只统计 type=forbidden.attempt 且 at 可解析的条目（畸形条目
+    跳过，与控制台总览口径一致）；events 非数组抛 ValueError
+    （标 invalid_shape / unknown）。recent 最近 10 条时间倒序，
+    每条只带 actor/tool/target/at 四字段，缺失写 null，事件
+    原文其余字段不进包。近 24 小时：0 <= now-at <= 24h（含恰好
+    24 小时前；未来事件只计累计）。
+    """
+    if not isinstance(events, list):
+        raise ValueError("forbidden events 不是数组")
+    now = now or datetime.now(TZ)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=TZ)
+    attempts = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") != "forbidden.attempt":
+            continue
+        at_dt = _forbidden_event_time(event.get("at"))
+        if at_dt is None:
+            continue
+        actor = event.get("actor")
+        attempts.append((at_dt, {
+            "actor": _trunc(actor.strip(), 200)
+                     if isinstance(actor, str) and actor.strip() else None,
+            "tool": _forbidden_field(event, "tool"),
+            "target": _forbidden_field(event, "target"),
+            "at": _trunc(event["at"].strip(), 80)
+                  if isinstance(event.get("at"), str)
+                  else at_dt.astimezone(timezone.utc).isoformat(),
+        }))
+    attempts.sort(key=lambda item: item[0], reverse=True)
+    last24h = sum(
+        1 for at_dt, _ in attempts
+        if 0 <= (now - at_dt).total_seconds() <= 24 * 3600)
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source,
+        "total": len(attempts), "last24h": last24h,
+        "recent": [entry for _, entry in attempts[:10]],
+        "summary": "越权尝试：近 24 小时 %d 次，累计 %d 次"
+                   % (last24h, len(attempts)),
+    }
+
+
+def _forbidden_events_from(data):
+    """本地事件 JSON -> events 数组；形状不对抛 ValueError。
+
+    接受事件数组、{events: [...]}、{state: {events: [...]}}。
+    """
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        if isinstance(data.get("events"), list):
+            return data["events"]
+        state = data.get("state")
+        if isinstance(state, dict) and isinstance(state.get("events"), list):
+            return state["events"]
+    raise ValueError("forbidden-file JSON 形状不对")
+
+
+def load_forbidden(cfg, state_events=None,
+                   state_reason="unavailable", now=None):
+    """读越权尝试最近事件；缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --forbidden-file 只认该路径；未给时用
+    build_bundle 已取到的控制台 state.events（state_reason 说明
+    取不到的原因类别）。unknown 时 total/last24h 为 null。
+    """
+    path = cfg.forbidden_path
+    if not path:
+        source = "console:/api/state"
+        if not isinstance(state_events, list):
+            return _forbidden_unknown(state_reason, source), False
+        return summarize_forbidden(state_events, now=now,
+                                   source=source), True
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _forbidden_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _forbidden_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _forbidden_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _forbidden_unknown("invalid_json", source), False
+    try:
+        events = _forbidden_events_from(data)
+        return summarize_forbidden(events, now=now, source=source), True
+    except ValueError:
+        return _forbidden_unknown("invalid_shape", source), False
+
+
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
     参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
@@ -1145,6 +1320,8 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
     # 控制台 state：版本号 + 任务计数 + seq
     versions = {"server": None, "console_html": None}
     task_counts = None
+    state_events = None
+    state_events_reason = "unavailable"
     state_summary = {"available": False}
     try:
         status, data, ms = transport.get_json(cfg.console_url + "/api/state")
@@ -1152,6 +1329,8 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             raise Unavailable(f"控制台 /api/state HTTP {status}")
         versions = parse_versions(data.get("wsRoot"))
         task_counts = data.get("counts")
+        state_events = data.get("events")
+        state_events_reason = "invalid_shape"
         state_summary = {
             "available": True, "http_status": status, "ms": ms,
             "seq": data.get("seq"), "counts": task_counts,
@@ -1261,6 +1440,17 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             "归档触发判定未知（unknown，%s），可选节，不影响退出码"
             % archive_trigger["reason_category"]}
 
+    # 越权尝试最近事件节（可选节：未知不影响退出码，不置 partial）
+    forbidden, forbidden_ok = load_forbidden(
+        cfg, state_events=state_events,
+        state_reason=state_events_reason, now=now)
+    pieces["forbidden-attempts.json"] = _json_piece(forbidden, cfg)
+    availability["forbidden-attempts.json"] = {
+        "ok": forbidden_ok,
+        "note": "" if forbidden_ok else
+            "越权尝试最近事件未知（unknown，%s），可选节，不影响退出码"
+            % forbidden["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -1295,6 +1485,9 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             archive_trigger["required_consecutive"],
         "archive_trigger_latest_level": archive_trigger["latest_level"],
         "archive_trigger_at": archive_trigger["at"],
+        "forbidden_status": forbidden["status"],
+        "forbidden_total": forbidden["total"],
+        "forbidden_last24h": forbidden["last24h"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -1404,6 +1597,12 @@ def main(argv=None, transport=None):
                          "该节 decision 标 unknown，不影响退出码；"
                          "包内只带 decision、连续次数 x/y、最近 "
                          "level 与判定时间）")
+    ap.add_argument("--forbidden-file", default=None,
+                    help="越权尝试事件 JSON 文件路径（事件数组或 "
+                         "{events: [...]}；默认用控制台 /api/state "
+                         "的 state.events；缺失/坏数据时包内该节标 "
+                         "unknown，不影响退出码；包内每条只带 "
+                         "actor/tool/target/at）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -1426,6 +1625,7 @@ def main(argv=None, transport=None):
         audit_scan_path=args.audit_scan,
         smoke_path=args.smoke_file,
         archive_trigger_path=args.archive_trigger_file,
+        forbidden_path=args.forbidden_file,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:

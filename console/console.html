@@ -715,6 +715,33 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .group-msg-body{font-size:14px;line-height:1.6;color:var(--text-1);white-space:pre-wrap;overflow-wrap:anywhere;max-width:78ch}
 .group-msg.is-unread .group-msg-name{color:var(--accent)}
 @media (max-width:720px){.group-msg{grid-template-columns:28px minmax(0,1fr);gap:8px;padding-left:4px;padding-right:4px}}
+
+/* #984 总览高度回收：探针/归档/越权三行与异常区完整保留，只收总览作用域的
+   间距/行高/内边距（不删信息行、不藏数据、不改数据逻辑、不新增色值）。
+   1600x900 基线 .content scrollHeight 1098，目标 ≤1072 并留余量。 */
+.content:has(> .page[data-pane="overview"].is-active){padding-top:16px;padding-bottom:20px}
+.content:has(> .page[data-pane="overview"].is-active) #alertbar{margin-bottom:14px}
+[data-pane="overview"] .panel.exc-zone{padding-top:7px;padding-bottom:7px;margin-bottom:12px}
+[data-pane="overview"] .exc-row{padding-top:6px;padding-bottom:6px}
+[data-pane="overview"] .exc-zone__normal{padding-top:6px}
+#ov-dep-cooldown,#ov-boot-tunnel,#ov-probe-summary,#ov-archive-trigger,#ov-forbidden-attempts{line-height:1.52}
+#ov-forbidden-attempts{margin-bottom:12px !important}
+[data-pane="overview"] .kpi-strip{margin-bottom:14px}
+[data-pane="overview"] .kpi-card{padding:14px 16px}
+[data-pane="overview"] .overview-grid{gap:14px;margin-bottom:12px}
+[data-pane="overview"] .panel{padding:17px}
+[data-pane="overview"] .panel.exc-zone{padding:7px 16px}
+[data-pane="overview"] .panel-title{margin-bottom:12px;line-height:1.45}
+[data-pane="overview"] .member-grid{gap:14px}
+[data-pane="overview"] .member-card{padding:15px}
+[data-pane="overview"] .member-card>div:not(.member-card__head){margin-top:6px !important}
+[data-pane="overview"] .member-card__usage{line-height:1.52}
+@media (max-width:767px){
+  .content:has(> .page[data-pane="overview"].is-active){padding:14px 14px 20px}
+  [data-pane="overview"] .panel{padding:16px}
+  [data-pane="overview"] .panel.exc-zone{padding:7px 12px}
+  [data-pane="overview"] .member-card{padding:14px}
+}
 </style>
 </head>
 <body>
