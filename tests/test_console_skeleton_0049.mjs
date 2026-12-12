@@ -1,6 +1,6 @@
 // #1033 各页首屏加载骨架屏
 // 用法: node --test tests/test_console_skeleton_0049.mjs
-// 基线对照: CONSOLE_HTML=baseline.html node --test tests/test_console_skeleton_0049.mjs
+// 基线对照: CONSOLE_HTML=<基线html路径> node --test tests/test_console_skeleton_0049.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

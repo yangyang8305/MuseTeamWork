@@ -180,10 +180,39 @@ test("files 为空或缺失时不报警", () => {
 });
 
 test("现有告警无回归：同夹具下新旧模块除 workspace-quota 外告警集完全一致", async () => {
+  // #1037：v68 基线已删，新旧模块对照无从比起；基线缺失时改查两点：
+  // (1) 现行 server 仍带 workspace-quota 接线（warning/critical 两档）；
+  // (2) 配额快照自身在文件数变化时，非配额告警集保持不变（配额告警
+  // 只增不扰动既有告警）。基线在时仍走原新旧对照判定。
+  if (!fs.existsSync(BASELINE)) {
+    const cur = [path.join(HERE, "..", "console", "server.mjs"),
+      path.join(HERE, "..", "server.mjs")].find((p) => fs.existsSync(p));
+    assert.ok(cur, "现行 server.mjs 未找到");
+    const curSrc = fs.readFileSync(cur, "utf8");
+    for (const marker of ['kind: "workspace-quota"', 'level: "warning"',
+      'level: "critical"', "fileCount"]) {
+      assert.ok(curSrc.includes(marker), `现行 server 缺配额接线：${marker}`);
+    }
+    const strip = (list) => list.filter((a) => a.kind !== "workspace-quota")
+      .map((a) => [a.level, a.kind, a.agent, a.title, a.fingerprint]);
+    writeData(0);
+    const before = strip(computeAlerts().alerts);
+    assert.ok(before.length > 0, "夹具应触发既有告警供对照");
+    for (const n of [1009, 1600, 1900]) {
+      writeData(n);
+      assert.deepEqual(strip(computeAlerts().alerts), before,
+        `fileCount=${n} 时非配额告警被扰动`);
+    }
+    return;
+  }
   const base = await import(pathToFileURL(BASELINE).href);
   for (const n of [0, 1009, 1600, 1900]) {
     writeData(n);
-    const strip = (list) => list.filter((a) => a.kind !== "workspace-quota")
+    // v68 之后新增的告警种类（usage-line/usage-forecast 读现行
+    // usage.json）不在旧基线里，与 workspace-quota 一并排除后比对；
+    // 其余既有告警仍须逐项一致（2026-12-13 01:49 轮套件内定位）。
+    const NEW_KINDS = new Set(["workspace-quota", "usage-line", "usage-forecast"]);
+    const strip = (list) => list.filter((a) => !NEW_KINDS.has(a.kind))
       .map((a) => [a.level, a.kind, a.agent, a.title, a.fingerprint]);
     assert.deepEqual(strip(computeAlerts().alerts), strip(base.computeAlerts().alerts),
       `fileCount=${n} 时旧告警不一致`);

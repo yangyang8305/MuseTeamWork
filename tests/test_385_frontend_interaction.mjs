@@ -1,7 +1,9 @@
 // test_385_frontend_interaction.mjs — 任务 #385「v36 代码审查加全套测试」第 2 层：前端交互（真浏览器）。
 //
 // 用 /opt/meta-chromium/chrome headless + CDP 打开现网控制台，只读操作为主：
-//   1) 14 个 nav tab 逐个点开（#930 新增 changelog 更新日志页，#955 补入；#1024 现行版新增 files/terminal 两页，期望 12→14）：不断言具体文案，只断言页面不白屏且对应 pane 可见；
+//   1) 14 个 nav tab 逐个点开（#930 新增 changelog 更新日志页，#955 补入；
+//      #1037 补入 files 文件页与 terminal 终端页，现网导航已增至 14）：
+//      不断言具体文案，只断言页面不白屏且对应 pane 可见；
 //      量取前等 pane 数据回填就绪（waitPaneReady，#532 加固：首屏异步数据
 //      未到时骨架文本仅 43 字会偶发失败；断言 textLen > 50 本身未动）；
 //   2) 抽屉开关（点任务卡片/消息打开，再点关闭与 Esc 关闭）；
@@ -40,8 +42,10 @@ import path from "node:path";
 import { pickFreePort } from "./stub_ports.mjs";
 
 const CONSOLE_URL = process.env.CONSOLE_URL || "http://100.126.115.63:8380";
+// 与现网导航顺序一致（#1037：workspace 后新增 files、末尾新增 terminal）。
 const TABS = ["overview", "alerts", "audit", "board", "review", "inbox",
-  "project", "outputs", "workspace", "files", "usage", "diagnosis", "changelog", "terminal"]; // #1024 现行 v146 导航顺序
+  "project", "outputs", "workspace", "files", "usage", "diagnosis",
+  "changelog", "terminal"];
 const NAV_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 
@@ -400,7 +404,7 @@ async function main() {
     }
     const title = await cdp.evalJs(`document.title || ''`);
     const navCount = await cdp.evalJs(`document.querySelectorAll('.nav-item').length`);
-    if (navCount !== TABS.length) fail(`导航 tab 数量异常：期望 ${TABS.length}，实际 ${navCount}`); // #1024
+    if (navCount !== TABS.length) fail(`导航 tab 数量异常：期望 ${TABS.length}，实际 ${navCount}`);
     console.log(`控制台已加载：title=${JSON.stringify(title)}，导航 tab 数=${navCount}`);
 
     // --- 逐页切换 ---
@@ -474,11 +478,20 @@ async function main() {
     results.drawer = drawer;
 
     // --- 筛选 / 分页控件（只读 GET，不点写操作） ---
+    // #1037：两类已知无害的资源 404 不计入控件新增错误（仍保留在
+    // logErrors 汇总里如实列出）：favicon.ico 缺失；清理计划首选路径
+    // root-cleanup-plan-live.json 缺失时页面按设计回退次选路径。
+    // 两者由后台轮询异步触发，落在哪个控件窗口纯属时序，原先会把
+    // 无关控件随机判 FAIL。其它 log error 照常计数。
+    const benignLog = (e) => /\/favicon\.ico$/.test(e.url || "") ||
+      (/root-cleanup-plan-live\.json/.test(e.url || "") && /404/.test(e.text || ""));
+    const errCount = () => results.errors.length + results.pageErrors.length +
+      results.logErrors.filter((e) => !benignLog(e)).length;
     async function control(name, fn) {
-      const errBefore = results.errors.length + results.pageErrors.length + results.logErrors.length;
+      const errBefore = errCount();
       let detail = {};
       try { detail = await fn(); } catch (e) { detail = { error: e.message }; }
-      const newErrors = (results.errors.length + results.pageErrors.length + results.logErrors.length) - errBefore;
+      const newErrors = errCount() - errBefore;
       const ok = !detail.error && detail.exists !== false && newErrors === 0;
       results.controls.push({ name, ok, newErrors, ...detail });
       console.log(`控件 ${name}: ${ok ? "OK" : "FAIL"} 新增错误=${newErrors} ${JSON.stringify(detail)}`);

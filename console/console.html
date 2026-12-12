@@ -695,6 +695,18 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .empty-state--compact .empty-state__title{font-size:14px;margin:0 0 4px}
 .empty-state--compact .empty-state__text{margin:0;font-size:13px}
 .empty-state--compact .empty-state__actions{margin-top:12px}
+/* #1036 错误状态统一模板：标记＋人话原因＋重试按钮。只用既有雾蓝灰/语义令牌
+   （--bad-bg/--bad-ink/--border/--surface-2），无深色遮罩、不新增色值；
+   行内块不遮挡正文，长原因 overflow-wrap 断行，390 宽不横向溢出。 */
+.error-state{display:flex;gap:12px;align-items:flex-start;max-width:100%;box-sizing:border-box;padding:14px 16px;margin:0 0 12px;border:1px solid var(--border);border-left:3px solid var(--bad);border-radius:var(--radius-ctl);background:var(--bad-bg);color:var(--text-1)}
+.error-state__icon{flex:0 0 32px;width:32px;height:32px;border-radius:50%;background:var(--surface-1);color:var(--bad-ink);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-weight:700;line-height:1}
+.error-state__body{flex:1 1 auto;min-width:0}
+.error-state__title{font-weight:600;margin:0 0 2px;overflow-wrap:anywhere}
+.error-state__reason{color:var(--text-2);margin:0;overflow-wrap:anywhere}
+.error-state__actions{flex:0 0 auto;display:flex;align-items:center}
+.error-state--compact{padding:10px 12px;margin-bottom:8px}
+.error-state--compact .error-state__icon{flex-basis:26px;width:26px;height:26px;font-size:13px}
+@media (max-width:560px){.error-state{flex-wrap:wrap}.error-state__body{flex:1 1 0}.error-state__actions{flex-basis:calc(100% - 44px);margin-left:44px}.error-state--compact .error-state__actions{flex-basis:calc(100% - 38px);margin-left:38px}}
 
 /* ---------- 窄屏：间距收一档，层级不丢 ---------- */
 @media (max-width:720px){
@@ -893,6 +905,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 
         <div class="page is-skel-loading is-active" data-pane="overview" aria-busy="true">
           <div class="skel" data-skel="overview" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel skel-exc"><span class="skel-bar " style="width:58%"></span></section><span class="skel-bar skel-line" style="width:72%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:56%"></span><div class="skel-kpis"><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div></div><div class="skel-grid-ov"><section class="skel-panel"><span class="skel-bar skel-title"></span><div class=skel-members><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div></div></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:85%"></span><span class="skel-bar skel-line" style="width:70%"></span><span class="skel-bar skel-line" style="width:60%"></span><span class="skel-bar skel-line" style="width:75%"></span></section></div><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:50%"></span></section></div>
+                    <div id="ov-error"></div>
                     <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
           <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
           <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
@@ -975,6 +988,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
                 <span class="text-dim" id="bd-bulk-msg"></span>
               </div>
               <div id="bd-bulk-results" style="display:none"></div>
+              <div id="board-error"></div>
               <div class="board-grid">
                 <div class="board-column"><h3 class="board-column__title" id="h-q">排队<span class="board-column__count"></span></h3><div id="col-q">—</div></div>
                 <div class="board-column"><h3 class="board-column__title" id="h-c">进行中<span class="board-column__count"></span></h3><div id="col-c">—</div></div>
@@ -1327,6 +1341,60 @@ function emptyStateHtml(opts){
     (o.text ? '<p class="empty-state__text">' + esc(o.text) + '</p>' : '') +
     (actions ? '<div class="empty-state__actions">' + actions + '</div>' : '') +
     '</div>';
+}
+/* #1036 错误状态统一模板：标记＋一句人话原因＋重试按钮。
+   数据加载失败（接口非 200、网络断开、解析失败）统一走 showErrorState /
+   errorStateHtml，不再各页散写「读取失败：…」纯文本。重试按钮经全局委托
+   调用注册的对应页加载函数真正重新加载（不是刷新整页）；retryKey 稳定
+   复用同一注册槽，重复渲染不堆积。空状态（#963）与骨架屏（#1033）不变：
+   本模板只在失败时出现，成功/为空不触发。所有插值走 esc() 防注入。 */
+const errorRetryHandlers = new Map();
+let errorRetrySeq = 0;
+function errorReasonText(error, fallback){
+  const msg = String((error && error.message) || error || '').trim();
+  if (/failed to fetch|network|load failed|fetch failed/i.test(msg))
+    return '连接不上控制台服务，可能是服务未启动或网络中断。检查连接后点「重试」。' + (msg ? '（' + msg + '）' : '');
+  if ((error && error.name === 'SyntaxError') || /unexpected token|not valid json|json/i.test(msg))
+    return '服务返回的数据无法解析，可能是服务正在重启或返回了异常内容。稍后点「重试」。' + (msg ? '（' + msg + '）' : '');
+  return msg || fallback || '请求没有成功，稍后点「重试」再试。';
+}
+function errorStateHtml(opts){
+  const o = opts || {};
+  let retryBtn = '';
+  if (typeof o.retry === 'function') {
+    const key = o.retryKey || ('err-' + (++errorRetrySeq));
+    errorRetryHandlers.set(key, o.retry);
+    retryBtn = '<div class="error-state__actions"><button type="button" class="btn btn--small" data-error-retry="' +
+      esc(key) + '">' + esc(o.retryLabel || '重试') + '</button></div>';
+  }
+  return '<div class="error-state' + (o.compact ? ' error-state--compact' : '') + '" role="alert">' +
+    '<div class="error-state__icon" aria-hidden="true">!</div>' +
+    '<div class="error-state__body"><p class="error-state__title">' + esc(o.title || '数据没加载出来') + '</p>' +
+    '<p class="error-state__reason">' + esc(o.reason || errorReasonText(o.error)) + '</p></div>' +
+    retryBtn + '</div>';
+}
+function showErrorState(target, opts){
+  const el = typeof target === 'string' ? $(target) : target;
+  if (!el) return false;
+  el.innerHTML = errorStateHtml(opts);
+  return true;
+}
+function clearErrorState(target){
+  const el = typeof target === 'string' ? $(target) : target;
+  if (el) el.innerHTML = '';
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('click', async (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-error-retry]') : null;
+    if (!btn || btn.disabled) return;
+    const handler = errorRetryHandlers.get(btn.dataset.errorRetry);
+    if (!handler) return;
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = '重试中…';
+    try { await handler(); }
+    catch (e) { /* 加载函数自身会重新渲染错误状态 */ }
+    finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = label; } }
+  });
 }
 /* #850 搜索关键词高亮：大小写不敏感、多处命中全标、空关键词不高亮（与 esc 逐字一致）；
    用 indexOf 字面匹配不用正则，关键词含正则特殊字符不报错；每段先 esc 再拼 <mark>，转义不被破坏、防注入。 */
@@ -2277,7 +2345,7 @@ async function loadMemberDetail(name, quiet){
     renderMemberDetail(d, prof, soul);
   } catch (e) {
     if (detailMember !== name) return;
-    if (!quiet) box.innerHTML = '读取失败：' + esc(e.message);
+    if (!quiet) showErrorState(box, { title: '成员详情没加载出来', error: e, retry: () => loadMemberDetail(name, false), retryKey: 'member-detail' });
   }
 }
 function accountInfoHtml(m, prof){
@@ -2657,11 +2725,11 @@ async function loadBoardSearch(){
 }
 function applyBoardFilter(){
   boardVisibleLimit = BOARD_INCREMENTAL_STEP; // 筛选/搜索变化：增量状态重置回首屏
-  if (boardFiltered()) loadBoardSearch().catch(() => { $('board-counts').textContent = '搜索失败'; });
+  if (boardFiltered()) loadBoardSearch().catch(e => { $('board-counts').textContent = '搜索失败'; showErrorState('board-error', { title: '看板搜索没加载出来', error: e, retry: () => loadBoardSearch(), retryKey: 'board-search', compact: true }); });
   else { boardResults = null; renderBoard(); }
 }
 async function refreshBoard(){
-  if (boardFiltered()) { try { await loadBoardSearch(); } catch (e) { renderBoard(); } }
+  if (boardFiltered()) { try { await loadBoardSearch(); clearErrorState('board-error'); } catch (e) { renderBoard(); showErrorState('board-error', { title: '看板搜索没加载出来', error: e, retry: () => refreshBoard(), retryKey: 'board-search', compact: true }); } }
   else { boardResults = null; renderBoard(); }
 }
 function boardMeta(t){
@@ -2923,7 +2991,7 @@ async function showTask(id){
       closeDrawer();
       switchTab('board');
       showDeepLinkNotice('任务 #' + id + ' 不存在/无法识别，已回任务看板。');
-    } else { $('drawer-body').innerHTML = '读取失败：' + esc(e.message); }
+    } else { showErrorState($('drawer-body'), { title: '任务详情没加载出来', error: e, retry: () => showTask(id), retryKey: 'task-detail' }); }
   }
 }
 
@@ -2994,8 +3062,7 @@ async function loadAutoReassign(){
     if (my !== autoReassignReq) return;
     if (autoReassign === null) {
       renderAutoReassign();
-      const m = $('ar-msg');
-      if (m) { m.classList.add('text-err'); m.textContent = '自动改派状态读取失败：' + e.message; }
+      showErrorState('ar-history', { title: '自动改派状态没加载出来', error: e, retry: () => loadAutoReassign(), retryKey: 'auto-reassign', compact: true });
     }
   }
 }
@@ -3323,7 +3390,7 @@ async function refreshInbox(){
       mergeInbox(await fetchInboxFirst());
     }
     renderInbox();
-  } catch (e) { $('inbox').innerHTML = '<span class="text-dim">对话读取失败：' + esc(e.message) + '</span>'; }
+  } catch (e) { showErrorState('inbox', { title: '对话没加载出来', error: e, retry: () => refreshInbox(), retryKey: 'inbox' }); }
 }
 function renderInbox(){
   const view = inboxView();
@@ -3484,7 +3551,7 @@ async function fetchChannels(){
     renderChannelList();
     if (msg) msg.textContent = chChannels.length ? '' : '暂无频道';
   } catch (e) {
-    $('ch-list').innerHTML = '<span class="text-dim">频道列表读取失败：' + esc(e.message) + '</span>';
+    showErrorState('ch-list', { title: '频道列表没加载出来', error: e, retry: () => fetchChannels(), retryKey: 'channels', compact: true });
     if (msg) msg.textContent = '';
   }
 }
@@ -3724,7 +3791,7 @@ async function loadWs(){
     wsEtag = r.headers.get('ETag');
     wsEtagKey = etagKey;
     renderWs();
-  } catch (e) { $('wslist').textContent = '读取失败：' + e.message; }
+  } catch (e) { showErrorState('wslist', { title: '共享工作区列表没加载出来', error: e, retry: () => loadWs(), retryKey: 'ws-list' }); }
 }
 let wsSearchResults = null;
 let wsSearchQ = '';
@@ -3765,7 +3832,7 @@ async function runWsSearch(){
     wsSearchResults = null;
     const box = $('ws-search-results');
     box.style.display = 'block';
-    box.innerHTML = '<span class="text-dim">搜索失败：' + esc(e.message) + '</span>';
+    showErrorState(box, { title: '文件搜索没加载出来', error: e, retry: () => runWsSearch(), retryKey: 'ws-search', compact: true });
     $('ws-search-msg').textContent = '';
   }
 }
@@ -3900,7 +3967,7 @@ async function showWsVersions(rel, name, restoredName){
       `<div class="version-row"><span>${esc(v.name)} <span class="text-dim">${v.size != null ? v.size + ' 字节' : ''} · ${v.mtime ? jst(v.mtime) : ''}</span>${v.name === restoredName ? ' <span class="text-ok">已恢复</span>' : ''}</span><button class="btn btn--small" data-restore="${esc(v.name)}">取回</button></div>`
     ).join('');
     $('drawer-body').querySelectorAll('[data-restore]').forEach(b => b.onclick = () => restoreWsVersion(rel, name, b.dataset.restore));
-  } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">版本读取失败：' + esc(e.message) + '</span>'; }
+  } catch (e) { showErrorState($('drawer-body'), { title: '版本列表没加载出来', error: e, retry: () => showWsVersions(rel, name, restoredName), retryKey: 'ws-versions' }); }
 }
 async function restoreWsVersion(rel, name, versionName){
   if (!dangerConfirm({ action: '取回旧版本', title: rel + '（版本 ' + versionName + '）',
@@ -4094,7 +4161,7 @@ function renderFmList(){
   }
   if (fmError) {
     const s = fmStateText('error');
-    box.innerHTML = emptyStateHtml({ compact: true, icon: '!', title: s.title, text: s.text + '（' + fmError + '）' });
+    box.innerHTML = errorStateHtml({ compact: true, title: s.title, reason: s.text + '（' + fmError + '）', retry: () => loadFm(), retryKey: 'fm-list' });
     if (count) count.textContent = '';
     return;
   }
@@ -4269,7 +4336,7 @@ async function loadWsTrash(){
   } catch (e) {
     wsTrash = null;
     if (msg) msg.textContent = '';
-    $('ws-trash-list').innerHTML = '<span class="text-err">回收站读取失败：' + esc(e.message) + '</span>';
+    showErrorState('ws-trash-list', { title: '回收站没加载出来', error: e, retry: () => loadWsTrash(), retryKey: 'ws-trash', compact: true });
   }
 }
 async function restoreWsTrash(path){
@@ -4403,7 +4470,7 @@ async function loadWsUsage(){
     renderWsUsage();
   } catch (e) {
     if (my !== wsUsageReq) return;
-    if (!wsUsageData) { const box = $('ws-usage'); if (box) box.innerHTML = '读取失败：' + esc(e.message); }
+    if (!wsUsageData) { const box = $('ws-usage'); if (box) showErrorState(box, { title: '工作区用量没加载出来', error: e, retry: () => loadWsUsage(), retryKey: 'ws-usage', compact: true }); }
   }
 }
 function renderWsCleanDir(){
@@ -4720,7 +4787,7 @@ async function loadProjects(){
     const cur = sel.value;
     sel.innerHTML = '<option value="">— 选择项目 —</option>' + list.map(p => `<option value="${esc(p.name)}">${esc(p.name)}（${p.files} 个文件，图片 ${p.images} / 视频 ${p.videos} / 文档 ${p.docs}）</option>`).join('');
     sel.value = cur;
-  } catch (e) { $('project').textContent = '项目列表读取失败：' + e.message; }
+  } catch (e) { showErrorState('project', { title: '项目列表没加载出来', error: e, retry: () => loadProjects(), retryKey: 'projects' }); }
 }
 async function loadProject(name){
   if (!name) {
@@ -4741,7 +4808,7 @@ async function loadProject(name){
       <h3 class="sub-title">相关消息（${p.messages.length}）</h3>${msgHtml}`;
     $('project').querySelectorAll('[data-file]').forEach(el => el.onclick = () => preview(el.dataset.file, el.dataset.name));
     $('project').querySelectorAll('.task-card[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
-  } catch (e) { $('project').innerHTML = '读取失败：' + esc(e.message); }
+  } catch (e) { showErrorState('project', { title: '项目详情没加载出来', error: e, retry: () => loadProject(name), retryKey: 'project' }); }
 }
 const OUTPUT_SHOW_STEP = 60;
 let outputsList = null;
@@ -4771,7 +4838,7 @@ async function loadOutputs(){
     outputsList = await r.json();
     outputsShown = OUTPUT_SHOW_STEP;
     renderOutputs();
-  } catch (e) { $('outputs').textContent = '读取失败：' + e.message; }
+  } catch (e) { showErrorState('outputs', { title: '产出库没加载出来', error: e, retry: () => loadOutputs(), retryKey: 'outputs' }); }
 }
 
 /* ---------- 待审区 ---------- */
@@ -4865,7 +4932,7 @@ async function loadGate(){
     const r = await apiFetch('/api/gate');
     gateData = await r.json();
     renderGate();
-  } catch (e) { $('review-gate').textContent = '读取失败：' + e.message; }
+  } catch (e) { showErrorState('review-gate', { title: '待放行列表没加载出来', error: e, retry: () => loadGate(), retryKey: 'gate', compact: true }); }
 }
 async function releaseGate(id){
   if (!dangerConfirm({ action: '放行', id, title: taskTitleById(id),
@@ -4997,7 +5064,7 @@ async function loadReview(keepPage){
     if (!keepPage) reviewPage = 0;
     renderReview();
     renderExceptionZone();
-  } catch (e) { $('review-pending').textContent = '读取失败：' + e.message; }
+  } catch (e) { showErrorState('review-pending', { title: '待审列表没加载出来', error: e, retry: () => loadReview(false), retryKey: 'review' }); }
 }
 $('rv-prev').onclick = () => { reviewPage--; renderReview(); };
 $('rv-next').onclick = () => { reviewPage++; renderReview(); };
@@ -5050,6 +5117,7 @@ if (typeof MutationObserver !== 'undefined') {
 async function loadAlerts(){
   try {
     const r = await apiFetch('/api/alerts');
+    if (!r.ok) throw new Error('告警读取失败（' + r.status + '）');
     const a = await r.json();
     currentAlerts = a.alerts || [];
     const cnt = $('alert-count');
@@ -5057,7 +5125,7 @@ async function loadAlerts(){
     renderAlertbar();
     renderOvAlerts();
     renderExceptionZone();
-  } catch (e) { $('alertbar').innerHTML = ''; }
+  } catch (e) { $('alertbar').innerHTML = ''; showErrorState('alert-active', { title: '当前告警没加载出来', error: e, retry: () => loadAlerts(), retryKey: 'alerts', compact: true }); }
 }
 let ovAlertsOpen = false;
 /* #701：总览「当前告警」默认只留最高等级一条＋计数，其余折叠进「展开全部／收起」；
@@ -5756,7 +5824,7 @@ async function loadUsageSpike(){
     if (!r.ok) throw new Error('用量突增告警读取失败（' + r.status + '）');
     const d = await r.json();
     box.innerHTML = usageSpikeHtml(d.alerts || []);
-  } catch (e) { box.innerHTML = '<span class="text-dim">用量突增告警读取失败：' + esc(e.message) + '</span>'; }
+  } catch (e) { showErrorState(box, { title: '用量突增告警没加载出来', error: e, retry: () => loadUsageSpike(), retryKey: 'usage-spike', compact: true }); }
 }
 let alertHistory = null;
 let silences = null;
@@ -5856,7 +5924,7 @@ async function loadAlertHistory(){
     renderAlertHistory();
   } catch (e) {
     if (my !== histReq) return;
-    if (alertHistory === null) $('alert-history-list').innerHTML = '<span class="text-dim">告警历史读取失败：' + esc(e.message) + '</span>';
+    if (alertHistory === null) showErrorState('alert-history-list', { title: '告警历史没加载出来', error: e, retry: () => loadAlertHistory(), retryKey: 'alert-history', compact: true });
   }
 }
 function renderSilences(){
@@ -5878,7 +5946,7 @@ async function loadSilences(){
     renderSilences();
   } catch (e) {
     if (my !== silReq) return;
-    if (silences === null) $('sil-list').innerHTML = '<span class="text-dim">静默列表读取失败：' + esc(e.message) + '</span>';
+    if (silences === null) showErrorState('sil-list', { title: '静默列表没加载出来', error: e, retry: () => loadSilences(), retryKey: 'silences', compact: true });
   }
 }
 async function createSilence(){
@@ -5952,7 +6020,7 @@ async function loadAuditLog(){
       auditLog = Array.isArray(d.audit) ? d.audit : [];
       renderAuditLog();
     } catch (e) {
-      if (auditLog === null) $('audit-list').innerHTML = '<span class="text-dim">操作审计读取失败：' + esc(e.message) + '</span>';
+      if (auditLog === null) showErrorState('audit-list', { title: '操作审计没加载出来', error: e, retry: () => loadAuditLog(), retryKey: 'audit', compact: true });
     } finally { auditLoading = null; }
   })();
   return auditLoading;
@@ -6003,7 +6071,7 @@ async function loadDiagnosis(){
     renderDiagnosis();
   } catch (e) {
     if (my !== diagReq) return;
-    if (diagSnaps === null) $('diag-list').innerHTML = '<span class="text-dim">诊断快照读取失败：' + esc(e.message) + '</span>';
+    if (diagSnaps === null) showErrorState('diag-list', { title: '诊断快照没加载出来', error: e, retry: () => loadDiagnosis(), retryKey: 'diagnosis', compact: true });
   }
 }
 function renderDiagnosis(){
@@ -6048,7 +6116,7 @@ async function openDiagnosisSnapshot(file){
     if (!r.ok) throw new Error('快照读取失败（' + r.status + '）');
     const snap = JSON.parse(await r.text());
     $('drawer-body').innerHTML = diagSnapshotHtml(snap);
-  } catch (e) { $('drawer-body').innerHTML = '<span class="text-dim">快照读取失败：' + esc(e.message) + '</span>'; }
+  } catch (e) { showErrorState($('drawer-body'), { title: '诊断快照没加载出来', error: e, retry: () => openDiagnosisSnapshot(file), retryKey: 'diag-snapshot' }); }
 }
 $('diag-refresh').onclick = () => loadDiagnosis();
 
@@ -6144,8 +6212,7 @@ async function loadChangelog(){
   } catch (e) {
     if (my !== changelogReq) return;
     $('changelog-counts').textContent = '';
-    box.innerHTML = changelogEmptyHtml('更新日志加载失败',
-      String(e && e.message || e) + '。请确认控制台服务在运行，再点刷新重试。');
+    showErrorState(box, { title: '更新日志没加载出来', error: e, retry: () => loadChangelog(), retryKey: 'changelog' });
   }
 }
 if (typeof document !== 'undefined' && document.getElementById('changelog-refresh'))
@@ -6327,7 +6394,7 @@ async function loadTemplates(){
     renderTemplates();
   } catch (e) {
     if (my !== tplReq) return;
-    if (templates === null) $('tpl-list').innerHTML = '<span class="text-dim">模板列表读取失败：' + esc(e.message) + '</span>';
+    if (templates === null) showErrorState('tpl-list', { title: '任务模板没加载出来', error: e, retry: () => loadTemplates(), retryKey: 'templates', compact: true });
   }
 }
 function renderTemplates(){
@@ -6486,8 +6553,10 @@ setTimeout(clearFirstPaintSkeleton, 15000);
 async function refresh(){
   try {
     const r = await apiFetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
+    if (!r.ok) throw new Error('状态接口返回 ' + r.status);
     const keepDir = state ? state.wsCurrent : null;
     state = await r.json();
+    clearErrorState('ov-error'); clearErrorState('board-error');
     (state.agents || []).forEach(a => { avatarCache[a.name] = a.avatarUrl || null; });
     if (keepDir) state.wsCurrent = keepDir;
     $('ws').textContent = '已连接';
@@ -6501,7 +6570,9 @@ async function refresh(){
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
     loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
-  } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
+  } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message;
+    showErrorState('ov-error', { title: '总览数据没加载出来', error: e, retry: () => refresh(), retryKey: 'overview' });
+    showErrorState('board-error', { title: '任务看板数据没加载出来', error: e, retry: () => refresh(), retryKey: 'board', compact: true }); }
   finally { clearFirstPaintSkeleton(); }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {

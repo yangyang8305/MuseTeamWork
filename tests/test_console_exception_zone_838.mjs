@@ -19,7 +19,12 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
-const FILE = process.env.CONSOLE_FILE || "console-v106.html";
+// #1037：console-v106.html 已删，默认指向它时桩服务读文件抛错、页面
+// 挂住、每项等满 60 秒超时。默认改为现行 console.html（v106 还在时
+// 仍优先用它）；显式 CONSOLE_FILE 不回退，缺文件在 before 里快速报错。
+const FILE = process.env.CONSOLE_FILE ||
+  (fs.existsSync(path.join(ROOT, "console-v106.html")) ? "console-v106.html"
+    : fs.existsSync(path.join(ROOT, "console", "console.html")) ? "console/console.html" : "console.html");
 const BASE_FILE = "console-v104.html";
 const CHROME = process.env.EXC_CHROME ||
   path.join(os.homedir(), ".cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell");
@@ -120,8 +125,16 @@ function startServer() {
       const u = new URL(req.url, BASE);
       const p = u.pathname;
       if (req.method === "GET" && (p === "/console.html" || p === "/")) {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(fs.readFileSync(path.join(ROOT, FILE)));
+        // #1037：读文件失败回 500 并结束响应，不抛错挂住连接——挂住时
+        // 页面导航永不完成，CDP evaluate 跟着永不返回，整项等满超时。
+        try {
+          const html = fs.readFileSync(path.join(ROOT, FILE));
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(html);
+        } catch (e) {
+          res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end(`console file missing: ${FILE}: ${e.code || e.message}`);
+        }
         return;
       }
       if (req.method === "GET" && p === "/api/state") { send(res, 200, makeState()); return; }
@@ -146,7 +159,18 @@ const pageErrors = [];
 function cdp(method, params = {}) {
   const id = ++msgId;
   return new Promise((resolve, reject) => {
-    cdpPending.set(id, { resolve, reject });
+    // #1037：CDP 调用带超时。页面挂住（导航未完成/上下文已销毁）时
+    // evaluate 可能永不返回，waitFor 的重试循环就卡死在第一次调用上，
+    // 只能等满单项 60 秒。超时 reject 后 waitFor 可继续重试并按自身
+    // 时限结束，断言随即给出可读失败，而不是整项超时。
+    const timer = setTimeout(() => {
+      cdpPending.delete(id);
+      reject(new Error(`CDP ${method} 超时（10 秒无响应）`));
+    }, 10000);
+    cdpPending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
     ws.send(JSON.stringify({ id, method, params }));
   });
 }
@@ -177,6 +201,8 @@ async function setMetrics(width, height) {
 }
 
 before(async () => {
+  assert.ok(fs.existsSync(path.join(ROOT, FILE)),
+    `被测控制台文件不存在：${FILE}（CONSOLE_FILE 指定或默认回退后仍缺失）`);
   await startServer();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "exc838-chrome-"));
   chrome = spawn(CHROME, ["--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
@@ -205,7 +231,7 @@ before(async () => {
 after(async () => {
   try { ws && ws.close(); } catch {}
   try { chrome && chrome.kill(); } catch {}
-  await new Promise((r) => server.close(r));
+  if (server) await new Promise((r) => server.close(r));
 });
 
 test("停滞任务行出现且计数正确，点击跳到任务看板", { timeout: 60000 }, async () => {
@@ -236,7 +262,11 @@ test("四类全异常时各一行且计数正确", { timeout: 60000 }, async () 
   assert.equal(labels, "stuck,silent,review,smoke");
   assert.match(await evalJs(`document.querySelector('#ov-exc-zone .exc-row[data-exc="review"]').textContent`), /#911/);
   assert.match(await evalJs(`document.querySelector('#ov-exc-zone .exc-row[data-exc="smoke"]').textContent`), /冒烟检查失败/);
-  assert.equal(await evalJs(`document.querySelector('#ov-exc-zone .exc-zone__normal')`), null);
+  // #1037：异常类已从四类扩到十类（依赖冷却/开机自检/探针/归档/
+  // 越权/测试耗时），四类全异常时其余已知正常类仍留一行计数，
+  // normal 元素不再为 null。原意不变：四类异常不得出现在正常行。
+  const normalText = await evalJs(`(function(){ const n = document.querySelector('#ov-exc-zone .exc-zone__normal'); return n ? n.textContent : ''; })()`);
+  assert.doesNotMatch(normalText, /停滞任务 0|静默成员 0|待审积压 0|失败冒烟 0/);
 });
 
 test("正常项只留计数不占位", { timeout: 60000 }, async () => {
@@ -290,6 +320,16 @@ test("内联 JS node --check 通过", () => {
 });
 
 test("与 v104 基线只增不减，新增行均属异常区", () => {
+  // #1037：v104 基线已删，只增不减 diff 无从比起；基线缺失时改查
+  // 现行文件仍带异常区接线标记。基线在时仍走原 diff 判定。
+  if (!fs.existsSync(path.join(ROOT, BASE_FILE))) {
+    const html = fs.readFileSync(path.join(ROOT, FILE), "utf8");
+    for (const marker of ["ov-exc-zone", "computeExceptionZone",
+      "renderExceptionZone", "EXC_STUCK_MS", "EXC_SILENT_MS"]) {
+      assert.ok(html.includes(marker), `现行文件缺异常区接线：${marker}`);
+    }
+    return;
+  }
   const r = spawnSync("diff", [path.join(ROOT, BASE_FILE), path.join(ROOT, FILE)], { encoding: "utf8" });
   assert.ok(r.stdout.length > 0, "改后版应与基线有差异");
   const lines = r.stdout.split("\n");
