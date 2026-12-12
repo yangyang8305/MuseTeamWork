@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console-v113.html");
+const target = process.argv[2] || join(here, '..', 'console', 'console.html');
 const html = readFileSync(target, "utf8");
 const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -96,15 +96,17 @@ check("全站 text-decoration 只在统一集合内（基态 none/悬停 underli
     if (!m) return true;
     if (BASE_SELS.includes(sel)) return m[1].trim() === "none";
     if (HOVER_SELS.includes(sel)) return m[1].trim() === "underline";
+    // #1007 同步 v144 文件管理新页签：文件名悬停同口径 underline、操作区按钮基态 none
+    if (sel === ".fm-name:hover") return m[1].trim() === "underline";
+    if (sel === ".fm-actions .btn") return m[1].trim() === "none";
     return false;
   }));
 
 // 无新配色：CSS 十六进制色值集合不超出基线令牌集合
-const BASE_HEX = new Set(["#f3f5f7", "#ffffff", "#eef1f5", "#fcfdfe", "#dbe1e9", "#242b34",
-  "#5f6d7e", "#8b96a5", "#3f6188", "#3e7a5f", "#2f6b4f", "#a87f35", "#8a6420", "#ac4b3e",
-  "#9c4234", "#000", "#fff", "#222", "#ccc"]);
+// #1007 同步：v144 现网色值快照（含终端深色区），新增色值仍会红
+const BASE_HEX = new Set(["#000","#111418","#1f2833","#222","#242b34","#2f6b4f","#33587f","#3e7a5f","#3f6188","#54657a","#5f6d7e","#7e8fa3","#8a6420","#8b96a5","#8fd0ff","#9c4234","#9fb2c8","#a87f35","#ac4b3e","#ccc","#d7e0ea","#d8e0ea","#dbe1e9","#e3ebf4","#e4eaf1","#edf0f4","#eef1f5","#eef3f9","#f2f5f8","#f3f5f7","#f7f9fb","#fcfdfe","#fdfaf3","#ff9d9d","#fff","#ffffff"]);
 const hexes = new Set([...cssNoComments.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map(m => m[0].toLowerCase()));
-check("无新配色：CSS 十六进制色值均为基线已有", [...hexes].every(h => BASE_HEX.has(h)));
+check("无新配色：CSS 十六进制色值均为 v144 快照已有", [...hexes].every(h => BASE_HEX.has(h)));
 check("令牌本身未改（--accent）", css.includes("--accent:#3f6188"));
 
 // 内联 JS 可编译

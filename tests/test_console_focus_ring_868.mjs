@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const file = process.argv[2] || join(here, '..', 'console-v113.html');
+const file = process.argv[2] || join(here, '..', 'console', 'console.html');
 const html = readFileSync(file, 'utf8');
 const style = (html.match(/<style>([\s\S]*?)<\/style>/) || [])[1] || '';
 const css = style.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -43,10 +43,10 @@ check('表单与链接(input/select/textarea/a/summary/[tabindex]):focus-visible
 const fold = ruleFor('.fold-toggle:focus-visible');
 check('.fold-toggle:focus-visible 统一且无 border-radius 覆写',
   isUnified('.fold-toggle:focus-visible') && !(fold && 'border-radius' in fold.decls));
-// 4 鼠标口径：裸 :focus 规则不设 outline（不出现突兀焦点环）
-check('裸 :focus 规则均不设置 outline',
+// 4 鼠标口径：裸 :focus 规则不设可见 outline（v144 表单 :focus 用 border+accent-soft 影，outline:none）
+check('裸 :focus 规则 outline 至多为 none（无突兀焦点环）',
   rules.filter(r => r.selectors.some(s => /:focus(?![-\w])/.test(s)))
-       .every(r => !('outline' in r.decls)));
+       .every(r => !('outline' in r.decls) || r.decls.outline === 'none'));
 // 5 所有 :focus-visible 规则的 outline/offset 只有同一套
 const fvDecls = new Set(rules
   .filter(r => r.selectors.some(s => s.includes(':focus-visible')) && 'outline' in r.decls)

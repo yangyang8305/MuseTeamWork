@@ -486,7 +486,7 @@ canvas.chart{width:100%;display:block}
 }
 /* #12 看板三列独立滚动：各列在视口内自己滚动，底部不再左右失衡留白 */
 @media (min-width:1200px){
-  .board-column{max-height:calc(100dvh - 324px);overflow-y:auto;scrollbar-width:thin} /* #1000 页脚计数行占高，列高相应收 24px */
+  .board-column{max-height:calc(100dvh - 368px);overflow-y:auto;scrollbar-width:thin} /* #1000 页脚计数行占高，列高相应收 24px */
 }
 /* #13/#16 居中空态：图标 + 一句话 + 入口 */
 .empty-state{max-width:560px;margin:24px auto;padding:24px 24px;text-align:center}
@@ -657,6 +657,18 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .board-more{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
 .board-more__count{color:var(--text-2);font-size:var(--fs-note);font-variant-numeric:tabular-nums}
 .board-more .btn[hidden]{display:none}
+/* #1008 保存筛选视图与最近看过：单行横向滚动条带，不撑高页面；只用既有令牌 */
+.saved-views,.recent-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;margin:8px 0;padding-bottom:2px}
+.saved-views>* ,.recent-row>*{flex:none}
+.saved-views input[type="text"]{width:120px}
+.sv-chip{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:999px;background:var(--surface-1);overflow:hidden}
+.sv-chip.is-on{border-color:var(--accent)}
+.sv-chip button{border:0;background:transparent;color:var(--text-1);cursor:pointer;padding:2px 8px;font:inherit;font-size:var(--fs-note);white-space:nowrap}
+.sv-chip.is-on .sv-apply{color:var(--accent);font-weight:600}
+.sv-chip .sv-del{color:var(--text-3);padding:2px 6px 2px 0}
+.recent-row{margin:0 0 12px}
+.recent-item{border:1px solid var(--border);border-radius:999px;background:var(--surface-1);color:var(--text-1);cursor:pointer;padding:2px 10px;font:inherit;font-size:var(--fs-note);white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis}
+.recent-kind{color:var(--text-3);margin-right:4px}
 .task-card{border-color:var(--border-soft);border-radius:10px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 2px rgba(31,40,51,.04);transition:box-shadow .15s ease,border-color .15s ease,transform .15s ease}
 .task-card:hover{border-color:var(--accent);box-shadow:var(--shadow-hover);transform:translateY(-1px)}
 .task-card__title .t{font-weight:600;font-size:13.5px}
@@ -847,6 +859,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <div class="text-dim" id="ov-archive-trigger" style="margin:0;overflow-wrap:anywhere">归档触发判定读取中…</div>
           <div class="text-dim" id="ov-forbidden-attempts" style="margin:0 0 16px;overflow-wrap:anywhere">越权尝试读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
+          <div class="recent-row" id="ov-recent" aria-label="最近看过"><span class="text-dim">最近看过：</span><span class="text-dim">暂无</span></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
             <section class="panel"><h2 class="panel-title">当前告警</h2><div>当前 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条，详情只在告警页 <button class="link-button" id="alert-goto">去告警页 →</button></div></section>
@@ -855,6 +868,13 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         </div>
 
         <div class="page" data-pane="alerts">
+          <div class="toolbar">
+            <span class="text-dim">级别：</span><select id="alert-level-filter"><option value="">全部</option><option value="critical">严重</option><option value="warning">注意</option></select>
+            <span class="text-dim">状态：</span><select id="alert-state-filter"><option value="">全部</option><option value="open">未清除</option><option value="cleared">已清除</option></select>
+            <input type="search" id="alert-q" placeholder="搜类型 / 成员 / 任务号">
+            <span class="text-dim" id="alert-filter-count"></span>
+          </div>
+          <div class="saved-views" data-saved-views="alerts"></div>
           <div class="alerts-layout">
             <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
               <section class="panel"><h2 class="panel-title">当前告警（未清除）</h2><div id="alert-active">—</div></section>
@@ -878,7 +898,14 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         </div>
 
         <div class="page" data-pane="audit">
-          <section class="panel"><h2 class="panel-title">操作审计</h2><div id="audit-list">—</div></section>
+          <section class="panel"><h2 class="panel-title">操作审计</h2>
+            <div class="toolbar">
+              <span class="text-dim">类别：</span><select id="audit-kind-filter"><option value="">全部</option><option value="模板派发">模板派发</option><option value="评审决定">评审决定</option><option value="告警静默">告警静默</option><option value="其他操作">其他操作</option></select>
+              <input type="search" id="audit-q" placeholder="搜操作者 / 动作 / 对象 / 详情">
+              <span class="text-dim" id="audit-filter-count"></span>
+            </div>
+            <div class="saved-views" data-saved-views="audit"></div>
+            <div id="audit-list">—</div></section>
         </div>
 
         <div class="page" data-pane="board">
@@ -892,6 +919,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
                 <span class="spacer"></span>
                 <span class="text-dim">周报表（任务与用量汇总）在用量页导出：</span><button class="link-button" data-goto="usage">去用量页导出 →</button>
               </div>
+              <div class="saved-views" data-saved-views="board"></div>
               <div class="toolbar" id="bd-bulk-bar" style="display:none">
                 <span class="text-dim" id="bd-bulk-count"></span>
                 <button class="btn btn--small btn--danger" id="bd-bulk-cancel">批量取消</button>
@@ -1422,6 +1450,236 @@ function readSet(){ try { return new Set(JSON.parse(localStorage.getItem(READ_KE
 function markRead(id){ const s = readSet(); s.add(Number(id)); try { localStorage.setItem(READ_KEY, JSON.stringify([...s])); } catch {} }
 const urgencyOf = m => (m && m.urgency === 'urgent') ? 'urgent' : 'normal';
 const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge badge--bad">紧急</span>' : '';
+/* ---------- #1008 保存筛选视图与最近看过 ----------
+   看板/审计/告警的筛选组合可命名保存到 localStorage、一键套用、可删除，
+   并常显当前生效筛选；总览「最近看过」记最近 10 个任务/成员/文件，
+   打开即置首位，刷新后保留。纯逻辑在 saved-views-1008 标记内供测试提取。 */
+/* saved-views-1008:start */
+const SAVED_VIEWS_KEY = 'console-saved-views-v1';
+const RECENT_VIEWED_KEY = 'console-recent-viewed-v1';
+const SAVED_VIEW_PAGES = ['board', 'audit', 'alerts'];
+const SAVED_VIEW_MAX = 20;
+const RECENT_VIEWED_MAX = 10;
+function svCleanFilters(f){
+  const out = {};
+  if (f && typeof f === 'object') for (const k of Object.keys(f).sort()) {
+    const v = f[k];
+    if (typeof v === 'string' && v.trim() !== '') out[k] = v.trim();
+  }
+  return out;
+}
+function svNormalizeViews(raw){
+  const out = { board: [], audit: [], alerts: [] };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const page of SAVED_VIEW_PAGES) {
+    const list = Array.isArray(raw[page]) ? raw[page] : [];
+    const seen = new Set();
+    for (const v of list) {
+      const name = v && typeof v.name === 'string' ? v.name.trim().slice(0, 40) : '';
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out[page].push({ name, filters: svCleanFilters(v.filters) });
+      if (out[page].length >= SAVED_VIEW_MAX) break;
+    }
+  }
+  return out;
+}
+function svUpsert(raw, page, name, filters){
+  const views = svNormalizeViews(raw);
+  const nm = String(name == null ? '' : name).trim().slice(0, 40);
+  if (!SAVED_VIEW_PAGES.includes(page) || !nm) return views;
+  const list = views[page].filter(v => v.name !== nm);
+  list.push({ name: nm, filters: svCleanFilters(filters) });
+  views[page] = list.slice(-SAVED_VIEW_MAX);
+  return views;
+}
+function svRemove(raw, page, name){
+  const views = svNormalizeViews(raw);
+  if (SAVED_VIEW_PAGES.includes(page)) views[page] = views[page].filter(v => v.name !== name);
+  return views;
+}
+const SV_FILTER_LABELS = {
+  board: { agent: '成员', q: '关键词' },
+  audit: { kind: '类别', q: '关键词' },
+  alerts: { level: '级别', state: '状态', q: '关键词' },
+};
+const SV_VALUE_LABELS = { critical: '严重', warning: '注意', open: '未清除', cleared: '已清除' };
+function svDescribe(page, filters){
+  const f = svCleanFilters(filters);
+  const labels = SV_FILTER_LABELS[page] || {};
+  const keys = [...Object.keys(labels).filter(k => k in f), ...Object.keys(f).filter(k => !(k in labels))];
+  const parts = keys.map(k => (labels[k] || k) + '=' + (SV_VALUE_LABELS[f[k]] || f[k]));
+  return parts.length ? parts.join('，') : '无筛选';
+}
+function svMatchName(raw, page, filters){
+  const views = svNormalizeViews(raw);
+  const want = JSON.stringify(svCleanFilters(filters));
+  const hit = (views[page] || []).find(v => JSON.stringify(svCleanFilters(v.filters)) === want);
+  return hit ? hit.name : null;
+}
+function svAuditMatch(entry, filters, kindLabel){
+  const f = svCleanFilters(filters);
+  if (!entry) return false;
+  if (f.kind && kindLabel !== f.kind) return false;
+  if (f.q) {
+    const hay = [entry.actor, entry.action, entry.target, entry.detail, kindLabel]
+      .map(x => String(x || '')).join(' ').toLowerCase();
+    if (!hay.includes(f.q.toLowerCase())) return false;
+  }
+  return true;
+}
+function svAlertMatch(h, filters){
+  const f = svCleanFilters(filters);
+  if (!h) return false;
+  const level = h.level === 'critical' ? 'critical' : 'warning';
+  if (f.level && level !== f.level) return false;
+  if (f.state === 'open' && h.clearedAt) return false;
+  if (f.state === 'cleared' && !h.clearedAt) return false;
+  if (f.q) {
+    const hay = [h.kind, h.agent, h.taskId != null ? '#' + h.taskId : '']
+      .map(x => String(x || '')).join(' ').toLowerCase();
+    if (!hay.includes(f.q.toLowerCase())) return false;
+  }
+  return true;
+}
+function recentNormalize(raw){
+  const out = [], seen = new Set();
+  for (const it of (Array.isArray(raw) ? raw : [])) {
+    if (!it || !['task', 'member', 'file'].includes(it.kind)) continue;
+    const id = String(it.id == null ? '' : it.id);
+    const label = String(it.label == null ? '' : it.label).trim().slice(0, 120);
+    if (!id || !label || seen.has(it.kind + ':' + id)) continue;
+    seen.add(it.kind + ':' + id);
+    out.push({ kind: it.kind, id, label });
+    if (out.length >= RECENT_VIEWED_MAX) break;
+  }
+  return out;
+}
+function recentPush(list, item){
+  if (!item || !['task', 'member', 'file'].includes(item.kind)) return recentNormalize(list);
+  const id = String(item.id == null ? '' : item.id);
+  const label = String(item.label == null ? '' : item.label).trim().slice(0, 120);
+  if (!id || !label) return recentNormalize(list);
+  return recentNormalize([{ kind: item.kind, id, label }, ...recentNormalize(list)]);
+}
+/* saved-views-1008:end */
+let auditFilter = { kind: '', q: '' };
+let alertFilter = { level: '', state: '', q: '' };
+function svLoad(){
+  try { return svNormalizeViews(JSON.parse(localStorage.getItem(SAVED_VIEWS_KEY) || 'null')); }
+  catch { return svNormalizeViews(null); }
+}
+function svStore(views){
+  try { localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(svNormalizeViews(views))); } catch {}
+}
+function svCurrentFilters(page){
+  if (page === 'board') return svCleanFilters(boardFilter);
+  if (page === 'audit') return svCleanFilters(auditFilter);
+  if (page === 'alerts') return svCleanFilters(alertFilter);
+  return {};
+}
+function svApplyFilters(page, filters){
+  const f = svCleanFilters(filters);
+  if (page === 'board') {
+    boardFilter = { agent: f.agent || '', q: f.q || '' };
+    if ($('board-agent')) $('board-agent').value = boardFilter.agent;
+    if ($('board-q')) $('board-q').value = boardFilter.q;
+    applyBoardFilter();
+  } else if (page === 'audit') {
+    auditFilter = { kind: f.kind || '', q: f.q || '' };
+    if ($('audit-kind-filter')) $('audit-kind-filter').value = auditFilter.kind;
+    if ($('audit-q')) $('audit-q').value = auditFilter.q;
+    renderAuditLog();
+  } else if (page === 'alerts') {
+    alertFilter = { level: f.level || '', state: f.state || '', q: f.q || '' };
+    if ($('alert-level-filter')) $('alert-level-filter').value = alertFilter.level;
+    if ($('alert-state-filter')) $('alert-state-filter').value = alertFilter.state;
+    if ($('alert-q')) $('alert-q').value = alertFilter.q;
+    renderAlertHistory();
+  }
+  updateSavedCurrent(page);
+}
+function updateSavedCurrent(page){
+  const box = document.querySelector('[data-saved-views="' + page + '"]');
+  if (!box) return;
+  const cur = svCurrentFilters(page);
+  const matched = svMatchName(svLoad(), page, cur);
+  const el = box.querySelector('.sv-current');
+  if (el) el.textContent = '当前筛选：' + svDescribe(page, cur) + (matched ? '（视图「' + matched + '」）' : '');
+  box.querySelectorAll('.sv-chip').forEach(chip => chip.classList.toggle('is-on', chip.dataset.svName === matched));
+}
+function renderSavedViews(page){
+  const box = document.querySelector('[data-saved-views="' + page + '"]');
+  if (!box) return;
+  const views = svLoad()[page] || [];
+  box.innerHTML = '<span class="text-dim sv-current"></span>' +
+    '<input type="text" class="sv-name" placeholder="视图名" maxlength="40" aria-label="视图名">' +
+    '<button type="button" class="btn btn--small sv-save">保存视图</button>' +
+    (views.length ? views.map(v =>
+      '<span class="sv-chip" data-sv-name="' + esc(v.name) + '">' +
+      '<button type="button" class="sv-apply" title="套用：' + esc(svDescribe(page, v.filters)) + '">' + esc(v.name) + '</button>' +
+      '<button type="button" class="sv-del" title="删除视图「' + esc(v.name) + '」" aria-label="删除视图「' + esc(v.name) + '」">×</button></span>').join('')
+      : '<span class="text-dim">暂无已保存视图</span>') +
+    '<span class="text-dim sv-msg" role="status" aria-live="polite"></span>';
+  box.querySelector('.sv-save').onclick = () => {
+    const input = box.querySelector('.sv-name');
+    const name = input.value.trim();
+    if (!name) { box.querySelector('.sv-msg').textContent = '请先填视图名'; input.focus(); return; }
+    svStore(svUpsert(svLoad(), page, name, svCurrentFilters(page)));
+    renderSavedViews(page);
+    const msg = box.querySelector('.sv-msg');
+    if (msg) msg.textContent = '已保存「' + name + '」';
+  };
+  box.querySelectorAll('.sv-chip').forEach(chip => {
+    const name = chip.dataset.svName;
+    chip.querySelector('.sv-apply').onclick = () => {
+      const view = (svLoad()[page] || []).find(v => v.name === name);
+      if (view) svApplyFilters(page, view.filters);
+    };
+    chip.querySelector('.sv-del').onclick = () => {
+      svStore(svRemove(svLoad(), page, name));
+      renderSavedViews(page);
+    };
+  });
+  updateSavedCurrent(page);
+}
+function recentLoad(){
+  try { return recentNormalize(JSON.parse(localStorage.getItem(RECENT_VIEWED_KEY) || '[]')); }
+  catch { return []; }
+}
+const RECENT_KIND_ZH = { task: '任务', member: '成员', file: '文件' };
+function renderRecent(){
+  const box = $('ov-recent');
+  if (!box) return;
+  const list = recentLoad();
+  box.innerHTML = '<span class="text-dim">最近看过：</span>' + (list.length
+    ? list.map((it, i) => '<button type="button" class="recent-item" data-recent="' + i + '" title="' + esc(it.label) + '"><span class="recent-kind">' + RECENT_KIND_ZH[it.kind] + '</span>' + esc(it.label) + '</button>').join('')
+    : '<span class="text-dim">暂无（打开任务/成员/文件后会出现在这里）</span>');
+  box.querySelectorAll('[data-recent]').forEach(el => el.onclick = () => {
+    const it = recentLoad()[Number(el.dataset.recent)];
+    if (!it) return;
+    if (it.kind === 'task') { switchTab('board'); showTask(it.id); }
+    else if (it.kind === 'member') openMemberDetail(it.id);
+    else { switchTab('workspace'); preview(it.id, it.id.split('/').pop()); }
+  });
+}
+function recordRecent(kind, id, label){
+  try { localStorage.setItem(RECENT_VIEWED_KEY, JSON.stringify(recentPush(recentLoad(), { kind, id, label }))); } catch {}
+  renderRecent();
+}
+function initSavedViewsRecent(){
+  for (const page of SAVED_VIEW_PAGES) renderSavedViews(page);
+  renderRecent();
+  const ak = $('audit-kind-filter'), aq = $('audit-q');
+  if (ak) ak.onchange = e => { auditFilter.kind = e.target.value; renderAuditLog(); updateSavedCurrent('audit'); };
+  if (aq) aq.addEventListener('input', e => { auditFilter.q = e.target.value.trim(); renderAuditLog(); updateSavedCurrent('audit'); });
+  const al = $('alert-level-filter'), as = $('alert-state-filter'), lq = $('alert-q');
+  const onAlert = () => { renderAlertHistory(); updateSavedCurrent('alerts'); };
+  if (al) al.onchange = e => { alertFilter.level = e.target.value; onAlert(); };
+  if (as) as.onchange = e => { alertFilter.state = e.target.value; onAlert(); };
+  if (lq) lq.addEventListener('input', e => { alertFilter.q = e.target.value.trim(); onAlert(); });
+}
+
 
 /* ---------- 导航 ---------- */
 const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'对话', project:'项目', outputs:'产出库', workspace:'共享工作区', files:'文件管理', terminal:'终端', usage:'用量与动态', diagnosis:'诊断快照', changelog:'更新日志', member:'成员详情' };
@@ -1836,6 +2094,7 @@ function fmtUptime(v){
   return (Number(v) * 100).toFixed(1) + '%';
 }
 async function openMemberDetail(name){
+  recordRecent('member', name, name);
   detailMember = name;
   switchTab('member');
   detailMember = name;
@@ -2489,6 +2748,7 @@ async function showTask(id){
     const r = await apiFetch('/api/task?id=' + encodeURIComponent(id));
     if (!r.ok) { const err = new Error('任务不存在'); err.status = r.status; throw err; }
     const t = await r.json();
+    recordRecent('task', t.id, '#' + t.id + ' ' + t.title);
     $('drawer-title').textContent = `#${t.id} ${t.title}`;
     const statusMap = { queued: '排队', claimed: '进行中', done: '已完成', cancelled: '已取消' };
     const rows = [
@@ -3551,6 +3811,7 @@ async function fetchPreviewFingerprint(url){
 }
 /* __PREVIEW_FP_898_END__ */
 function previewInto(box, relPath, name){
+  recordRecent('file', relPath, relPath);
   const ext = name.split('.').pop().toLowerCase();
   const url = '/api/ws/file?path=' + encodeURIComponent(relPath);
   const head = `<div class="text-dim">${esc(name)}</div>` + previewFingerprintPlaceholder(relPath);
@@ -5228,8 +5489,12 @@ function renderAlertHistory(){
   if (hc) hc.textContent = alertHistory.length;
   renderSilKindOptions();
   if (!alertHistory.length) { box.innerHTML = '<span class="text-dim">暂无告警历史</span>'; renderAlertExtras(); return; }
+  const shownHist = alertHistory.filter(h => svAlertMatch(h, alertFilter));
+  const lcnt = $('alert-filter-count');
+  if (lcnt) lcnt.textContent = '筛选出 ' + shownHist.length + ' / 共 ' + alertHistory.length + ' 条';
+  if (!shownHist.length) { box.innerHTML = '<span class="text-dim">当前筛选下无告警历史</span>'; renderAlertExtras(); return; }
   box.innerHTML = `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
-    alertHistory.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + fmtTs(h.clearedAt) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
+    shownHist.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + fmtTs(h.clearedAt) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
   renderAlertExtras();
 }
 function fmtDurMs(ms){
@@ -5243,10 +5508,11 @@ function fmtDurMs(ms){
 function renderAlertExtras(){
   const act = $('alert-active'), stats = $('alert-stats');
   if (!Array.isArray(alertHistory)) return;
-  const active = alertHistory.filter(h => !h.clearedAt);
+  const activeAll = alertHistory.filter(h => !h.clearedAt);
+  const active = activeAll.filter(h => svAlertMatch(h, alertFilter));
   if (act) act.innerHTML = active.length
     ? `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
-    : '<span class="text-dim">当前没有未清除的告警</span>';
+    : '<span class="text-dim">' + (activeAll.length ? '当前筛选下无未清除告警' : '当前没有未清除的告警') + '</span>';
   if (act) act.querySelectorAll('[data-alert-clear]').forEach(el => el.onclick = () => clearAlert(el.dataset.alertClear, el.dataset.alertLabel || ''));
   if (stats) {
     const byKind = {}, byAgent = {};
@@ -5255,7 +5521,7 @@ function renderAlertExtras(){
     const maxK = Math.max(1, ...Object.values(byKind));
     const rows = top(byKind, 8).map(([k, v]) => `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;font-size:14px"><span>${esc(k)}</span><span class="text-dim">${v} 条</span></div><div class="meter"><i style="width:${Math.round(v / maxK * 100)}%"></i></div></div>`).join('');
     const agRows = top(byAgent, 5).map(([k, v]) => `<div class="line-item"><strong>${esc(k)}</strong> <span class="text-dim">${v} 条</span></div>`).join('');
-    stats.innerHTML = `<div>历史共 <strong>${alertHistory.length}</strong> 条 · 未清除 <strong>${active.length}</strong> 条 · 已清除 <strong>${alertHistory.length - active.length}</strong> 条</div><h3 class="sub-title">按类型</h3>${rows}<h3 class="sub-title">按成员</h3>${agRows}`;
+    stats.innerHTML = `<div>历史共 <strong>${alertHistory.length}</strong> 条 · 未清除 <strong>${activeAll.length}</strong> 条 · 已清除 <strong>${alertHistory.length - activeAll.length}</strong> 条</div><h3 class="sub-title">按类型</h3>${rows}<h3 class="sub-title">按成员</h3>${agRows}`;
   }
 }
 /* 任务 #406：手动清除单条当前告警。按历史记录的 fingerprint 调
@@ -5371,8 +5637,12 @@ function renderAuditLog(){
   if (!box) return;
   if (auditLog === null) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
   if (!auditLog.length) { box.innerHTML = '<span class="text-dim">暂无操作审计记录</span>'; return; }
+  const shownAudit = auditLog.filter(e => svAuditMatch(e, auditFilter, auditKind(e.action)));
+  const acnt = $('audit-filter-count');
+  if (acnt) acnt.textContent = '筛选出 ' + shownAudit.length + ' / 共 ' + auditLog.length + ' 条';
+  if (!shownAudit.length) { box.innerHTML = '<span class="text-dim">当前筛选下无审计记录</span>'; return; }
   box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th>操作者</th><th>动作</th><th>对象</th><th>时间</th><th>详情</th></tr>` +
-    auditLog.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${timeHtml(e.at, {absolute:true})}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
+    shownAudit.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${timeHtml(e.at, {absolute:true})}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
 }
 // 任务 #398：审计加载单次飞行——刷新每 10 秒调一次，旧实现每次调用都
 // 递增 auditReq 并丢弃非最新一次调用的响应；/api/audit 一旦慢于 10 秒，
@@ -5932,11 +6202,11 @@ $('inbox-jump').onclick = () => jumpInboxToId();
 $('inbox-jump-id').addEventListener('keydown', e => { if (e.key === 'Enter') jumpInboxToId(); });
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
 $('board-more').onclick = () => { boardVisibleLimit += BOARD_INCREMENTAL_STEP; renderBoard(); };
-$('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
+$('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); updateSavedCurrent('board'); };
 let boardQTimer = null;
 $('board-q').addEventListener('input', e => {
   clearTimeout(boardQTimer);
-  boardQTimer = setTimeout(() => { boardFilter.q = e.target.value.trim(); applyBoardFilter(); }, 300);
+  boardQTimer = setTimeout(() => { boardFilter.q = e.target.value.trim(); applyBoardFilter(); updateSavedCurrent('board'); }, 300);
 });
 $('proj-sel').onchange = e => loadProject(e.target.value);
 document.querySelectorAll('#out-filters .chip').forEach(b => b.onclick = () => {
@@ -6027,6 +6297,7 @@ async function termRun(){
   termSyncCwd();
 })();
 
+initSavedViewsRecent();
 applyDeepLink();
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false); loadGate(); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();

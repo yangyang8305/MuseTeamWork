@@ -22,7 +22,8 @@ const check = (name, ok, extra = '') => {
 };
 
 // ---------- 静态检查 ----------
-const block = (html.match(/\/\* #984[\s\S]*?<\/style>/) || [''])[0];
+// #1007 修：块界止于下一任务注释（如 #997），不再吞入后续样式误报色值
+const block = (html.match(/\/\* #984[\s\S]*?(?=\/\* #\d+|<\/style>)/) || [''])[0];
 check('#984 总览压缩块存在且不新增色值（无 hex/rgba）',
   block.length > 0 && !/#[0-9a-f]{3,8}\b|rgba?\(/i.test(block.replace(/\/\*[\s\S]*?\*\//g, '')));
 check('探针/归档/越权三行与异常区 DOM 完整保留（不删信息行）',

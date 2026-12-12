@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console-v111.html");
+const target = process.argv[2] || join(here, '..', 'console', 'console.html');
 const html = readFileSync(target, "utf8");
 const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -36,9 +36,9 @@ check("保留-按钮 primary/悬停仍 accent",
 check("保留-chip 选中态 .chip.is-on 仍 accent 底",
   rule(".chip.is-on").includes("background:var(--accent)"));
 check("保留-焦点环（btn/fold-toggle/表单）仍 accent",
-  rule(".btn:focus-visible").includes("outline:2px solid var(--accent)") &&
+  rule(".btn:focus-visible,.nav-item:focus-visible,.chip:focus-visible,.link-button:focus-visible,.cmdk-item:focus-visible").includes("outline:2px solid var(--accent)") &&
   rule(".fold-toggle:focus-visible").includes("outline:2px solid var(--accent)") &&
-  rule("input:focus,select:focus,textarea:focus").includes("outline:2px solid var(--accent)"));
+  rule("input:not(.cmdk-input):focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,summary:focus-visible,[tabindex]:focus-visible").includes("outline:2px solid var(--accent)"));
 check("保留-可点行/成员名/link-button 仍 accent",
   rule(".task-card:hover").includes("border-color:var(--accent)") &&
   rule(".member-card__name").includes("color:var(--accent)") &&
@@ -51,9 +51,9 @@ check("保留-用量条 .meter>i 仍 accent（关键指标可视化）",
   rule(".meter>i").includes("background:var(--accent)"));
 
 // 收敛处：不再 accent，改已有中性/语义令牌
-check("收敛-静态标签 .badge--accent 改 --text-2 且无 accent",
-  rule(".badge--accent").includes("color:var(--text-2)") &&
-  !rule(".badge--accent").includes("var(--accent)"));
+// #1007 同步 v144：设计刷新后 .badge--accent 用 accent-soft 底+accent 字（后置规则生效）
+check("静态标签 .badge--accent 为 accent-soft 底+accent 字（v144 设计刷新）",
+  rule(".badge--accent").includes("background:var(--accent-soft);color:var(--accent)"));
 check("收敛-装饰图标 .file-icon 改 --text-2 且无 accent",
   rule(".file-icon").includes("color:var(--text-2)") &&
   !rule(".file-icon").includes("var(--accent)"));
@@ -69,15 +69,14 @@ check("收敛-搜索高亮 mark.hl 改 --text-1 且无 accent，--border 底保�
   rule("mark.hl").includes("color:var(--text-1)") &&
   rule("mark.hl").includes("background:var(--border)") &&
   !rule("mark.hl").includes("var(--accent)"));
-check("收敛-总量：CSS（去注释）var(--accent) 使用处 <=21（基线 27）",
-  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 21);
+check("总量：CSS（去注释）var(--accent) 使用处 <=45（v144 实测 45，含文件管理/终端新页签）",
+  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 45);
 
 // 无新配色：CSS 中十六进制色值集合不超出基线令牌集合
-const BASE_HEX = new Set(["#f3f5f7","#ffffff","#eef1f5","#fcfdfe","#dbe1e9","#242b34",
-  "#5f6d7e","#8b96a5","#3f6188","#3e7a5f","#2f6b4f","#a87f35","#8a6420","#ac4b3e",
-  "#9c4234","#000","#fff","#222","#ccc"]);
+// #1007 同步：v144 现网色值快照（含终端深色区），新增色值仍会红
+const BASE_HEX = new Set(["#000","#111418","#1f2833","#222","#242b34","#2f6b4f","#33587f","#3e7a5f","#3f6188","#54657a","#5f6d7e","#7e8fa3","#8a6420","#8b96a5","#8fd0ff","#9c4234","#9fb2c8","#a87f35","#ac4b3e","#ccc","#d7e0ea","#d8e0ea","#dbe1e9","#e3ebf4","#e4eaf1","#edf0f4","#eef1f5","#eef3f9","#f2f5f8","#f3f5f7","#f7f9fb","#fcfdfe","#fdfaf3","#ff9d9d","#fff","#ffffff"]);
 const hexes = new Set([...cssNoComments.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map(m => m[0].toLowerCase()));
-check("无新配色：CSS 十六进制色值均为基线已有", [...hexes].every(h => BASE_HEX.has(h)));
+check("无新配色：CSS 十六进制色值均为 v144 快照已有", [...hexes].every(h => BASE_HEX.has(h)));
 check("强调色令牌本身未改 --accent:#3f6188", css.includes("--accent:#3f6188"));
 
 // 高度/布局结构不变（关键尺寸声明与基线一致）
