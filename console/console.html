@@ -934,7 +934,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
       <header class="top-bar">
         <span class="top-bar-title" id="page-title">总览</span>
         <span class="top-bar-meta" id="top-meta"></span>
-        <span class="top-bar-right"><span id="clock"></span><button class="btn" id="refresh-btn">刷新</button> <button class="btn" id="auth-lock-btn" title="清除内存中的写令牌">未认证</button></span>
+        <span class="top-bar-right"><span id="clock"></span><button class="btn" id="refresh-btn">刷新</button> <button class="btn" id="auth-lock-btn" title="清除浏览器记住的写令牌">未认证</button></span>
       </header>
       <main class="content">
         <div id="alertbar"></div>
@@ -1274,7 +1274,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
               <button class="btn" id="term-clear">清屏</button>
               <span class="text-dim" id="term-msg"></span>
             </div>
-            <p class="text-dim" id="term-auth-hint" style="margin:0 0 8px">未认证：执行命令需写接口令牌，首次执行时会弹出令牌输入框（令牌只保存在当前页面内存中，关闭标签页即清除）。</p>
+            <p class="text-dim" id="term-auth-hint" style="margin:0 0 8px">未认证：执行命令需写接口令牌，首次执行时会弹出令牌输入框（输入后浏览器会记住，刷新不用重输；点右上角「已认证 · 锁定」可清除）。</p>
             <pre class="term-out" id="term-out" aria-label="终端输出">终端就绪。输入命令后回车执行；cd 切换目录（限 /home/radxa 内），上下键翻历史。</pre>
             <div class="term-row">
               <span class="term-prompt" id="term-prompt">/home/radxa $</span>
@@ -1303,13 +1303,13 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 <div id="auth-modal" class="auth-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
   <div class="auth-modal__box">
     <div class="auth-modal__title" id="auth-modal-title">写接口令牌</div>
-    <div class="auth-modal__msg" id="auth-modal-msg">请输入写接口令牌（会话内首次写操作）：</div>
+    <div class="auth-modal__msg" id="auth-modal-msg">请输入写接口令牌（首次输入后浏览器会记住）：</div>
     <input type="password" id="auth-token-input" autocomplete="off" placeholder="粘贴令牌">
     <div class="auth-modal__actions">
       <button class="btn btn--primary" id="auth-token-ok">确定</button>
       <button class="btn" id="auth-token-cancel">取消</button>
     </div>
-    <div class="auth-modal__hint">令牌只保存在当前页面内存中，关闭标签页即清除；不会写入文件或网址。</div>
+    <div class="auth-modal__hint">令牌会保存在本浏览器中，刷新页面不用重输；点「已认证 · 锁定」可清除。不会写入文件或网址。</div>
   </div>
 </div>
 <!-- #825 命令面板 Cmd+K -->
@@ -1452,12 +1452,32 @@ function hl(text, q){
 }
 /* __AUTH809_BEGIN__ */
 /* ---------- 写接口令牌鉴权（任务 #809，设计 design-804.md §2）----------
-   - 令牌只存内存变量 __consoleToken；不使用任何 Web Storage，不进 URL，不进静态文件。
+   - 令牌存浏览器 localStorage（键 fleet-console-write-token，#1052 主人决定：输一次就行），
+     页面加载时自动读回内存变量 __consoleToken，刷新不用重输；不进 URL，不进静态文件，
+     不进日志/报告。localStorage 不可用（隐私模式等）时退化为仅内存、会话内有效。
    - 全部写调用（POST/PATCH/DELETE 到 /api/）经 apiFetch 统一加 X-Console-Token 头；读接口（GET/HEAD）不加头、不走鉴权。
-   - 连续 3 次鉴权失败自动清除令牌并提示重输；401 时弹输入框重输并重试一次，不报错中断。
+   - 手动清除：点「已认证 · 锁定」同时清 localStorage，下次写操作重新弹框。
+   - 令牌错误（服务端 401/403）自动清掉 localStorage 旧令牌并弹框重输，新令牌只重试一次；
+     重试仍 401/403 则清掉新令牌返回响应，不拿错令牌反复重试、不循环弹框。
    - 未输入令牌时写按钮可点，apiFetch 先弹输入框；用户取消则返回 401 合成响应，不静默失败。 */
 const __nativeFetch = fetch;
-let __consoleToken = null;          /* 内存中的写令牌（null = 未认证）；页面刷新/关闭即丢失 */
+const __TOKEN_STORAGE_KEY = 'fleet-console-write-token';
+function __readStoredToken(){
+  try { const t = localStorage.getItem(__TOKEN_STORAGE_KEY); return t ? t : null; }
+  catch (e) { return null; }
+}
+function __storeToken(t){
+  try { localStorage.setItem(__TOKEN_STORAGE_KEY, t); } catch (e) { /* 存储不可用：退化为仅内存 */ }
+}
+function __clearStoredToken(){
+  try { localStorage.removeItem(__TOKEN_STORAGE_KEY); } catch (e) { /* 同上 */ }
+}
+function __setConsoleToken(t){
+  __consoleToken = t || null;
+  if (__consoleToken) __storeToken(__consoleToken); else __clearStoredToken();
+  updateLockButton();
+}
+let __consoleToken = __readStoredToken(); /* 页面加载自动读回浏览器记住的令牌（null = 未认证） */
 let __authFailCount = 0;            /* 连续鉴权失败次数 */
 let __tokenPromptPromise = null;    /* 进行中的输入框 Promise（防并发写操作重复弹窗） */
 let __tokenPromptResolve = null;
@@ -1467,11 +1487,11 @@ function updateLockButton(){
   const b = __authEl('auth-lock-btn');
   if (!b) return;
   b.textContent = isAuthed() ? '已认证 · 锁定' : '未认证';
-  b.title = isAuthed() ? '点击清除内存中的令牌' : '未输入写令牌，下次写操作会先弹出输入框';
+  b.title = isAuthed() ? '点击清除浏览器记住的令牌' : '未输入写令牌，下次写操作会先弹出输入框';
 }
 function lockConsole(){
-  __consoleToken = null; __authFailCount = 0; updateLockButton();
-  alert('已锁定：内存中的令牌已清除，下次写操作需重新输入令牌。');
+  __setConsoleToken(null); __authFailCount = 0; /* 同时清 localStorage */
+  alert('已锁定：浏览器记住的令牌已清除，下次写操作需重新输入令牌。');
 }
 function showTokenPrompt(msg){
   if (__tokenPromptPromise) return __tokenPromptPromise;
@@ -1499,16 +1519,18 @@ function __closeTokenPrompt(value){
 }
 async function ensureToken(msg){
   if (isAuthed()) return __consoleToken;
-  const t = await showTokenPrompt(msg || '请输入写接口令牌（会话内首次写操作）：');
+  const stored = __readStoredToken(); /* 其他标签页刚存入等情况：先读回，不弹框 */
+  if (stored) { __consoleToken = stored; updateLockButton(); return stored; }
+  const t = await showTokenPrompt(msg || '请输入写接口令牌（首次输入后浏览器会记住）：');
   /* 注意：此处不重置 __authFailCount——“连续失败”只看写接口是否连续回 401，
      成功写操作才清零（见 apiFetch）；否则 401 后重输会把计数清掉，3 次清除永不触发。 */
-  if (t) { __consoleToken = t; updateLockButton(); }
+  if (t) __setConsoleToken(t); /* 存入 localStorage，刷新后自动读回 */
   return t || null;
 }
 function noteAuthFailure(){
   __authFailCount++;
   if (__authFailCount >= 3) {
-    __consoleToken = null; __authFailCount = 0; updateLockButton();
+    __setConsoleToken(null); __authFailCount = 0;
     alert('令牌连续失败 3 次，已清除令牌，请重新输入。');
     return true;
   }
@@ -1521,21 +1543,24 @@ async function apiFetch(url, options){
   if (!isWrite || String(url).indexOf('/api/') !== 0) return __nativeFetch(url, options);
   let token = __consoleToken;
   if (!token) {
-    token = await ensureToken('请输入写接口令牌（会话内首次写操作）：');
+    token = await ensureToken('请输入写接口令牌（首次输入后浏览器会记住）：');
     if (!token) return new Response(JSON.stringify({ error: '未输入令牌' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
   }
   const headers = new Headers(options.headers || {});
   headers.set('X-Console-Token', token);
   let r = await __nativeFetch(url, Object.assign({}, options, { headers }));
-  if (r.status === 401) {
-    if (noteAuthFailure()) return r; /* 第 3 次失败已清除令牌，不再弹框 */
-    __consoleToken = null; updateLockButton(); /* 失败令牌作废，重输前先清除 */
+  if (r.status === 401 || r.status === 403) {
+    __authFailCount++;
+    __setConsoleToken(null); /* 错令牌作废：清内存+localStorage，重输前先清除 */
     const newToken = await ensureToken('令牌错误，请重新输入：');
     if (!newToken) return r;
     const h2 = new Headers(options.headers || {});
     h2.set('X-Console-Token', newToken);
     r = await __nativeFetch(url, Object.assign({}, options, { headers: h2 }));
-    if (r.status === 401) noteAuthFailure(); else __authFailCount = 0;
+    if (r.status === 401 || r.status === 403) {
+      __authFailCount++;
+      __setConsoleToken(null); /* 新令牌仍错：清掉不留存，不反复重试、不再弹框 */
+    } else __authFailCount = 0;
   } else {
     __authFailCount = 0;
   }
