@@ -752,7 +752,8 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
           <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
           <div class="text-dim" id="ov-probe-summary" style="margin:0;overflow-wrap:anywhere">探针汇总读取中…</div>
-          <div class="text-dim" id="ov-archive-trigger" style="margin:0 0 16px;overflow-wrap:anywhere">归档触发判定读取中…</div>
+          <div class="text-dim" id="ov-archive-trigger" style="margin:0;overflow-wrap:anywhere">归档触发判定读取中…</div>
+          <div class="text-dim" id="ov-forbidden-attempts" style="margin:0 0 16px;overflow-wrap:anywhere">越权尝试读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -4355,6 +4356,72 @@ async function loadArchiveTrigger(){
   renderExceptionZone();
 }
 
+/* #978 越权尝试总览行：数据只用现有 state.events（#976 中转三门
+   FORBIDDEN 拒绝时记 forbidden.attempt 事件，含 actor/at）。总览异常区
+   附近加一行：近 24 小时计数、累计计数、最近一次调用者与时间（JST，
+   沿用 fmtTimeAbs）；24 小时内有尝试时计入异常区计数（按近 24 小时
+   次数）并用现有错误色，0 次只显示计数不计异常。events 缺失/非数组
+   显示「未知」，畸形条目跳过，均不报错、不阻断总览。不新增接口。 */
+/* forbidden-overview-1049:start */
+const FORBIDDEN_ATTEMPT_TYPE = 'forbidden.attempt';
+const FORBIDDEN_ATTEMPT_WINDOW_MS = 24 * 3600 * 1000;
+function forbiddenAttemptEsc(v){
+  return String(v == null ? '' : v).replace(/[&<>"]/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function forbiddenAttemptModel(events, nowMs){
+  const unknown = { known: false, recent24h: null, total: null,
+    latestActor: null, latestAt: null, latestAtJst: null,
+    exception: false, exceptionCount: 0 };
+  if (!Array.isArray(events)) return unknown;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  let total = 0, recent24h = 0, latest = null;
+  for (const e of events) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+    if (e.type !== FORBIDDEN_ATTEMPT_TYPE) continue;
+    const ms = typeof e.at === 'number' ? e.at : Date.parse(e.at);
+    if (!Number.isFinite(ms)) continue;
+    total++;
+    if (now - ms >= 0 && now - ms <= FORBIDDEN_ATTEMPT_WINDOW_MS) recent24h++;
+    if (!latest || ms > latest.ms) {
+      latest = { ms, at: e.at,
+        actor: typeof e.actor === 'string' && e.actor ? e.actor : '未知' };
+    }
+  }
+  const abs = latest ? fmtTimeAbs(latest.ms) : '';
+  return { known: true, recent24h, total,
+    latestActor: latest ? latest.actor : null,
+    latestAt: latest ? latest.at : null,
+    latestAtJst: abs ? abs + ' JST' : null,
+    exception: recent24h > 0, exceptionCount: recent24h };
+}
+function forbiddenAttemptLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : forbiddenAttemptModel(model);
+  if (!m.known) return '越权尝试：未知';
+  let text = '越权尝试：近 24 小时 ' + m.recent24h + ' 次 · 累计 ' + m.total + ' 次';
+  if (m.total > 0) text += ' · 最近一次 ' + m.latestActor + '（' + m.latestAtJst + '）';
+  return text;
+}
+function forbiddenAttemptLineHtml(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : forbiddenAttemptModel(model);
+  if (!m.known) return '越权尝试：未知';
+  const recent = '近 24 小时 ' + m.recent24h + ' 次';
+  let html = '越权尝试：' + (m.exception
+    ? '<span class="text-err">' + recent + '</span>' : recent) +
+    ' · 累计 ' + m.total + ' 次';
+  if (m.total > 0) html += ' · 最近一次 ' + forbiddenAttemptEsc(m.latestActor) +
+    '（' + m.latestAtJst + '）';
+  return html;
+}
+/* forbidden-overview-1049:end */
+function renderForbiddenAttemptLine(){
+  const box = $('ov-forbidden-attempts');
+  if (box) box.innerHTML = forbiddenAttemptLineHtml(
+    forbiddenAttemptModel(state ? state.events : null));
+}
+
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
    口径（与服务端 v105 同源，只读现有接口，不新增接口）：
    - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
@@ -4373,6 +4440,7 @@ const EXC_CATS = [
   { key: 'bootTunnel', label: '开机自检', tab: 'workspace', badge: 'badge--bad' },
   { key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' },
   { key: 'archiveTrigger', label: '归档触发', tab: 'workspace', badge: 'badge--bad' },
+  { key: 'forbidden', label: '越权尝试', tab: 'audit', badge: 'badge--bad' },
 ];
 function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary, archiveTrigger){
   const now = Date.now();
@@ -4401,13 +4469,17 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel
   const atModel = typeof archiveTriggerModel === 'function' ? archiveTriggerModel(archiveTrigger)
     : { known: false, exception: false, exceptionCount: 0 };
   const atCount = atModel.exception ? atModel.exceptionCount : 0;
-  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount + atCount;
+  const fbModel = typeof forbiddenAttemptModel === 'function' ? forbiddenAttemptModel(s.events)
+    : { known: false, recent24h: null, total: null, exception: false, exceptionCount: 0 };
+  const fbCount = fbModel.exception ? fbModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount + atCount + fbCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
     depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
     bootTunnel: { count: btCount, items: btModel.known ? [btModel] : [], known: btModel.known, model: btModel },
     probeSummary: { count: psCount, items: psModel.known ? psModel.services.filter(s => s.overThreshold) : [], known: psModel.known, model: psModel },
     archiveTrigger: { count: atCount, items: atModel.exception ? [atModel] : [], known: atModel.known, model: atModel },
+    forbidden: { count: fbCount, items: fbModel.exception ? [fbModel] : [], known: fbModel.known, model: fbModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -4419,6 +4491,7 @@ function excDetail(key, item){
   if (key === 'bootTunnel') return item.items.length ? `FAIL${item.items[0].summary ? ' · ' + item.items[0].summary : ''}（判定 ${item.items[0].atJst}）` : `开机自检异常 ${n} 项`;
   if (key === 'probeSummary') return item.items.length ? item.items.map(s => `${s.name} p95 ${probeSummaryFmtMs(s.p95Ms)}ms · 抖动 ${probeSummaryFmtMs(s.jitterMs)}ms`).join('；') : `探针超阈 ${n} 项`;
   if (key === 'archiveTrigger') return item.items.length ? `建议触发归档 · 连续 warn 以上 ${item.items[0].consecutiveWarnOrAbove}/${item.items[0].requiredConsecutive} · 最近 level ${item.items[0].latestLevel == null ? 'null' : item.items[0].latestLevel}（判定 ${item.items[0].atJst}）` : `归档触发异常 ${n} 项`;
+  if (key === 'forbidden') return item.items.length ? `近 24 小时 ${item.items[0].recent24h} 次 · 累计 ${item.items[0].total} 次 · 最近 ${item.items[0].latestActor}（${item.items[0].latestAtJst}）` : `越权尝试 ${n} 次`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
 }
@@ -4431,7 +4504,7 @@ function renderExceptionZone(){
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known) && !(c.key === 'archiveTrigger' && !z.archiveTrigger.known));
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known) && !(c.key === 'archiveTrigger' && !z.archiveTrigger.known) && !(c.key === 'forbidden' && !z.forbidden.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -5176,6 +5249,7 @@ async function refresh(){
     $('dot').style.background = 'var(--ok)';
     $('clock').textContent = '更新于 ' + fmtTimeAbs(Date.now()).slice(11); // 顶栏时钟常显，白名单：当前时刻非时间戳条目
     renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
+    renderForbiddenAttemptLine();
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();

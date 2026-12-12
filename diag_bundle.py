@@ -32,6 +32,11 @@
                      与 sha256、verdict（pass/fail）；冒烟正文不进包，
                      只带字节数与 sha；无结果时该节标 unknown 并写明
                      原因类别，导出照常成功、不影响退出码（见下）
+  archive-trigger.json 最近一次归档触发判定（约定文件
+                     archive-trigger-latest.json）：decision、连续
+                     warn-or-above 次数 x/y、最近 level、判定时间；
+                     无判定/判定坏时 decision 标 unknown 并写明原因
+                     类别，导出照常成功、不影响退出码（见下）
 
 与控制台「诊断快照页」的区别：快照页在控制台里在线看；本包是离线文件，
 可带走、可附在工单里、可事后比对 manifest 的 sha256。
@@ -114,6 +119,26 @@ round_check2.txt 写明原因，包照常生成。
   字节数与 sha，冒烟正文不进包；已校验的 64 位 sha 原样保留
   （不被长串脱敏打码），其余字段照常过 redact_obj 脱敏。
 
+归档触发判定结果的取法（只读文件，不调用判定脚本、不改它）：
+  --archive-trigger-file <路径> 指向 archive_trigger_check.py 的
+  最近判定文件（对象字段口径仿控制台：at 判定时间 / decision
+  trigger|no-trigger|insufficient-history|unreadable-history /
+  consecutive_warn_or_above 连续 warn-or-above 次数 /
+  required_consecutive 触发所需连续次数 / latest_level
+  ok|warn|critical|null）。未给时自动探测约定文件名
+  archive-trigger-latest.json：先当前工作目录，再本脚本同目录，
+  存在才读（与 smoke 节取数方式一致）。显式给了就只认该路径，
+  不回退自动探测。文件缺失/不存在/JSON 坏/字段缺失或畸形
+  （decision 非四值、latest_level 非 ok/warn/critical/null、次数
+  非非负整数、at 不可解析）时 archive-trigger.json 标
+  status=unknown、decision=unknown 并写 reason_category
+  （missing / invalid_json / invalid_shape / unreadable /
+  forbidden_filename），manifest 的 archive_trigger_decision
+  同样为 unknown；这是可选节，不抛栈、不改变退出码口径
+  （不因此变 1）。包内只带白名单字段（decision、连续次数 x/y、
+  最近 level、判定时间），源文件其余字段（如 reason）不进包；
+  进包前与其它件同样过 redact_obj 脱敏，不新增令牌类内容。
+
 只用标准库。连不上现网时仍生成包，对应件写明不可达。
 
 退出码（三者可区分）：
@@ -132,6 +157,7 @@ round_check2.txt 写明原因，包照常生成。
         [--retention-result history-retention-latest.json]
         [--audit-scan audit-sensitive-latest.json]
         [--smoke-file smoke-latest.json]
+        [--archive-trigger-file archive-trigger-latest.json]
         [--bus-key-file F] [--bus-token-file F] [--fleet-ws-token-file F]
 
 凭证文件默认按 round_check2 口径找（环境变量优先）：
@@ -178,6 +204,7 @@ COOCCUR_LATEST_NAME = "anomaly-cooccur-latest.json"
 RETENTION_LATEST_NAME = "history-retention-latest.json"
 AUDIT_SCAN_LATEST_NAME = "audit-sensitive-latest.json"
 SMOKE_LATEST_NAME = "smoke-latest.json"
+ARCHIVE_TRIGGER_LATEST_NAME = "archive-trigger-latest.json"
 RETENTION_CATEGORIES = ("events", "alerts", "audit", "usage", "probe")
 FORBIDDEN_PATTERNS = ("*token*", "*secret*", "*.key")
 
@@ -257,6 +284,8 @@ class Config:
     audit_scan_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     smoke_path: str = None  # None = 自动探测 smoke-latest.json
     smoke_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
+    archive_trigger_path: str = None  # None = 自动探测 archive-trigger-latest.json
+    archive_trigger_auto_dirs: tuple = None  # None = (cwd, 本脚本同目录)；测试可注入
     bus_headers: dict = field(default_factory=dict)
     fleet_ws_headers: dict = field(default_factory=dict)
     credentials_available: dict = field(default_factory=dict)
@@ -976,6 +1005,125 @@ def _smoke_json_piece(obj, cfg):
     return text.encode("utf-8")
 
 
+def _archive_trigger_unknown(reason_category, source=None):
+    return {
+        "available": False, "status": "unknown",
+        "reason_category": reason_category, "source": source,
+        "decision": "unknown",
+        "consecutive_warn_or_above": None,
+        "required_consecutive": None,
+        "consecutive_display": None,
+        "latest_level": None, "at": None, "at_jst": None,
+        "summary": "归档触发判定未知（unknown，%s）" % reason_category,
+    }
+
+
+ARCHIVE_TRIGGER_DECISIONS = (
+    "trigger", "no-trigger", "insufficient-history",
+    "unreadable-history")
+ARCHIVE_TRIGGER_LEVELS = ("ok", "warn", "critical")
+
+
+def _archive_trigger_count(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            "archive-trigger %s 不是非负整数" % field_name)
+    return value
+
+
+def summarize_archive_trigger(data, source=None):
+    """archive-trigger-latest.json -> 包内 archive-trigger 节摘要。
+
+    字段口径仿控制台：at / decision（trigger / no-trigger /
+    insufficient-history / unreadable-history）/
+    consecutive_warn_or_above / required_consecutive（均为非负
+    整数）/ latest_level（ok / warn / critical / null）。任一
+    字段缺失或畸形、at 不可解析时抛 ValueError（标 invalid_shape
+    / unknown）。只带白名单字段进包，源文件其余字段不进包；
+    脱敏在 _json_piece 的 redact_obj 里做。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("archive-trigger JSON 不是对象")
+    for field_name in ("at", "decision", "consecutive_warn_or_above",
+                       "required_consecutive", "latest_level"):
+        if field_name not in data:
+            raise ValueError("archive-trigger 缺字段 %s" % field_name)
+    decision = data["decision"]
+    if decision not in ARCHIVE_TRIGGER_DECISIONS:
+        raise ValueError("archive-trigger decision 不是四值之一")
+    latest_level = data["latest_level"]
+    if latest_level is not None and latest_level not in (
+            ARCHIVE_TRIGGER_LEVELS):
+        raise ValueError(
+            "archive-trigger latest_level 不是 ok/warn/critical/null")
+    consecutive = _archive_trigger_count(
+        data["consecutive_warn_or_above"], "consecutive_warn_or_above")
+    required = _archive_trigger_count(
+        data["required_consecutive"], "required_consecutive")
+    at = data["at"]
+    if not isinstance(at, str) or not at.strip():
+        raise ValueError("archive-trigger at 不是非空字符串")
+    at = at.strip()
+    try:
+        datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("archive-trigger at 不可解析")
+    display = "%d/%d" % (consecutive, required)
+    return {
+        "available": True, "status": "ok", "reason_category": None,
+        "source": source,
+        "decision": decision,
+        "consecutive_warn_or_above": consecutive,
+        "required_consecutive": required,
+        "consecutive_display": display,
+        "latest_level": latest_level,
+        "at": _trunc(at, 80),
+        "at_jst": _jst_iso(at),
+        "summary": "归档触发判定：%s，连续 warn-or-above %s，"
+                   "最近 level %s，判定时间 %s"
+                   % (decision, display,
+                      latest_level if latest_level is not None else "null",
+                      _trunc(at, 80)),
+    }
+
+
+def load_archive_trigger(cfg):
+    """读最近一次归档触发判定；缺失/坏数据都返回 unknown 节，不抛。
+
+    返回 (obj, ok)。显式 --archive-trigger-file 只认该路径；未给
+    时在约定目录里探测 archive-trigger-latest.json（先 cwd 再
+    脚本同目录），存在才读。unknown 时 decision="unknown"。
+    """
+    path = cfg.archive_trigger_path
+    if not path:
+        dirs = cfg.archive_trigger_auto_dirs or (os.getcwd(), HERE)
+        for d in dirs:
+            cand = os.path.join(d, ARCHIVE_TRIGGER_LATEST_NAME)
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if not path:
+            return _archive_trigger_unknown("missing"), False
+    source = os.path.basename(str(path))
+    if is_forbidden_filename(path):
+        return _archive_trigger_unknown("forbidden_filename", source), False
+    if not os.path.isfile(path):
+        return _archive_trigger_unknown("missing", source), False
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return _archive_trigger_unknown("unreadable", source), False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _archive_trigger_unknown("invalid_json", source), False
+    try:
+        return summarize_archive_trigger(data, source=source), True
+    except ValueError:
+        return _archive_trigger_unknown("invalid_shape", source), False
+
+
 def build_bundle(out_path, transport, cfg, force=False, now=None):
     """生成诊断包。返回 (exit_code, manifest_dict)。
     参数错误抛 ParamError；部分取不到时包照常生成、exit_code=1。"""
@@ -1104,6 +1252,15 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
             "冒烟双向核对结果未知（%s），可选节，不影响退出码"
             % smoke["reason_category"]}
 
+    # 归档触发判定节（可选节：未知不影响退出码，不置 partial）
+    archive_trigger, archive_trigger_ok = load_archive_trigger(cfg)
+    pieces["archive-trigger.json"] = _json_piece(archive_trigger, cfg)
+    availability["archive-trigger.json"] = {
+        "ok": archive_trigger_ok,
+        "note": "" if archive_trigger_ok else
+            "归档触发判定未知（unknown，%s），可选节，不影响退出码"
+            % archive_trigger["reason_category"]}
+
     # manifest（自身条目 sha/bytes 为 null：自引用无法自哈希，注明原因）
     files = []
     for name in sorted(pieces):
@@ -1130,6 +1287,14 @@ def build_bundle(out_path, transport, cfg, force=False, now=None):
         "smoke_status": smoke["status"],
         "smoke_verdict": smoke["verdict"],
         "smoke_member": smoke["member"],
+        "archive_trigger_status": archive_trigger["status"],
+        "archive_trigger_decision": archive_trigger["decision"],
+        "archive_trigger_consecutive_warn_or_above":
+            archive_trigger["consecutive_warn_or_above"],
+        "archive_trigger_required_consecutive":
+            archive_trigger["required_consecutive"],
+        "archive_trigger_latest_level": archive_trigger["latest_level"],
+        "archive_trigger_at": archive_trigger["at"],
         "credentials_available": cfg.credentials_available,
         "availability": availability,
         "partial": partial,
@@ -1231,6 +1396,14 @@ def main(argv=None, transport=None):
                          "缺失/坏数据/sha 格式坏时包内该节标 unknown，"
                          "不影响退出码；包内只带字节数与 sha，"
                          "冒烟正文不进包）")
+    ap.add_argument("--archive-trigger-file", "--archive-trigger",
+                    dest="archive_trigger_file", default=None,
+                    help="归档触发判定约定文件路径（默认自动探测 "
+                         "archive-trigger-latest.json：先当前目录、"
+                         "再脚本同目录；缺失/坏数据/字段畸形时包内"
+                         "该节 decision 标 unknown，不影响退出码；"
+                         "包内只带 decision、连续次数 x/y、最近 "
+                         "level 与判定时间）")
     ap.add_argument("--bus-key-file", default=None)
     ap.add_argument("--bus-token-file", default=None)
     ap.add_argument("--fleet-ws-token-file", default=None)
@@ -1252,6 +1425,7 @@ def main(argv=None, transport=None):
         retention_path=args.retention_result,
         audit_scan_path=args.audit_scan,
         smoke_path=args.smoke_file,
+        archive_trigger_path=args.archive_trigger_file,
         bus_headers=bus_headers, fleet_ws_headers=fleet_headers,
         credentials_available=available, known_secrets=secrets)
     try:
