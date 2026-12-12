@@ -352,9 +352,11 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
   .file-row .file-size{order:4;flex:1 1 100%;min-width:0}
 }
 .file-row.is-new{background:var(--ok-bg)}
-/* #428 文件夹图标改内联 SVG；#861 图标为装饰、非可点，颜色收敛为中性 --text-2。 */
-.file-icon{display:inline-flex;vertical-align:-3px;color:var(--text-2)}
-.file-icon svg{width:15px;height:15px}
+/* #428 文件夹图标改内联 SVG；#1053 现行版已无黄色填充，图标为中性灰实心，
+   改为墨蓝主色调描边：颜色走 --accent（currentColor），尺寸 16px 与同行
+   文件图标对齐，不收缩挤压文件名；悬停/选中只靠行底色区分，不再变色。 */
+.file-icon{display:inline-flex;flex:none;vertical-align:-3px;color:var(--accent)}
+.file-icon svg{width:16px;height:16px;display:block}
 .new-tag{background:var(--ok-bg);color:var(--ok-ink);border-radius:999px;font-size:12px;padding:0 8px;line-height:20px;white-space:nowrap}
 /* #410 #17：项目页长文件名单行省略（title 给完整路径），元信息同行不碰撞 */
 .project-file-row .project-file-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3826,8 +3828,10 @@ $('ch-invite-all').onchange = () => { $('ch-new-invite').disabled = true; };
 $('ch-invite-some').onchange = () => { $('ch-new-invite').disabled = false; };
 
 /* ---------- 共享工作区 ---------- */
-/* #428 文件夹图标：黄色文件夹表情换成主色调（--accent 钢蓝）内联 SVG，颜色跟随主色调。 */
-const FOLDER_ICON = '<span class="file-icon"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.5 3.5a1 1 0 0 1 1-1h3.6l1.2 1.5h6.2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-12a1 1 0 0 1-1-1v-8.5z"/></svg></span>';
+/* #428/#1053 文件夹图标：主色调（--accent 墨蓝）描边内联 SVG，fill 无填充、
+   stroke=currentColor 跟随 .file-icon 颜色；共享工作区目录行、文件管理
+   目录树与文件列表目录行共用同一图标。 */
+const FOLDER_ICON = '<span class="file-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 12.8V4a1 1 0 0 1 1-1h3.4l1.3 1.6h5.7a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></svg></span>';
 function renderWs(){
   const parts = curDir ? curDir.split('/') : [];
   /* #852 翻页控件与总数放面包屑同行（右侧），不新增一行、不增页面高度。 */
@@ -3842,7 +3846,7 @@ function renderWs(){
   $('ws-refresh').onclick = () => loadWs();
   $('wslist').innerHTML = ((state && state.wsCurrent) || []).map(f => {
     const rel = curDir ? curDir + '/' + f.name : f.name;
-    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span>${FOLDER_ICON} ${esc(f.name)}</span></div>`;
+    if (f.type === 'dir') return `<div class="file-row" data-dir="${esc(rel)}"><span class="file-name" title="${esc(f.name)}">${FOLDER_ICON} ${esc(f.name)}</span></div>`;
     const isNew = rel === wsNewFile;
     return `<div class="file-row${isNew ? ' is-new' : ''}" data-file="${esc(rel)}" data-name="${esc(f.name)}"><span class="file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</span>${isNew ? '<span class="new-tag">新上传</span>' : ''}<span class="file-size">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span><button class="btn btn--small" data-versions="${esc(rel)}" data-name="${esc(f.name)}">版本</button></div>`;
   }).join('') || emptyStateHtml({ compact: true, icon: '▤', title: '这个目录是空的', text: '用上方上传按钮往当前目录放文件，或点子目录进入。' });
@@ -4219,7 +4223,7 @@ function renderFmTree(){
   const box = $('fm-tree'); if (!box) return;
   const rows = fmTreeRows(fmDirCache, fmDir);
   box.innerHTML = '<p class="fm-tree__title">目录</p>' + rows.map(r =>
-    `<button class="fm-tree-row${r.dir === fmDir ? ' is-active' : ''}" data-fm-dir="${esc(r.dir)}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.dir || '根目录')}">${r.dir === '' ? '▤' : FOLDER_ICON} ${esc(r.label)}</button>`).join('')
+    `<button class="fm-tree-row${r.dir === fmDir ? ' is-active' : ''}" data-fm-dir="${esc(r.dir)}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.dir || '根目录')}">${FOLDER_ICON} ${esc(r.label)}</button>`).join('')
     + (Object.keys(fmDirCache).length ? '' : '<span class="text-dim">读取中…</span>');
   box.querySelectorAll('[data-fm-dir]').forEach(el => el.onclick = () => { fmOffset = 0; loadFm(el.dataset.fmDir); });
 }

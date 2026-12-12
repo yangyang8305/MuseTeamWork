@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const htmlPath = process.env.CONSOLE_HTML || path.join(here, '..', 'console.html');
+const _cands = [path.join(here, '..', 'console', 'console.html'), path.join(here, '..', 'console.html')];
+const htmlPath = process.env.CONSOLE_HTML || _cands.find((p) => fs.existsSync(p)) || _cands[0];
 const html = fs.readFileSync(htmlPath, 'utf8');
 
 const KEY = 'fleet-console-write-token'; // key chosen for #1052, named in report

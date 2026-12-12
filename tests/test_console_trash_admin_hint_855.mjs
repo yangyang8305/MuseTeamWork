@@ -45,9 +45,9 @@ check("旧的直接彻底删除确认与成功文案已移除",
   !purgeFn.includes("后无法恢复，确定吗") && !purgeFn.includes("已彻底删除"));
 check("页面不含管理令牌头名/环境变量名（更无令牌值）",
   !html.includes("x-fleet-admin-token") && !html.includes("FLEET_WS_ADMIN_TOKEN"));
-check("不新增 localStorage 存令牌：localStorage 出现次数不超现行基线 9 且不与令牌相关", // #1024 现行版 7 处 + #1021 草稿 2 处
-  (html.match(/localStorage/g) || []).length <= 9 &&
-  !/localStorage[^\n]*(token|令牌|admin)/i.test(html));
+check("localStorage 存令牌只限写令牌键（#1052 主人定版浏览器记住），回收站不另存管理令牌",
+  html.includes("fleet-console-write-token") &&
+  !/localStorage[^\n]*(admin|trash)/i.test(html));
 check("恢复入口不受影响：仍 POST /api/ws/trash/restore",
   html.includes("apiFetch('/api/ws/trash/restore?path='") &&
   html.includes("data-trash-restore"));

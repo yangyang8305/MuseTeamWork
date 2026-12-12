@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const candidates = [join(here, '..', 'console.html'), join(here, '..', 'console-candidate.html')];
+const candidates = [join(here, '..', 'console', 'console.html'), join(here, '..', 'console.html'), join(here, '..', 'console-candidate.html')];
 const htmlPath = process.env.CONSOLE_HTML || candidates.find(p => existsSync(p)) || candidates[0];
 const html = readFileSync(htmlPath, 'utf8');
 const css = (html.match(/<style>([\s\S]*?)<\/style>/) || [])[1] || '';
