@@ -423,6 +423,12 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .form-lines label{display:block;margin-bottom:8px;font-size:14px;color:var(--text-2)}
 .form-lines input,.form-lines select{margin-left:8px}
 canvas.chart{width:100%;display:block}
+/* #1057 历史曲线图例：DOM 图例（非 canvas 内绘制），成员名+色块，窄屏换行不溢出 */
+.usage-chart-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 8px;font-size:12px;color:var(--text-2)}
+.usage-chart-legend__item{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.usage-chart-legend__swatch{flex:none;width:14px;height:3px;border-radius:2px}
+.usage-chart-legend__name{overflow-wrap:anywhere}
+.usage-chart-legend__item--nodata{opacity:.55}
 
 /* ---------- 抽屉 ---------- */
 .backdrop{position:fixed;inset:0;background:rgba(36,43,52,.28);display:none;z-index:40}
@@ -1242,7 +1248,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
               <div style="margin-top:8px"><button class="btn btn--danger" id="ws-clean-confirm" disabled>确认清理</button>
               <button class="btn" id="ws-clean-cancel">取消</button></div>
             </section>
-            <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
+            <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><div class="usage-chart-legend" id="usage-chart-legend" aria-label="历史曲线图例"></div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
           </div>
         </div>
 
@@ -4653,8 +4659,9 @@ $('ws-clean-confirm').onclick = () => submitWsCleanup();
 $('ws-clean-cancel').onclick = () => cancelWsCleanup();
 
 /* ---------- 用量历史曲线（纯 canvas） ---------- */
-const CHART_COLORS = { 'chovy': '#7a4a8c', 'worker-01': '#3f6188', 'worker-02': '#3e7a5f' };
-const CHART_FALLBACK = ['#a87f35', '#ac4b3e', '#3f6188'];
+const CHART_COLORS = { 'chovy': '#7a4a8c', 'worker-01': '#3f6188', 'worker-02': '#3e7a5f', 'worker-03': '#a87f35' };
+const CHART_FALLBACK = ['#ac4b3e', '#4a7a8c', '#6b7a3e', '#8c5a7a', '#5f6d7e', '#93705a'];
+const CHART_ROSTER = ['chovy', 'worker-01', 'worker-02'];
 function historySeries(h){
   const series = {};
   const push = (name, t, v) => {
@@ -4697,10 +4704,48 @@ function redrawUsageCharts(){
   }
 }
 window.addEventListener('resize', redrawUsageCharts);
-function colorFor(name, i){ return CHART_COLORS[name] || CHART_FALLBACK[i % CHART_FALLBACK.length]; }
+function chartColorsFor(names){
+  const map = {}, used = new Set();
+  for (const n of names) if (CHART_COLORS[n] && !used.has(CHART_COLORS[n])) { map[n] = CHART_COLORS[n]; used.add(map[n]); }
+  for (const n of names) {
+    if (map[n]) continue;
+    let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+    let c = CHART_FALLBACK[h % CHART_FALLBACK.length];
+    for (let k = 1; used.has(c) && k <= CHART_FALLBACK.length; k++) c = CHART_FALLBACK[(h + k) % CHART_FALLBACK.length];
+    map[n] = c; used.add(c);
+  }
+  return map;
+}
+function colorFor(name){ return chartColorsFor([name])[name]; }
+/* #1057 图例名册：已知成员 + state 成员（除 console 服务账号）+ 用量台账成员 +
+   曲线里出现的名字；某成员无采样点也留在图例里（标「无数据」），图例保持完整。 */
+function chartLegendNames(series){
+  const names = [];
+  const add = n => { if (n && n !== 'console' && !names.includes(n)) names.push(n); };
+  CHART_ROSTER.forEach(add);
+  if (typeof state !== 'undefined' && state) {
+    (state.agents || []).forEach(a => add(a && a.name));
+    ((state.usage && state.usage.members) || []).forEach(m => add(m && m.name));
+  }
+  Object.keys(series || {}).forEach(add);
+  return names;
+}
+function renderUsageChartLegend(series){
+  const box = $('usage-chart-legend');
+  if (!box) return;
+  const names = chartLegendNames(series);
+  const colors = chartColorsFor(names);
+  box.innerHTML = names.map(n => {
+    const has = !!(series && series[n] && series[n].length);
+    return `<span class="usage-chart-legend__item${has ? '' : ' usage-chart-legend__item--nodata'}">` +
+      `<span class="usage-chart-legend__swatch" style="background:${colors[n]}" aria-hidden="true"></span>` +
+      `<span class="usage-chart-legend__name">${esc(n)}${has ? '' : ' · 无数据'}</span></span>`;
+  }).join('');
+}
 function drawUsageChart(series, cvId, emptyText){
   const id = cvId || 'usage-chart';
   usageChartState[id] = { series, emptyText };
+  if (id === 'usage-chart') renderUsageChartLegend(series);
   const cv = $(id);
   if (!cv) return false;
   /* #932：标签页隐藏时 clientWidth 为 0，此时按 600 假宽绘制会在切回后
@@ -4738,24 +4783,16 @@ function drawUsageChart(series, cvId, emptyText){
     const t = t0 + (t1 - t0) * i / (ticks - 1);
     ctx.fillText(fmt(t), Math.min(Math.max(X(t) - 30, padL), W - padR - 70), H - 6);
   }
-  names.forEach((n, i) => {
+  const lineColors = chartColorsFor(chartLegendNames(series));
+  names.forEach((n) => {
     const pts = series[n];
-    ctx.strokeStyle = colorFor(n, i);
+    ctx.strokeStyle = lineColors[n];
     ctx.lineWidth = 2;
     ctx.beginPath();
     pts.forEach((pt, j) => { const x = X(pt.t), y = Y(pt.v); j ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.stroke();
-    ctx.fillStyle = colorFor(n, i);
+    ctx.fillStyle = lineColors[n];
     for (const pt of pts) { ctx.beginPath(); ctx.arc(X(pt.t), Y(pt.v), 2.5, 0, Math.PI * 2); ctx.fill(); }
-  });
-  let lx = padL;
-  ctx.font = '12px system-ui, sans-serif';
-  names.forEach((n, i) => {
-    ctx.fillStyle = colorFor(n, i);
-    ctx.fillRect(lx, padT - 2, 10, 3);
-    ctx.fillStyle = '#242b34';
-    ctx.fillText(n, lx + 14, padT + 4);
-    lx += 14 + ctx.measureText(n).width + 18;
   });
   return true;
 }
@@ -4797,6 +4834,7 @@ async function loadUsageHistory(){
       /* #932：note 在面板内，整面板 display:none 会连空状态文案一起藏掉；
          改为面板保持可见、只藏画布，空状态明确可见。 */
       $('usage-chart-note').textContent = '暂无历史数据（usage.json 尚无 history 数组）';
+      renderUsageChartLegend(series);
       if (chartPanel) chartPanel.style.display = '';
       if ($('usage-chart')) $('usage-chart').style.display = 'none';
       return;
@@ -4809,6 +4847,7 @@ async function loadUsageHistory(){
     const chartPanel = $('usage-chart') ? $('usage-chart').closest('.panel') : null;
     if (chartPanel) chartPanel.style.display = '';
     $('usage-chart-note').textContent = '历史曲线读取失败：' + e.message;
+    renderUsageChartLegend({});
   }
 }
 
