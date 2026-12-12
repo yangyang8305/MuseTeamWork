@@ -29,6 +29,18 @@
 版本化基线引用在同一目录下有 .b64 孪生文件也算存在
 （仓库里基线常以 .b64 存放，测试代码本身也以 .b64 为回落候选）。
 
+Git 历史存在性（#1004）：2026-12-12 主人下令删除根目录历史文件 188 项后，
+被引用的旧基线（如 server-v45/v46/v55.mjs）不在工作区、但在 Git 历史里，
+run_tests.py 预检已能从历史物化（#1003）；本测试独立扫描、不依赖物化链接
+在场，改为认 Git 历史存在性（同 #1003 口径）：候选路径在工作区不存在时，
+用 git --literal-pathspecs log --all 列出触碰过该路径的提交（新到旧），
+逐个 git cat-file -e <提交>:<路径> 确认，任一提交里存在即算解析得到
+（删除提交本身不存在、自动跳过，首个存在者即最近存在过的版本）。
+工作区里真实存在的文件（含 run_tests 物化的临时链接）照常先算存在。
+真不存在的引用（工作区与全部 Git 历史都没有，如从未提交过的
+server-v999999.mjs）仍报红，不放水；不在 Git 仓库里、git 不可用或
+历史被截断（浅克隆）查不到时同样报红，不静默通过。allowlist 不因此扩大。
+
 无法静态解析的引用（默认值不是字符串字面量）不判失败，只在输出里逐条列出。
 
 allowlist：ALLOWLIST = {('tests/xxx.mjs', '引用'): '原因'}，只放经核对
@@ -43,6 +55,8 @@ allowlist 为空时全过；allowlist 里的条目若在扫描中已不存在会
 
 import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -383,19 +397,71 @@ def _scan_repo():
     return refs, unparsed, files
 
 
-def _exists_in_repo(cand):
+def _exists_in_repo(cand, repo_root=None):
     # 只认仓库内的路径：超出仓库根的候选（如 ../../.. 逃出仓库）不计入，
-    # 即便仓库外的同名文件恰好存在。
-    if Path(cand).is_absolute():
+    # 即便仓库外的同名文件恰好存在。物化临时链接指向真实文件时 is_file
+    # 为真，照常算存在，但本测试不依赖链接在场（见 _resolves）。
+    if Path(cand).is_absolute() or ".." in Path(cand).parts:
         return False
-    return (REPO_ROOT / cand).is_file()
+    return ((repo_root or REPO_ROOT) / cand).is_file()
+
+
+_GIT_HISTORY_CACHE = {}
+
+
+def _git_history_exists(cand, repo_root=None):
+    """候选路径是否在 Git 历史任一提交里存在过（#1004，同 #1003 口径）。
+
+    git --literal-pathspecs log --all 列出触碰过该路径的提交（新到旧），
+    逐个 git cat-file -e <提交>:<路径> 确认；删除提交本身不存在、自动
+    跳过。路径以参数数组传递并加 --literal-pathspecs，特殊字符不经
+    shell、不被当 pathspec 通配符。只查仓库内相对路径；不在 Git 仓库、
+    git 不可用或查不到一律返回 False（仍报红，不静默通过）。
+    """
+    root = Path(repo_root or REPO_ROOT)
+    cand = Path(cand)
+    if cand.is_absolute() or ".." in cand.parts or not cand.parts:
+        return False
+    rel = cand.as_posix()
+    # .b64 本身从未进 Git、但同名原文在历史里时认原文
+    # （server-v87.mjs.b64 实测，同 run_tests 物化口径）。
+    if rel.endswith(".b64") and _git_history_exists(rel[:-4], repo_root):
+        return True
+    key = (str(root), rel)
+    if key in _GIT_HISTORY_CACHE:
+        return _GIT_HISTORY_CACHE[key]
+    found = False
+    try:
+        log = subprocess.run(
+            ["git", "-C", str(root), "--literal-pathspecs", "log",
+             "--all", "--format=%H", "--", rel],
+            capture_output=True, text=True, timeout=60)
+        if log.returncode == 0:
+            for commit in log.stdout.split():
+                probe = subprocess.run(
+                    ["git", "-C", str(root), "cat-file", "-e",
+                     "%s:%s" % (commit, rel)],
+                    capture_output=True, text=True, timeout=60)
+                if probe.returncode == 0:
+                    found = True
+                    break
+    except (OSError, subprocess.TimeoutExpired):
+        found = False
+    _GIT_HISTORY_CACHE[key] = found
+    return found
+
+
+def _resolves(cand, repo_root=None):
+    """引用候选是否解析得到：工作区存在，或 Git 历史里存在过。"""
+    return _exists_in_repo(cand, repo_root) or \
+        _git_history_exists(cand, repo_root)
 
 
 class BaselineRefsResolveTest(unittest.TestCase):
     def test_all_baseline_refs_resolve(self):
         """全部基线引用都能在仓库里解析到（allowlist 除外）。"""
         refs, unparsed, files = _scan_repo()
-        missing, allowlisted = [], []
+        missing, allowlisted, history_only = [], [], []
         seen_groups = {}
         for ref in refs:
             if (ref.path, ref.literal) in ALLOWLIST or \
@@ -408,18 +474,29 @@ class BaselineRefsResolveTest(unittest.TestCase):
                                               os.path.basename(ref.literal)))
                 seen_groups.setdefault(group_key, []).append(ref)
                 continue
-            if not any(_exists_in_repo(c) for c in ref.candidates):
-                missing.append(ref)
+            if any(_exists_in_repo(c) for c in ref.candidates):
+                continue
+            if any(_git_history_exists(c) for c in ref.candidates):
+                history_only.append(ref)
+                continue
+            missing.append(ref)
         for (fpath, _base), group in seen_groups.items():
             cands = [c for ref in group for c in ref.candidates]
-            if not any(_exists_in_repo(c) for c in cands):
-                missing.extend(group)
+            if any(_exists_in_repo(c) for c in cands):
+                continue
+            if any(_git_history_exists(c) for c in cands):
+                history_only.extend(group)
+                continue
+            missing.extend(group)
         print("\n[baseline-refs] 扫描 %d 个文件，%d 条引用（%d 条 env 默认值，"
-              "%d 条版本化基线），%d 条 allowlist，%d 条无法静态解析"
+              "%d 条版本化基线），%d 条 allowlist，%d 条无法静态解析，"
+              "%d 条靠 Git 历史解析（工作区已删、历史存在）"
               % (len(files), len(refs),
                  sum(1 for r in refs if r.kind == "env-default"),
                  sum(1 for r in refs if r.kind == "versioned"),
-                 len(allowlisted), len(unparsed)))
+                 len(allowlisted), len(unparsed), len(history_only)))
+        for ref in history_only:
+            print("[baseline-refs] Git 历史存在：%s" % ref)
         for item in unparsed:
             print("[baseline-refs] 未解析（只报告，不判失败）：" + item)
         for ref in allowlisted:
@@ -450,7 +527,7 @@ class BaselineRefsResolveTest(unittest.TestCase):
                              "%s 的 TEST_BASELINE_SRC 默认值应为订正后路径 %s"
                              % (KNOWN_690_TEST, KNOWN_690_BASELINE_DEFAULT))
             self.assertTrue(
-                any(_exists_in_repo(c) for c in ref.candidates),
+                any(_resolves(c) for c in ref.candidates),
                 "%s 的订正路径 %s 在仓库里解析不到，试过：%s"
                 % (KNOWN_690_TEST, ref.literal,
                    ", ".join(str(c) for c in ref.candidates)))
@@ -466,6 +543,41 @@ class BaselineRefsResolveTest(unittest.TestCase):
             self.assertIn((fpath, literal), present,
                           "allowlist 条目 %r 在扫描中已不存在，请删除"
                           % ((fpath, literal),))
+
+    def test_git_history_recognition_and_true_missing(self):
+        """#1004：已删但历史存在的基线认，真不存在的引用仍不认。
+
+        临时 Git 仓库里提交 server-v1.mjs 后删除：工作区不存在、
+        Git 历史存在，_resolves 应为真；从未提交过的
+        server-v999999.mjs 应为假（负面，证明不放水）；逃出仓库的
+        ../ 路径与不在 Git 仓库里的缺失文件同样为假。
+        """
+        def git(root, *args):
+            return subprocess.run(
+                ["git", "-C", str(root), "-c", "user.email=t@t",
+                 "-c", "user.name=t"] + list(args),
+                capture_output=True, text=True, timeout=60)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            if git(root, "init", "-q").returncode != 0:
+                self.skipTest("git 不可用，无法验 Git 历史存在性")
+            (root / "server-v1.mjs").write_text("// v1\n",
+                                                encoding="utf-8")
+            git(root, "add", "server-v1.mjs")
+            self.assertEqual(git(root, "commit", "-q", "-m", "add").returncode, 0)
+            git(root, "rm", "-q", "server-v1.mjs")
+            self.assertEqual(
+                git(root, "commit", "-q", "-m", "delete").returncode, 0)
+            self.assertFalse(_exists_in_repo("server-v1.mjs", root))
+            self.assertTrue(_git_history_exists("server-v1.mjs", root))
+            self.assertTrue(_resolves("server-v1.mjs", root))
+            # 真不存在：工作区与全部历史都没有，仍报红
+            self.assertFalse(_resolves("server-v999999.mjs", root))
+            self.assertFalse(_resolves("../server-v1.mjs", root))
+        with tempfile.TemporaryDirectory() as td:
+            # 不在 Git 仓库里：缺失不静默通过
+            self.assertFalse(_resolves("server-v1.mjs", Path(td)))
 
     def test_scanner_finds_known_refs(self):
         """扫描器不是空转：至少找到一条引用，且覆盖已知的真实引用。"""

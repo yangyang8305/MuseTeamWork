@@ -140,6 +140,16 @@ console-ui-706.html／console-v80.html 缺失时旧预检放行、套件跑
 出现的裸 .html 文件名、代码行里读文件上下文中的 .html 引用都认，
 同目录解析；URL、模板占位符、import 行不认。
 
+夹具从 Git 历史物化（任务 #1003）：仓库根历史版本文件被删除后，
+被 tests/／verify/ 引用的夹具在工作区缺失、预检全红。预检发现
+缺失夹具时，用 git log 通用查找该路径最近存在过的提交（不写死
+任何删除提交号），把内容物化到本次运行的临时目录，再在测试期望
+路径建指向临时文件的符号链接（建不了链接时复制临时副本），套件
+照常读到；跑完（无论成败）先删链接／副本、再回收临时目录，仓库
+根不留历史文件。Git 历史也找不到的夹具仍报真缺失、预检失败、
+套件不启动，不静默跳过。预检输出区分现存／已从 Git 历史物化／
+真缺失三类计数（按候选组计，可复算）。
+
 临时目录统一回收（任务 #827）：全套测试在 /tmp 留下的 mkdtemp 临时目录
 （.mjs 的 fs.mkdtempSync 与 .py 的 tempfile.mkdtemp，共 62 处泄漏点，
 各用不同前缀；另有 verify/ 的 1 处）不逐文件补 after()，改为套件级
@@ -691,7 +701,237 @@ def collect_fixture_references(root):
     return refs
 
 
-def check_fixtures(root):
+def _git_toplevel(root):
+    """仓库顶层目录；root 不在 Git 仓库里时返回 None。"""
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    top = out.stdout.decode("utf-8", "replace").strip()
+    return top or None
+
+
+def _git_history_content(root, rel_paths):
+    """从 Git 历史取回 rel_paths 中第一个可恢复路径的最新内容。
+
+    通用实现（任务 #1003，不写死删除提交号）：对每个候选路径用
+    git log --all 列出触碰过它的提交（新到旧），逐个用
+    git cat-file -e <提交>:<路径> 确认该提交里文件存在（删除
+    提交本身文件已不存在，会被跳过），首个存在者即该路径最近
+    存在过的版本，git show 取内容。路径以参数数组传递并加
+    --literal-pathspecs，含空格／特殊字符的路径不经 shell、
+    不被当 pathspec 通配符。找不到返回 None。
+    返回 (commit, rel_path, content_bytes)。
+    """
+    top = _git_toplevel(root)
+    if top is None:
+        return None
+    # root 相对仓库顶层的前缀（root 即顶层时为空）。
+    prefix = os.path.relpath(os.path.abspath(root), top)
+    if prefix == ".":
+        prefix = ""
+    for rel in rel_paths:
+        if not rel or rel.startswith(".."):
+            continue
+        git_rel = os.path.join(prefix, rel) if prefix else rel
+        git_rel = git_rel.replace(os.sep, "/")
+        try:
+            log = subprocess.run(
+                ["git", "--literal-pathspecs", "-C", top, "log",
+                 "--all", "--format=%H", "--", git_rel],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if log.returncode != 0:
+            continue
+        commits = [c.strip() for c in
+                   log.stdout.decode("utf-8", "replace").splitlines()
+                   if c.strip()]
+        for commit in commits:
+            spec = "%s:%s" % (commit, git_rel)
+            try:
+                probe = subprocess.run(
+                    ["git", "-C", top, "cat-file", "-e", spec],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=30)
+                if probe.returncode != 0:
+                    continue
+                show = subprocess.run(
+                    ["git", "-C", top, "show", spec],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if show.returncode == 0:
+                return commit, rel, show.stdout
+    return None
+
+
+def _fixture_candidate_locations(root, members):
+    """缺失候选组在工作区里的期望路径清单（去重、限仓库内）。
+
+    与 _resolve_fixture_path 同口径：相对测试目录、相对仓库根、
+    basename 落仓库根、basename 落测试目录。裸 basename 引用
+    （.html 夹具）两种落点都建链接，测试按任一口径读都能读到。
+    """
+    root_abs = os.path.abspath(root)
+    locations = []
+    for ref in members:
+        test_dir = os.path.dirname(
+            os.path.join(root_abs, ref["test_file"]))
+        if "/" in ref["reference"]:
+            # 带路径的引用（如 ../server-x.mjs）落点明确，只建该处。
+            cands = (os.path.join(test_dir, ref["reference"]),
+                     os.path.join(root_abs, ref["reference"]))
+        else:
+            # 裸 basename（.html 夹具）落点两种口径都建。
+            cands = (os.path.join(root_abs, ref["basename"]),
+                     os.path.join(test_dir, ref["basename"]))
+        for cand in cands:
+            path = os.path.normpath(cand)
+            if os.path.commonpath([root_abs, path]) != root_abs:
+                continue
+            if path not in locations:
+                locations.append(path)
+    return locations
+
+
+def _materialize_fixture_group(root, members, materialize_dir, report):
+    """把一组缺失夹具从 Git 历史物化；成功返回记录，失败返回 None。
+
+    内容写进 materialize_dir（临时目录），期望路径建符号链接
+    指向它（链接失败时复制临时副本）；链接／副本逐个记进
+    report["links"]，跑完由 cleanup_materialized_fixtures 删除，
+    仓库根不留历史文件。已有路径（哪怕是坏链接／目录）绝不覆盖。
+    """
+    root_abs = os.path.abspath(root)
+    # 候选的仓库相对路径：引用解析出的期望路径优先，其次根目录
+    # basename、测试目录 basename（历史文件多在根目录）。
+    found = None
+    chosen = None
+    for ref in members:
+        rel_paths = []
+        for loc in _fixture_candidate_locations(root, [ref]):
+            rel = os.path.relpath(loc, root_abs)
+            if rel not in rel_paths:
+                rel_paths.append(rel)
+        found = _git_history_content(root, rel_paths)
+        if found is not None:
+            chosen = ref
+            break
+    if found is None:
+        # .b64 夹具本身从未进 Git、但同名原文在历史里时（如
+        # server-v87.mjs.b64，原文 server-v87.mjs 在删除提交父版），
+        # 取原文内容编码成 .b64 物化，测试解码口径不变（17:49 轮实测）。
+        import base64 as _b64
+        for ref in members:
+            if not ref["basename"].endswith(".b64"):
+                continue
+            rel_paths = []
+            for loc in _fixture_candidate_locations(root, [ref]):
+                rel = os.path.relpath(loc, root_abs)
+                if rel.endswith(".b64"):
+                    rel = rel[:-4]
+                if rel not in rel_paths:
+                    rel_paths.append(rel)
+            raw = _git_history_content(root, rel_paths)
+            if raw is not None:
+                commit, rel_path, raw_content = raw
+                found = (commit, rel_path + ".b64",
+                         _b64.b64encode(raw_content))
+                chosen = ref
+                break
+    if found is None:
+        return None
+    commit, rel_path, content = found
+    os.makedirs(materialize_dir, exist_ok=True)
+    import hashlib
+    dest_name = chosen["basename"]
+    dest = os.path.join(materialize_dir, dest_name)
+    if os.path.exists(dest):
+        with open(dest, "rb") as f:
+            if f.read() != content:
+                dest_name = "%s-%s" % (
+                    hashlib.sha256(rel_path.encode()).hexdigest()[:12],
+                    dest_name)
+                dest = os.path.join(materialize_dir, dest_name)
+    if not os.path.exists(dest):
+        with open(dest, "wb") as f:
+            f.write(content)
+    links = []
+    for loc in _fixture_candidate_locations(root, [chosen]):
+        if os.path.lexists(loc):
+            continue
+        if not os.path.isdir(os.path.dirname(loc)):
+            continue
+        try:
+            os.symlink(dest, loc)
+            kind = "symlink"
+        except OSError:
+            try:
+                with open(loc, "wb") as f:
+                    f.write(content)
+                kind = "copy"
+            except OSError:
+                continue
+        entry = {"path": loc, "target": dest, "kind": kind}
+        links.append(entry)
+        report.setdefault("links", []).append(entry)
+    if not links:
+        return None
+    return {"basename": chosen["basename"], "commit": commit,
+            "rel_path": rel_path, "materialized_path": dest,
+            "bytes": len(content), "links": links,
+            "test_file": chosen["test_file"], "line": chosen["line"]}
+
+
+def cleanup_materialized_fixtures(report):
+    """删除物化时建的符号链接／临时副本；返回实际删除个数。
+
+    只删 report 里记录、且仍是链接（或记录为副本的普通文件）的
+    路径，不碰其他文件；删完仓库根不新增历史文件。
+    """
+    removed = 0
+    for entry in (report or {}).get("links", []):
+        path = entry["path"]
+        try:
+            if os.path.islink(path):
+                os.unlink(path)
+                removed += 1
+            elif entry.get("kind") == "copy" and os.path.isfile(path):
+                os.unlink(path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def format_fixture_precheck_report(report):
+    """预检三类计数一行：现存／已从 Git 历史物化／真缺失（按组）。"""
+    report = report or {}
+    existing = len(report.get("existing", []))
+    materialized = len(report.get("materialized", []))
+    missing = len(report.get("missing", []))
+    lines = ["run_tests: 夹具预检：现存 %d 组，已从 Git 历史物化 "
+             "%d 组，真缺失 %d 组（共 %d 组）"
+             % (existing, materialized, missing,
+                existing + materialized + missing)]
+    for item in report.get("materialized", []):
+        lines.append(
+            "run_tests: 夹具已物化 %s（Git 提交 %s 的 %s，%d 字节，"
+            "临时链接 %d 处，跑完清理）"
+            % (item["basename"], item["commit"][:12],
+               item["rel_path"], item["bytes"], len(item["links"])))
+    return "\n".join(lines)
+
+
+def check_fixtures(root, materialize_dir=None, report=None):
     """夹具预检：返回问题清单，每条为 dict。
 
     kind 为 "missing"（夹具文件不存在）或 "baseline_mismatch"
@@ -707,7 +947,19 @@ def check_fixtures(root):
     候选组（任务 #726）：带 alt_group 的 .html 引用（如解析器
     [console-v82.html, console-ui-712.html] 二选一）也按组算，
     任一存在即通过，全部缺失才报一条。
+
+    任务 #1003：给了 materialize_dir 时，缺失组先尝试从 Git
+    历史物化到该临时目录并在期望路径建临时链接，成功即不报
+    问题；历史也找不到仍报 missing。report（dict）回填三类
+    清单 existing／materialized／missing 与 links，计数可复算；
+    不给 materialize_dir 时行为与旧版一致（只报缺失）。
     """
+    if report is None:
+        report = {}
+    report.setdefault("existing", [])
+    report.setdefault("materialized", [])
+    report.setdefault("missing", [])
+    report.setdefault("links", [])
     problems = []
     groups = {}
     order = []
@@ -731,6 +983,16 @@ def check_fixtures(root):
             if resolved is not None:
                 break
         if resolved is None:
+            if materialize_dir is not None:
+                record = _materialize_fixture_group(
+                    root, members, materialize_dir, report)
+                if record is not None:
+                    report["materialized"].append(record)
+                    continue
+            report["missing"].append({
+                "basename": members[0]["basename"],
+                "candidates": [m["basename"] for m in members],
+                "test_file": test_file, "line": members[0]["line"]})
             if len(members) == 1:
                 ref = members[0]
                 message = ("缺失夹具文件 %s（被 %s 第 %d 行引用：%s）"
@@ -757,6 +1019,11 @@ def check_fixtures(root):
                                for m in members],
                 "message": message})
             continue
+        report["existing"].append({
+            "basename": members[0]["basename"],
+            "candidates": [m["basename"] for m in members],
+            "test_file": test_file, "line": members[0]["line"],
+            "resolved_path": resolved})
         if len(members) == 1:
             ref = members[0]
             detail = _check_fixture_baseline(
@@ -771,7 +1038,6 @@ def check_fixtures(root):
                                 % (detail, ref["test_file"], ref["line"],
                                    ref.get("line_text", "")))})
     return problems
-
 
 
 def _is_main_guard(node):
@@ -1791,30 +2057,42 @@ def main(argv=None):
     summary_path = (os.path.abspath(args.summary) if args.summary
                     else os.path.join(root, DEFAULT_SUMMARY))
     timeout = resolve_timeout(args.timeout)
-    # 夹具预检（任务 #648，#650 返工）：套件开始前先做；有问题时报缺
-    # 哪一个文件、哪一行引用它，套件不启动，退出码 2。夹具齐全时
-    # 不影响正常跑。
-    problems = check_fixtures(root) + check_toplevel_exit(root)
-    if problems:
-        sys.stderr.write(format_fixture_problems(problems) + "\n")
-        sys.stderr.write(
-            "run_tests: 夹具预检失败：%d 个问题，套件未启动\n"
-            % len(problems))
-        return 2
     # 临时目录统一回收（任务 #827）：建专用根目录并把 TMPDIR 指向它，
     # 全部子进程的临时目录都落进该根目录；全套跑完（无论成败）整个删掉。
     # 回收失败只告警，不改汇总退出码（退出码只反映测试结果）。
+    # 任务 #1003：临时目录先于预检建，缺失夹具物化进它的 fixtures/
+    # 子目录，期望路径的临时链接跑完先删、再回收临时目录。
     run_tmpdir = _make_run_tmpdir()
     old_tmpdir = os.environ.get("TMPDIR")
     os.environ["TMPDIR"] = run_tmpdir
     print("run_tests: 临时目录根 %s（TMPDIR 定向；全套结束回收）"
           % run_tmpdir)
+    fixture_report = {}
     try:
+        # 夹具预检（任务 #648，#650 返工，#1003 Git 历史物化）：
+        # 套件开始前先做；缺失夹具先从 Git 历史物化到临时目录，
+        # 历史也找不到才报缺哪一个文件、哪一行引用它，套件不
+        # 启动，退出码 2。输出区分现存／已物化／真缺失三类计数。
+        problems = check_fixtures(
+            root,
+            materialize_dir=os.path.join(run_tmpdir, "fixtures"),
+            report=fixture_report) + check_toplevel_exit(root)
+        print(format_fixture_precheck_report(fixture_report))
+        if problems:
+            sys.stderr.write(format_fixture_problems(problems) + "\n")
+            sys.stderr.write(
+                "run_tests: 夹具预检失败：%d 个问题，套件未启动\n"
+                % len(problems))
+            return 2
         code = run_all(args.only, root, summary_path, args.file,
                        timeout=timeout, file_timeout=args.file_timeout,
                        workers=args.workers,
                        probe_timeout=args.probe_timeout)
     finally:
+        removed = cleanup_materialized_fixtures(fixture_report)
+        if fixture_report.get("links"):
+            print("run_tests: 物化夹具临时链接已清理 %d/%d 处"
+                  % (removed, len(fixture_report["links"])))
         if old_tmpdir is None:
             os.environ.pop("TMPDIR", None)
         else:

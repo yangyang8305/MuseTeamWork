@@ -486,7 +486,7 @@ canvas.chart{width:100%;display:block}
 }
 /* #12 看板三列独立滚动：各列在视口内自己滚动，底部不再左右失衡留白 */
 @media (min-width:1200px){
-  .board-column{max-height:calc(100dvh - 300px);overflow-y:auto;scrollbar-width:thin}
+  .board-column{max-height:calc(100dvh - 324px);overflow-y:auto;scrollbar-width:thin} /* #1000 页脚计数行占高，列高相应收 24px */
 }
 /* #13/#16 居中空态：图标 + 一句话 + 入口 */
 .empty-state{max-width:560px;margin:24px auto;padding:24px 24px;text-align:center}
@@ -654,6 +654,9 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 .board-column{border-color:var(--border-soft);border-radius:var(--radius-card);background:var(--surface-2);padding:16px}
 .board-column__title{font-size:14px;font-weight:650;color:var(--text-1);margin:0 0 12px}
 .board-column__count{background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:0 8px;line-height:20px;display:inline-block;font-size:var(--fs-note)}
+.board-more{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.board-more__count{color:var(--text-2);font-size:var(--fs-note);font-variant-numeric:tabular-nums}
+.board-more .btn[hidden]{display:none}
 .task-card{border-color:var(--border-soft);border-radius:10px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 2px rgba(31,40,51,.04);transition:box-shadow .15s ease,border-color .15s ease,transform .15s ease}
 .task-card:hover{border-color:var(--accent);box-shadow:var(--shadow-hover);transform:translateY(-1px)}
 .task-card__title .t{font-weight:600;font-size:13.5px}
@@ -759,6 +762,48 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   [data-pane="overview"] .panel.exc-zone{padding:7px 12px}
   [data-pane="overview"] .member-card{padding:14px}
 }
+
+/* #997 文件管理页签：目录树 + 文件列表，令牌与全站一致，不引入新色值。 */
+.fm-layout{display:grid;grid-template-columns:232px minmax(0,1fr);gap:16px;align-items:start}
+.fm-tree{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:10px;max-height:560px;overflow:auto;min-width:0}
+.fm-tree__title{font-size:13px;font-weight:600;margin:0 0 8px;color:var(--text-2)}
+.fm-tree-row{display:block;width:100%;text-align:left;background:none;border:0;border-radius:var(--radius-ctl);padding:5px 8px;cursor:pointer;color:var(--text-1);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fm-tree-row:hover{background:var(--accent-softer,var(--surface-2))}
+.fm-tree-row.is-active{background:var(--accent-soft,var(--surface-2));color:var(--accent);font-weight:600}
+.fm-main{min-width:0}
+.fm-list{border:1px solid var(--border);border-radius:var(--radius-ctl);max-height:560px;overflow:auto}
+.fm-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border)}
+.fm-row:last-child{border-bottom:0}
+.fm-row:nth-child(even){background:var(--surface-2)}
+.fm-row:hover{background:var(--accent-softer,var(--surface-2))}
+.fm-row--head{font-size:12px;color:var(--text-2);font-weight:600;background:var(--surface-2)}
+.fm-name{display:flex;align-items:center;gap:8px;min-width:0;text-align:left;background:none;border:0;padding:0;cursor:pointer;color:var(--text-1);font-size:14px}
+.fm-name:hover{color:var(--accent);text-decoration:underline}
+.fm-name__text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fm-meta{grid-column:1;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.fm-actions{grid-row:1/span 2;grid-column:2;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.fm-actions .btn{text-decoration:none}
+.fm-preview{min-height:180px;margin-top:12px}
+.fm-note{font-size:12px;color:var(--text-2);margin:8px 0 0;overflow-wrap:anywhere}
+@media (max-width:720px){
+  .fm-layout{grid-template-columns:minmax(0,1fr)}
+  .fm-tree{max-height:180px}
+  .fm-actions{justify-content:flex-start}
+  .fm-row{grid-template-columns:minmax(0,1fr)}
+  .fm-actions{grid-row:auto;grid-column:1}
+  .fm-row--head span:nth-child(2){display:none}
+}
+/* #998 终端页签：终端区本身深色（黑底等宽），外层沿用全站雾蓝灰面板；
+   390 宽输入行可收缩、无横向溢出，输出区固定高内滚，不撑高页面。 */
+.term-out{background:#111418;color:#d7e0ea;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.55;border-radius:8px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.term-out .term-cmd{color:#8fd0ff}
+.term-out .term-err{color:#ff9d9d}
+.term-out .term-note{color:#9fb2c8}
+.term-row{display:flex;gap:8px;align-items:center;margin-top:10px;min-width:0}
+.term-prompt{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
+.term-input{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.term-cwd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+@media (max-width:480px){.term-out{height:340px}.term-prompt{display:none}}
 </style>
 </head>
 <body>
@@ -776,9 +821,11 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         <button class="nav-item" data-tab="project">项目</button>
         <button class="nav-item" data-tab="outputs">产出库</button>
         <button class="nav-item" data-tab="workspace">共享工作区</button>
+        <button class="nav-item" data-tab="files">文件管理</button>
         <button class="nav-item" data-tab="usage">用量与动态</button>
         <button class="nav-item" data-tab="diagnosis">诊断快照</button>
         <button class="nav-item" data-tab="changelog">更新日志</button>
+        <button class="nav-item" data-tab="terminal">终端</button>
       </div>
       <div class="nav-foot"><span class="conn-dot" id="dot"></span><span id="ws">连接中…</span></div>
     </nav>
@@ -860,6 +907,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
                 <div class="board-column"><h3 class="board-column__title" id="h-c">进行中<span class="board-column__count"></span></h3><div id="col-c">—</div></div>
                 <div class="board-column"><h3 class="board-column__title" id="h-d">已完成<span class="board-column__count"></span><span class="board-column__note">最近 20</span></h3><div id="col-d">—</div></div>
               </div>
+              <div class="board-more"><span class="board-more__count" id="board-shown">已显示 0 / 共 0</span><button class="btn btn--small" id="board-more" type="button" hidden>显示更多</button></div>
             </section>
             <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
               <section class="panel"><h2 class="panel-title">任务模板</h2>
@@ -1015,6 +1063,31 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           </section>
         </div>
 
+        <div class="page" data-pane="files">
+          <section class="panel"><h2 class="panel-title">文件管理</h2>
+            <div class="toolbar">
+              <label class="file-picker"><input type="file" id="fm-file"><span class="btn" role="button">选择文件</span><span class="file-picker-name" id="fm-file-name">未选择文件</span></label>
+              <button class="btn btn--primary" id="fm-upload-btn" disabled>上传到当前目录</button>
+              <button class="btn" id="fm-refresh">刷新</button>
+              <span class="text-dim" id="fm-msg" role="status" aria-live="polite"></span>
+            </div>
+            <div class="toolbar">
+              <input type="search" id="fm-search" placeholder="在当前目录内搜索过滤…" aria-label="在当前目录内搜索过滤">
+              <button class="btn" id="fm-search-clear">清除</button>
+              <span class="text-dim" id="fm-count"></span>
+            </div>
+            <div class="fm-layout">
+              <div class="fm-tree" id="fm-tree" aria-label="目录树"><p class="fm-tree__title">目录</p><span class="text-dim">读取中…</span></div>
+              <div class="fm-main">
+                <div class="crumb" id="fm-crumb"></div>
+                <div class="fm-list" id="fm-list"><span class="text-dim">读取中…</span></div>
+                <p class="fm-note" id="fm-note">说明：删除会把文件移入回收站 trash/（带时间戳，可恢复），不直接抹除；重命名只改同目录文件名，目标已存在会被拒绝。删除 / 重命名先弹危险操作确认摘要，取消不发任何请求；确认后调用服务端接口（需写令牌），成功刷新列表，失败如实提示且文件保持原样。</p>
+                <div class="preview-pane fm-preview" id="fm-preview"><div class="preview-empty">点文件「预览」在这里打开文本 / 图片，其他类型给出下载入口。</div></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
         <div class="page" data-pane="usage">
           <div class="usage-layout">
             <section class="panel"><h2 class="panel-title">用量台账</h2>
@@ -1056,6 +1129,24 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
             <div class="toolbar"><button class="btn" id="changelog-refresh">刷新</button><span class="text-dim" id="changelog-counts"></span></div>
             <div class="changelog-meta" id="changelog-meta">最近 7 天的 GitHub 提交，最多 150 条，时间均为 JST（Asia/Tokyo）。</div>
             <div id="changelog-list"><span class="text-dim">读取中…</span></div>
+          </section>
+        </div>
+
+
+        <div class="page" data-pane="terminal">
+          <section class="panel"><h2 class="panel-title">终端</h2>
+            <div class="toolbar">
+              <span class="text-dim">当前目录：</span><span class="term-cwd" id="term-cwd">/home/radxa</span>
+              <button class="btn" id="term-clear">清屏</button>
+              <span class="text-dim" id="term-msg"></span>
+            </div>
+            <p class="text-dim" id="term-auth-hint" style="margin:0 0 8px">未认证：执行命令需写接口令牌，首次执行时会弹出令牌输入框（令牌只保存在当前页面内存中，关闭标签页即清除）。</p>
+            <pre class="term-out" id="term-out" aria-label="终端输出">终端就绪。输入命令后回车执行；cd 切换目录（限 /home/radxa 内），上下键翻历史。</pre>
+            <div class="term-row">
+              <span class="term-prompt" id="term-prompt">/home/radxa $</span>
+              <input class="term-input" id="term-input" type="text" placeholder="输入命令，回车执行" autocomplete="off" spellcheck="false" aria-label="终端命令输入">
+              <button class="btn btn--primary" id="term-run">执行</button>
+            </div>
           </section>
         </div>
 
@@ -1333,7 +1424,7 @@ const urgencyOf = m => (m && m.urgency === 'urgent') ? 'urgent' : 'normal';
 const urgencyBadge = m => urgencyOf(m) === 'urgent' ? '<span class="badge badge--bad">紧急</span>' : '';
 
 /* ---------- 导航 ---------- */
-const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'对话', project:'项目', outputs:'产出库', workspace:'共享工作区', usage:'用量与动态', diagnosis:'诊断快照', changelog:'更新日志', member:'成员详情' };
+const PAGE_TITLES = { overview:'总览', alerts:'告警', audit:'审计', board:'任务看板', review:'待审区', inbox:'对话', project:'项目', outputs:'产出库', workspace:'共享工作区', files:'文件管理', terminal:'终端', usage:'用量与动态', diagnosis:'诊断快照', changelog:'更新日志', member:'成员详情' };
 /* ---------- #988 控制台深链直达（页签 + 任务号） ---------- */
 /* deeplink-988:start */
 function parseDeepLink(hash, tabs){
@@ -1418,8 +1509,10 @@ function switchTab(name, opts){
   if (name !== 'member') detailMember = null;
   if (name === 'usage') { redrawUsageCharts(); loadUsageHistory(); loadWsUsage(); loadUsageSpike(); loadUsageForecast(); }
   if (name === 'workspace') { loadWsTrash(); loadWsCleanupPlan(); }
+  if (name === 'files') loadFm();
   if (name === 'audit') loadAuditLog();
   if (name === 'changelog') loadChangelog();
+  if (name === 'terminal') termSyncCwd();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
 }
@@ -2095,6 +2188,51 @@ async function submitReassign(id){
   } catch (e) { msg.textContent = '改派失败：' + e.message + '（看板内容未动，可修改后重试）'; }
 }
 let boardFilter = { agent: '', q: '' };
+/* board-incremental-1000:start */
+/* #1000 看板长列表增量渲染：三列共享一个行数预算，首屏不超过 100 行，
+   点「显示更多」每次再放行 100 行，可续加到全部。预算按水位均分到三列
+   （短列先占满、余量让给长列），单列独大时该列可占满整个预算，
+   故 987+ 件无论分布在哪列，首屏 DOM 行数都不超过 100。 */
+const BOARD_INCREMENTAL_STEP = 100;
+function boardCaps(lengths, limit){
+  const lens = (Array.isArray(lengths) ? lengths : []).map(n => {
+    const v = Math.floor(Number(n));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  });
+  const total = lens.reduce((a, b) => a + b, 0);
+  let budget = Math.floor(Number(limit));
+  if (!Number.isFinite(budget) || budget < 0) budget = 0;
+  budget = Math.min(budget, total);
+  if (budget >= total) return lens.slice();
+  let lo = 0, hi = Math.max(...lens, 0);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const used = lens.reduce((a, n) => a + Math.min(n, mid), 0);
+    if (used <= budget) lo = mid; else hi = mid - 1;
+  }
+  const caps = lens.map(n => Math.min(n, lo));
+  let rest = budget - caps.reduce((a, b) => a + b, 0);
+  for (let i = 0; rest > 0 && i < caps.length; i++) {
+    if (caps[i] < lens[i]) { caps[i]++; rest--; }
+  }
+  return caps;
+}
+function boardIncrementalModel(lengths, limit){
+  const caps = boardCaps(lengths, limit);
+  const lens = (Array.isArray(lengths) ? lengths : []).map(n => {
+    const v = Math.floor(Number(n));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  });
+  const total = lens.reduce((a, b) => a + b, 0);
+  const shown = caps.reduce((a, b) => a + b, 0);
+  return { caps, shown, total, hasMore: shown < total,
+    nextLimit: (Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : BOARD_INCREMENTAL_STEP) + BOARD_INCREMENTAL_STEP };
+}
+function boardShownText(model){
+  return '已显示 ' + model.shown + ' / 共 ' + model.total;
+}
+/* board-incremental-1000:end */
+let boardVisibleLimit = BOARD_INCREMENTAL_STEP;
 let boardResults = null;
 let boardReq = 0;
 function boardFiltered(){ return boardFilter.agent !== '' || boardFilter.q !== ''; }
@@ -2111,6 +2249,7 @@ async function loadBoardSearch(){
   renderBoard();
 }
 function applyBoardFilter(){
+  boardVisibleLimit = BOARD_INCREMENTAL_STEP; // 筛选/搜索变化：增量状态重置回首屏
   if (boardFiltered()) loadBoardSearch().catch(() => { $('board-counts').textContent = '搜索失败'; });
   else { boardResults = null; renderBoard(); }
 }
@@ -2173,6 +2312,11 @@ function boardNarrativeText(st, nowMs){
   return donePart + '，' + stuckPart + '，' + pendingPart + '。';
 }
 /* board-narrative-876:end */
+function renderBoardMore(model){
+  const el = $('board-shown'), btn = $('board-more');
+  if (el) el.textContent = boardShownText(model);
+  if (btn) { btn.hidden = !model.hasMore; btn.disabled = !model.hasMore; }
+}
 function renderBoard(){
   const narrativeEl = $('board-narrative');
   if (narrativeEl && state) narrativeEl.textContent = boardNarrativeText(state, Date.now());
@@ -2183,27 +2327,31 @@ function renderBoard(){
     setBoardHeader('h-q', '排队', q.length);
     setBoardHeader('h-c', '进行中', c.length);
     setBoardHeader('h-d', '已完成', d.length);
+    const inc = boardIncrementalModel([q.length, c.length, d.length], boardVisibleLimit);
     if (!boardResults.length) {
       $('col-q').innerHTML = emptyStateHtml({ compact: true, icon: '⌕', title: '没有匹配的任务', text: '换个成员或关键词再试。' });
       $('col-c').innerHTML = '';
       $('col-d').innerHTML = '';
     } else {
-      $('col-q').innerHTML = q.length ? q.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
-      $('col-c').innerHTML = c.length ? c.map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
-      $('col-d').innerHTML = d.length ? d.map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
+      $('col-q').innerHTML = q.length ? q.slice(0, inc.caps[0]).map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
+      $('col-c').innerHTML = c.length ? c.slice(0, inc.caps[1]).map(t => taskLine(t, boardMeta(t), undefined, true, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
+      $('col-d').innerHTML = d.length ? d.slice(0, inc.caps[2]).map(t => taskLine(t, boardMeta(t), undefined, false, boardFilter.q)).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
     }
+    renderBoardMore(inc);
     $('board-counts').textContent = `筛选出 ${boardResults.length} 条`;
   } else {
     setBoardHeader('h-q', '排队', state.counts.queued);
     setBoardHeader('h-c', '进行中', state.counts.claimed);
     setBoardHeader('h-d', '已完成', state.counts.done, '最近 20');
-    $('col-q').innerHTML = state.queued.length ? state.queued.map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
-    $('col-c').innerHTML = state.claimed.length ? state.claimed.map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + timeHtml(t.claimExpiresAt, {absolute:true}) : ''}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
-    $('col-d').innerHTML = state.done.length ? state.done.map(t => {
+    const inc = boardIncrementalModel([state.queued.length, state.claimed.length, state.done.length], boardVisibleLimit);
+    $('col-q').innerHTML = state.queued.length ? state.queued.slice(0, inc.caps[0]).map(t => taskLine(t, `指派 ${esc(t.assignee)} · 派发 ${jst(t.createdAt)}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◷', title: '暂无排队任务', text: '新任务派发后会出现在这里。' });
+    $('col-c').innerHTML = state.claimed.length ? state.claimed.slice(0, inc.caps[1]).map(t => taskLine(t, `${esc(t.claimedBy || t.assignee)} · 领取 ${jst(t.claimedAt)}${t.claimExpiresAt ? ' · 租约到 ' + timeHtml(t.claimExpiresAt, {absolute:true}) : ''}`, undefined, true)).join('') : emptyStateHtml({ compact: true, icon: '◎', title: '暂无进行中任务', text: '成员领取任务后会出现在这里。' });
+    $('col-d').innerHTML = state.done.length ? state.done.slice(0, inc.caps[2]).map(t => {
       const pill = t.review === 'approved' ? '<span class="badge badge--ok">已过审</span>' : t.review === 'rejected' ? '<span class="badge badge--bad">已驳回</span>' : '<span class="badge badge--warn">待审</span>';
       return taskLine(t, `${esc(t.claimedBy || t.assignee)} · 完成 ${jst(t.completedAt)} <span class="task-dur">排队 ${secs(t.claimSecs)}</span> <span class="task-dur">执行 ${secs(t.workSecs)}</span> ${pill}`, t.result ? '结果：' + esc(t.result) : '');
     }).join('') : emptyStateHtml({ compact: true, icon: '✓', title: '暂无已完成任务', text: '任务完成后会出现在这里。' });
     $('board-counts').textContent = '';
+    renderBoardMore(inc);
   }
   document.querySelectorAll('.task-card[data-task]').forEach(el => el.onclick = () => showTask(el.dataset.task));
   document.querySelectorAll('[data-reassign]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openReassign(Number(b.dataset.reassign), b.dataset.current); });
@@ -3415,6 +3563,246 @@ function preview(relPath, name){
   openDrawer(name, '<span class="text-dim">读取中…</span>');
   previewInto($('drawer-body'), relPath, name);
 }
+
+/* ---------- #997 文件管理页签 ----------
+   数据源只用现网控制台已有调用：GET /api/ws?dir=&limit=&offset=（列表）、
+   GET /api/ws/file?path=（预览/下载）、POST /api/ws/upload（上传到当前目录）。
+   #999 删除/重命名走 POST /api/ws/delete、POST /api/ws/rename（apiFetch
+   带 X-Console-Token 写令牌）：先走 #995 dangerConfirm 摘要，取消不发
+   请求；确认后真调用接口，成功刷新列表，失败明确文案不假装。 */
+/* fm-997:start */
+function fmJoin(dir, name){ return dir ? dir + '/' + name : String(name || ''); }
+function fmCrumbParts(dir){
+  const parts = [{ label: '根目录', dir: '' }];
+  const segs = String(dir || '').split('/').filter(Boolean);
+  segs.forEach((s, i) => parts.push({ label: s, dir: segs.slice(0, i + 1).join('/') }));
+  return parts;
+}
+function fmFilter(items, q){
+  const needle = String(q || '').trim().toLowerCase();
+  const list = Array.isArray(items) ? items : [];
+  if (!needle) return list.slice();
+  return list.filter(f => String((f && f.name) || '').toLowerCase().includes(needle));
+}
+function fmSort(items){
+  return (Array.isArray(items) ? items.slice() : []).sort((a, b) => {
+    const da = a && a.type === 'dir' ? 0 : 1, db = b && b.type === 'dir' ? 0 : 1;
+    if (da !== db) return da - db;
+    return String((a && a.name) || '').localeCompare(String((b && b.name) || ''));
+  });
+}
+function fmStateText(kind){
+  if (kind === 'loading') return { title: '读取中…', text: '正在读取当前目录，请稍候。' };
+  if (kind === 'empty') return { title: '这个目录是空的', text: '用上方上传按钮把文件传到当前目录，或从左侧目录树进入其他目录。' };
+  if (kind === 'no-match') return { title: '没有匹配的文件', text: '当前目录内没有名称包含该关键词的条目，换个关键词或清除搜索。' };
+  if (kind === 'error') return { title: '读取失败', text: '目录列表接口返回失败，检查连接后点「刷新」重试。' };
+  return { title: '—', text: '' };
+}
+function fmValidName(name){
+  const n = String(name == null ? '' : name).trim();
+  return !!n && n !== '.' && n !== '..' && !/[\\/]/.test(n);
+}
+function fmDownloadUrl(rel){ return '/api/ws/file?path=' + encodeURIComponent(rel); }
+function fmDeleteConfirm(rel){
+  return { action: '删除文件', title: rel,
+    consequence: '该文件将移入回收站 trash/（带时间戳），从当前目录消失。',
+    irreversible: '删除后只能在回收站保留期内恢复，超期清理后不可恢复。' };
+}
+function fmRenameConfirm(rel, newName){
+  return { action: '重命名文件', title: rel + ' → ' + newName,
+    consequence: '该文件将在同目录改名为 ' + newName + '，目标已存在会被拒绝。',
+    irreversible: '改名后旧路径引用将失效，须改用新路径。' };
+}
+function fmTreeRows(cache, curDir){
+  const rows = [{ dir: '', label: '根目录', depth: 0 }];
+  const expanded = new Set(['']);
+  const segs = String(curDir || '').split('/').filter(Boolean);
+  segs.forEach((s, i) => expanded.add(segs.slice(0, i + 1).join('/')));
+  const walk = (dir, depth) => {
+    for (const name of ((cache && cache[dir]) || []).slice().sort((a,b)=>String(a).localeCompare(String(b)))) {
+      const child = fmJoin(dir, name);
+      rows.push({ dir: child, label: name, depth });
+      if (expanded.has(child)) walk(child, depth + 1);
+    }
+  };
+  walk('', 1);
+  return rows;
+}
+/* fm-997:end */
+let fmDir = '';
+let fmItems = [];
+let fmTotal = null;
+let fmOffset = 0;
+let fmLoading = false;
+let fmError = '';
+let fmLoaded = false;
+let fmUploading = false;
+const fmDirCache = {};
+const FM_PAGE_SIZE = 200;
+function fmMsg(text, isErr){
+  const m = $('fm-msg'); if (!m) return;
+  m.textContent = text || '';
+  m.classList.toggle('text-err', !!isErr);
+}
+function renderFmTree(){
+  const box = $('fm-tree'); if (!box) return;
+  const rows = fmTreeRows(fmDirCache, fmDir);
+  box.innerHTML = '<p class="fm-tree__title">目录</p>' + rows.map(r =>
+    `<button class="fm-tree-row${r.dir === fmDir ? ' is-active' : ''}" data-fm-dir="${esc(r.dir)}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.dir || '根目录')}">${r.dir === '' ? '▤' : FOLDER_ICON} ${esc(r.label)}</button>`).join('')
+    + (Object.keys(fmDirCache).length ? '' : '<span class="text-dim">读取中…</span>');
+  box.querySelectorAll('[data-fm-dir]').forEach(el => el.onclick = () => { fmOffset = 0; loadFm(el.dataset.fmDir); });
+}
+function renderFmCrumb(){
+  const box = $('fm-crumb'); if (!box) return;
+  const total = fmTotal != null ? fmTotal : fmItems.length;
+  const pageNo = total ? Math.floor(fmOffset / FM_PAGE_SIZE) + 1 : 1;
+  const pageCount = Math.max(1, Math.ceil(total / FM_PAGE_SIZE));
+  box.innerHTML = fmCrumbParts(fmDir).map(p => `<a data-fm-crumb="${esc(p.dir)}">${esc(p.label)}</a>`).join(' / ')
+    + `<span style="float:right"><span class="text-dim">共 ${total} 项 · 第 ${pageNo}/${pageCount} 页</span> <button class="btn btn--small" id="fm-prev" ${fmOffset <= 0 ? 'disabled' : ''}>上一页</button> <button class="btn btn--small" id="fm-next" ${fmOffset + FM_PAGE_SIZE >= total ? 'disabled' : ''}>下一页</button></span>`;
+  box.querySelectorAll('[data-fm-crumb]').forEach(a => a.onclick = () => { fmOffset = 0; loadFm(a.dataset.fmCrumb); });
+  const prev = $('fm-prev'), next = $('fm-next');
+  if (prev) prev.onclick = () => { if (fmOffset > 0) { fmOffset = Math.max(0, fmOffset - FM_PAGE_SIZE); loadFm(); } };
+  if (next) next.onclick = () => { if (fmOffset + FM_PAGE_SIZE < total) { fmOffset += FM_PAGE_SIZE; loadFm(); } };
+}
+function renderFmList(){
+  const box = $('fm-list'); if (!box) return;
+  const q = ($('fm-search') && $('fm-search').value) || '';
+  const count = $('fm-count');
+  if (fmLoading && !fmLoaded) {
+    const s = fmStateText('loading');
+    box.innerHTML = emptyStateHtml({ compact: true, icon: '▤', title: s.title, text: s.text });
+    if (count) count.textContent = '';
+    return;
+  }
+  if (fmError) {
+    const s = fmStateText('error');
+    box.innerHTML = emptyStateHtml({ compact: true, icon: '!', title: s.title, text: s.text + '（' + fmError + '）' });
+    if (count) count.textContent = '';
+    return;
+  }
+  const shown = fmSort(fmFilter(fmItems, q));
+  if (count) count.textContent = q.trim() ? ('匹配 ' + shown.length + ' 项') : '';
+  if (!fmItems.length) {
+    const s = fmStateText('empty');
+    box.innerHTML = emptyStateHtml({ compact: true, icon: '▤', title: s.title, text: s.text });
+    return;
+  }
+  if (!shown.length) {
+    const s = fmStateText('no-match');
+    box.innerHTML = emptyStateHtml({ compact: true, icon: '◎', title: s.title, text: s.text });
+    return;
+  }
+  box.innerHTML = '<div class="fm-row fm-row--head"><span>名称</span><span>操作</span><span class="fm-meta">大小 · 修改时间</span></div>' + shown.map(f => {
+    const rel = fmJoin(fmDir, f.name);
+    if (f.type === 'dir') {
+      return `<div class="fm-row"><button class="fm-name" data-fm-open-dir="${esc(rel)}" title="${esc(rel)}">${FOLDER_ICON}<span class="fm-name__text">${esc(f.name)}</span></button><span class="fm-actions"><button class="btn btn--small" data-fm-open-dir="${esc(rel)}">进入</button></span><span class="fm-meta">目录${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+    }
+    return `<div class="fm-row"><button class="fm-name" data-fm-preview="${esc(rel)}" data-fm-name="${esc(f.name)}" title="${esc(rel)}"><span aria-hidden="true">📄</span><span class="fm-name__text">${esc(f.name)}</span></button>`
+      + `<span class="fm-actions"><button class="btn btn--small" data-fm-preview="${esc(rel)}" data-fm-name="${esc(f.name)}">预览</button>`
+      + `<a class="btn btn--small" href="${fmDownloadUrl(rel)}" download="${esc(f.name)}">下载</a>`
+      + `<button class="btn btn--small" data-fm-rename="${esc(rel)}" data-fm-name="${esc(f.name)}" title="同目录重命名，目标已存在会被拒绝">重命名</button>`
+      + `<button class="btn btn--small btn--danger" data-fm-delete="${esc(rel)}" title="移入回收站 trash/，可恢复">删除</button></span>`
+      + `<span class="fm-meta">${f.size != null ? fmtBytes(f.size) + '（' + f.size + ' 字节）' : '大小未知'}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
+  }).join('');
+  box.querySelectorAll('[data-fm-open-dir]').forEach(el => el.onclick = () => { fmOffset = 0; loadFm(el.dataset.fmOpenDir); });
+  box.querySelectorAll('[data-fm-preview]').forEach(el => el.onclick = () => previewInto($('fm-preview'), el.dataset.fmPreview, el.dataset.fmName));
+  box.querySelectorAll('[data-fm-delete]').forEach(el => el.onclick = () => fmDelete(el.dataset.fmDelete));
+  box.querySelectorAll('[data-fm-rename]').forEach(el => el.onclick = () => fmRename(el.dataset.fmRename, el.dataset.fmName));
+}
+function renderFm(){ renderFmTree(); renderFmCrumb(); renderFmList(); }
+async function loadFm(dir){
+  if (dir != null) fmDir = dir;
+  fmLoading = true; fmError = '';
+  renderFm();
+  try {
+    const r = await apiFetch('/api/ws?dir=' + encodeURIComponent(fmDir) + '&limit=' + FM_PAGE_SIZE + '&offset=' + fmOffset);
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('读取失败（' + r.status + '）'));
+    const items = Array.isArray(d) ? d : (d && Array.isArray(d.items) ? d.items : null);
+    if (!items) throw new Error('文件列表格式错误');
+    fmItems = items;
+    fmTotal = Array.isArray(d) ? items.length : (d.total != null ? d.total : items.length);
+    fmLoaded = true;
+    if (fmOffset === 0) fmDirCache[fmDir] = items.filter(f => f.type === 'dir').map(f => f.name);
+    /* 目录树需要根目录子目录：不在根目录且未缓存时补取一次（只读）。 */
+    if (fmDir !== '' && !fmDirCache['']) {
+      try {
+        const rr = await apiFetch('/api/ws?dir=&limit=' + FM_PAGE_SIZE + '&offset=0');
+        const dd = await rr.json().catch(() => null);
+        const rootItems = Array.isArray(dd) ? dd : (dd && Array.isArray(dd.items) ? dd.items : []);
+        fmDirCache[''] = rootItems.filter(f => f.type === 'dir').map(f => f.name);
+      } catch (e) { /* 树根补取失败不阻断当前目录列表 */ }
+    }
+  } catch (e) {
+    fmError = e.message || String(e);
+    fmItems = []; fmTotal = null;
+  } finally {
+    fmLoading = false;
+    renderFm();
+  }
+}
+async function fmDelete(rel){
+  if (!dangerConfirm(fmDeleteConfirm(rel))) { fmMsg('已取消删除，未发送任何请求。'); return; }
+  fmMsg('删除中…');
+  try {
+    const r = await apiFetch('/api/ws/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('删除失败（' + r.status + '）'));
+    fmMsg('已删除 ' + rel + '，移入回收站 ' + ((d && d.trashPath) || 'trash/') + '，可恢复。');
+    loadFm();
+  } catch (e) {
+    fmMsg('删除失败：' + (e.message || e) + '。文件未删除，仍在原位置。', true);
+  }
+}
+async function fmRename(rel, name){
+  const next = prompt('输入新名称（仅文件名，不含路径）：', name);
+  if (next == null) { fmMsg('已取消重命名，未发送任何请求。'); return; }
+  const trimmed = String(next).trim();
+  if (trimmed === name) { fmMsg('名称未变化，未发送任何请求。'); return; }
+  if (!fmValidName(trimmed)) { fmMsg('新名称不合法：不能为空、不能含 / 或 \\、不能是 . 或 ..。未发送任何请求。', true); return; }
+  if (!dangerConfirm(fmRenameConfirm(rel, trimmed))) { fmMsg('已取消重命名，未发送任何请求。'); return; }
+  fmMsg('重命名中…');
+  try {
+    const r = await apiFetch('/api/ws/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, newName: trimmed }) });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.error) || ('重命名失败（' + r.status + '）'));
+    fmMsg('已重命名 ' + rel + ' → ' + ((d && d.newPath) || trimmed) + '。');
+    loadFm();
+  } catch (e) {
+    fmMsg('重命名失败：' + (e.message || e) + '。文件未改名，仍为原名。', true);
+  }
+}
+function fmUploadRefreshBtn(){
+  const input = $('fm-file'); if (!input) return;
+  $('fm-upload-btn').disabled = fmUploading || !(input.files && input.files[0]);
+  const nm = $('fm-file-name');
+  if (nm) nm.textContent = (input.files && input.files[0]) ? input.files[0].name : '未选择文件';
+}
+async function uploadFmFile(){
+  const input = $('fm-file');
+  const f = input && input.files && input.files[0];
+  if (!f || fmUploading) return;
+  if (f.size > MAX_UPLOAD_BYTES) { fmMsg('文件超过 10MB（已选 ' + (f.size / 1048576).toFixed(1) + 'MB），请先压缩或拆分再上传', true); return; }
+  fmUploading = true; fmUploadRefreshBtn();
+  fmMsg('上传中…');
+  try {
+    const rel = fmJoin(fmDir, f.name);
+    const data = await fileToBase64(f);
+    const r = await apiFetch('/api/ws/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: rel, data }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('上传失败（' + r.status + '）'));
+    fmMsg('已上传到 ' + (d.name || rel) + (d.size != null ? '（' + d.size + ' 字节）' : ''));
+    input.value = '';
+    await loadFm();
+  } catch (e) {
+    fmMsg('上传失败：' + e.message, true);
+  } finally { fmUploading = false; fmUploadRefreshBtn(); }
+}
+if ($('fm-refresh')) $('fm-refresh').onclick = () => loadFm();
+if ($('fm-search')) $('fm-search').addEventListener('input', renderFmList);
+if ($('fm-search-clear')) $('fm-search-clear').onclick = () => { $('fm-search').value = ''; renderFmList(); };
+if ($('fm-file')) $('fm-file').onchange = fmUploadRefreshBtn;
+if ($('fm-upload-btn')) $('fm-upload-btn').onclick = uploadFmFile;
 
 /* ---------- 工作区回收站（任务 #776） ---------- */
 /* 调控制台 /api/ws/trash（透传到 fleet-ws GET /trash，#774 已上线）列出条目；
@@ -5543,6 +5931,7 @@ $('inbox-next').onclick = () => goInboxPage(inboxPage + 1);
 $('inbox-jump').onclick = () => jumpInboxToId();
 $('inbox-jump-id').addEventListener('keydown', e => { if (e.key === 'Enter') jumpInboxToId(); });
 $('refresh-btn').onclick = () => { refresh(); loadReview(true); loadOutputs(); };
+$('board-more').onclick = () => { boardVisibleLimit += BOARD_INCREMENTAL_STEP; renderBoard(); };
 $('board-agent').onchange = e => { boardFilter.agent = e.target.value; applyBoardFilter(); };
 let boardQTimer = null;
 $('board-q').addEventListener('input', e => {
@@ -5554,6 +5943,90 @@ document.querySelectorAll('#out-filters .chip').forEach(b => b.onclick = () => {
   document.querySelectorAll('#out-filters .chip').forEach(x => x.classList.remove('is-on'));
   b.classList.add('is-on'); outKind = b.dataset.kind; loadOutputs();
 });
+
+/* ---------- #998 终端页签 ---------- */
+let termCwd = '/home/radxa';
+const termHistory = [];
+let termHistIdx = -1;
+let termRunning = false;
+function termAppend(text, cls){
+  const out = $('term-out'); if (!out) return;
+  const span = document.createElement('span');
+  if (cls) span.className = cls;
+  span.textContent = text;
+  out.appendChild(span);
+  out.scrollTop = out.scrollHeight;
+}
+function termSyncCwd(){
+  if ($('term-cwd')) $('term-cwd').textContent = termCwd;
+  if ($('term-prompt')) $('term-prompt').textContent = termCwd + ' $';
+  const hint = $('term-auth-hint');
+  if (hint) hint.style.display = isAuthed() ? 'none' : '';
+}
+async function termRun(){
+  const input = $('term-input');
+  if (!input || termRunning) return;
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  termHistory.push(cmd);
+  termHistIdx = termHistory.length;
+  input.value = '';
+  termAppend('\n' + termCwd + ' $ ' + cmd + '\n', 'term-cmd');
+  termRunning = true;
+  input.disabled = true;
+  if ($('term-run')) $('term-run').disabled = true;
+  if ($('term-msg')) $('term-msg').textContent = '执行中…';
+  try {
+    const r = await apiFetch('/api/terminal/run', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cmd, cwd: termCwd }) });
+    const d = await r.json().catch(() => ({}));
+    if (d.cwd) termCwd = d.cwd;
+    if (r.status === 401) {
+      termAppend('未认证或令牌错误，命令未执行。请重新输入写接口令牌后再试。\n', 'term-err');
+    } else if (!r.ok || d.error) {
+      termAppend((d.error || ('执行失败（' + r.status + '）')) + '\n', 'term-err');
+      if (d.stdout) termAppend(d.stdout.endsWith('\n') ? d.stdout : d.stdout + '\n');
+      if (d.stderr) termAppend(d.stderr.endsWith('\n') ? d.stderr : d.stderr + '\n', 'term-err');
+    } else {
+      if (d.stdout) termAppend(d.stdout.endsWith('\n') ? d.stdout : d.stdout + '\n');
+      if (d.stderr) termAppend(d.stderr.endsWith('\n') ? d.stderr : d.stderr + '\n', 'term-err');
+      if (d.truncated) termAppend('[输出已截断：超过 256KB 上限]\n', 'term-note');
+      if (d.exitCode !== 0 && d.exitCode !== null && d.exitCode !== undefined)
+        termAppend('[退出码 ' + d.exitCode + ']\n', 'term-note');
+    }
+  } catch (e) {
+    termAppend('执行失败：' + e.message + '\n', 'term-err');
+  } finally {
+    termRunning = false;
+    input.disabled = false;
+    if ($('term-run')) $('term-run').disabled = false;
+    if ($('term-msg')) $('term-msg').textContent = '';
+    termSyncCwd();
+    input.focus();
+  }
+}
+(function initTerminal(){
+  const input = $('term-input');
+  if (!input) return;
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); termRun(); }
+    else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (termHistIdx > 0) { termHistIdx--; input.value = termHistory[termHistIdx] || ''; }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (termHistIdx < termHistory.length) {
+        termHistIdx++;
+        input.value = termHistIdx >= termHistory.length ? '' : (termHistory[termHistIdx] || '');
+      }
+    }
+  });
+  if ($('term-run')) $('term-run').onclick = termRun;
+  if ($('term-clear')) $('term-clear').onclick = () => { $('term-out').textContent = ''; input.focus(); };
+  termSyncCwd();
+})();
+
 applyDeepLink();
 refresh(); setInterval(refresh, 10000);
 loadProjects(); loadOutputs(); loadReview(false); loadGate(); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();
