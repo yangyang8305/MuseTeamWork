@@ -750,7 +750,8 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
         <div class="page is-active" data-pane="overview">
           <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
           <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
-          <div class="text-dim" id="ov-boot-tunnel" style="margin:0 0 16px">开机自检读取中…</div>
+          <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
+          <div class="text-dim" id="ov-probe-summary" style="margin:0 0 16px;overflow-wrap:anywhere">探针汇总读取中…</div>
           <div class="kpi-strip" id="kpis"></div>
           <div class="overview-grid">
             <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
@@ -4165,6 +4166,111 @@ async function loadBootTunnel(){
   renderBootTunnelLine();
   renderExceptionZone();
 }
+/* #972 探针汇总总览行：经现有 /api/ws/file 读共享区固定文件
+   probe-summary.json（#970 上线，格式 {generatedAt, windowHours:24,
+   services:{ghostbus/fleet-ws/fleet-console:{count,p95Ms,jitterMs,
+   insufficient}}}，只读），总览异常区下方加一行三服务 24h count/
+   p95/抖动。insufficient=true 只显示「样本不足」不显示 p95/抖动假
+   数字；文件缺失/坏 JSON/字段缺失显示「未知」；generatedAt 超 2 小时
+   标过期。任一服务 p95Ms>1000 或 jitterMs>500 该服务段标红并进异常
+   区计数（见下方异常区接线）。不新增服务端接口，不改 server.mjs。 */
+/* probe-summary-972:start */
+const PROBE_SUMMARY_PATH = 'probe-summary.json';
+const PROBE_SUMMARY_SERVICES = ['ghostbus', 'fleet-ws', 'fleet-console'];
+const PROBE_SUMMARY_STALE_MS = 2 * 3600 * 1000;
+const PROBE_P95_LIMIT_MS = 1000;
+const PROBE_JITTER_LIMIT_MS = 500;
+function probeSummaryFmtMs(v){
+  return String(Math.round(v * 10) / 10);
+}
+function probeSummaryService(name, raw){
+  const unknown = { name, known: false, count: null, p95Ms: null,
+    jitterMs: null, insufficient: false, overThreshold: false };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return unknown;
+  const count = (typeof raw.count === 'number' && Number.isInteger(raw.count) && raw.count >= 0)
+    ? raw.count : null;
+  if (raw.insufficient === true) {
+    return { name, known: true, count, p95Ms: null, jitterMs: null,
+      insufficient: true, overThreshold: false };
+  }
+  const num = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : null;
+  const p95Ms = num(raw.p95Ms);
+  const jitterMs = num(raw.jitterMs);
+  if (count == null || p95Ms == null || jitterMs == null ||
+      raw.insufficient !== false) return unknown;
+  return { name, known: true, count, p95Ms, jitterMs, insufficient: false,
+    overThreshold: p95Ms > PROBE_P95_LIMIT_MS || jitterMs > PROBE_JITTER_LIMIT_MS };
+}
+function probeSummaryModel(data, nowMs){
+  const unknown = { known: false, generatedAt: null, generatedAtJst: null,
+    stale: false, services: PROBE_SUMMARY_SERVICES.map(n => probeSummaryService(n, null)),
+    exception: false, exceptionCount: 0 };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown;
+  if (typeof data.generatedAt !== 'string' ||
+      !data.services || typeof data.services !== 'object' ||
+      Array.isArray(data.services)) return unknown;
+  const genMs = Date.parse(data.generatedAt);
+  const abs = fmtTimeAbs(data.generatedAt);
+  if (!Number.isFinite(genMs) || !abs) return unknown;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const services = PROBE_SUMMARY_SERVICES.map(n => probeSummaryService(n, data.services[n]));
+  const exceptionCount = services.filter(s => s.overThreshold).length;
+  return { known: true, generatedAt: data.generatedAt,
+    generatedAtJst: abs + ' JST', stale: now - genMs > PROBE_SUMMARY_STALE_MS,
+    services, exception: exceptionCount > 0, exceptionCount };
+}
+function probeSummaryParse(text, nowMs){
+  try { return probeSummaryModel(JSON.parse(text), nowMs); }
+  catch (e) { return probeSummaryModel(null, nowMs); }
+}
+function probeSummaryServiceText(s){
+  if (!s.known) return s.name + ' 未知';
+  if (s.insufficient) return s.name + ' 样本不足' +
+    (s.count == null ? '' : '（count ' + s.count + '）');
+  return s.name + ' count ' + s.count + ' · p95 ' + probeSummaryFmtMs(s.p95Ms) +
+    'ms · 抖动 ' + probeSummaryFmtMs(s.jitterMs) + 'ms';
+}
+function probeSummaryLineText(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : probeSummaryModel(model);
+  if (!m.known) return '探针 24h p95/抖动：未知';
+  return '探针 24h p95/抖动（' + m.generatedAtJst + (m.stale ? '，已过期' : '') + '）：' +
+    m.services.map(probeSummaryServiceText).join('；');
+}
+function probeSummaryLineHtml(model){
+  const m = model && typeof model === 'object' && 'known' in model
+    ? model : probeSummaryModel(model);
+  if (!m.known) return '探针 24h p95/抖动：未知';
+  const segs = m.services.map(s => s.overThreshold
+    ? '<span class="text-err">' + probeSummaryServiceText(s) + '</span>'
+    : probeSummaryServiceText(s)).join('；');
+  return '探针 24h p95/抖动（' + m.generatedAtJst + '）' +
+    (m.stale ? ' <span class="badge badge--bad">已过期</span>' : '') + '：' + segs;
+}
+/* probe-summary-972:end */
+let probeSummaryRaw = null;
+let probeSummaryReq = 0;
+function renderProbeSummaryLine(){
+  const box = $('ov-probe-summary');
+  if (box) box.innerHTML = probeSummaryLineHtml(probeSummaryModel(probeSummaryRaw));
+}
+async function loadProbeSummary(){
+  const req = ++probeSummaryReq;
+  try {
+    const r = await apiFetch('/api/ws/file?path=' + encodeURIComponent(PROBE_SUMMARY_PATH));
+    if (req !== probeSummaryReq) return;
+    if (!r.ok) { probeSummaryRaw = null; }
+    else {
+      const text = await r.text();
+      if (req !== probeSummaryReq) return;
+      try { probeSummaryRaw = JSON.parse(text); } catch (e) { probeSummaryRaw = null; }
+    }
+  } catch (e) { if (req === probeSummaryReq) probeSummaryRaw = null; }
+  if (req !== probeSummaryReq) return;
+  renderProbeSummaryLine();
+  renderExceptionZone();
+}
+
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。
    口径（与服务端 v105 同源，只读现有接口，不新增接口）：
    - 停滞任务：/api/state 的 claimed 里 claimedAt 距今超 30 分钟（与服务端 task-stuck 的 STUCK_MS 同口径）；
@@ -4181,8 +4287,9 @@ const EXC_CATS = [
   { key: 'smoke', label: '失败冒烟', tab: 'alerts', badge: 'badge--bad' },
   { key: 'depCooldown', label: '依赖冷却', tab: 'workspace', badge: 'badge--warn' },
   { key: 'bootTunnel', label: '开机自检', tab: 'workspace', badge: 'badge--bad' },
+  { key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' },
 ];
-function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel){
+function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel, probeSummary){
   const now = Date.now();
   const s = st || {};
   const claimed = Array.isArray(s.claimed) ? s.claimed : [];
@@ -4203,11 +4310,15 @@ function computeExceptionZone(st, alerts, reviewPending, depCooldown, bootTunnel
   const btModel = typeof bootTunnelModel === 'function' ? bootTunnelModel(bootTunnel)
     : { known: false, exception: false, exceptionCount: 0 };
   const btCount = btModel.exception ? btModel.exceptionCount : 0;
-  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount;
+  const psModel = typeof probeSummaryModel === 'function' ? probeSummaryModel(probeSummary)
+    : { known: false, exception: false, exceptionCount: 0, services: [] };
+  const psCount = psModel.exception ? psModel.exceptionCount : 0;
+  const total = stuck.length + silent.length + reviewCount + smoke.length + depCount + btCount + psCount;
   return { stuck: { count: stuck.length, items: stuck }, silent: { count: silent.length, items: silent },
     review: { count: reviewCount, items: reviewItems }, smoke: { count: smoke.length, items: smoke },
     depCooldown: { count: depCount, items: dcModel.known ? [dcModel] : [], known: dcModel.known, model: dcModel },
     bootTunnel: { count: btCount, items: btModel.known ? [btModel] : [], known: btModel.known, model: btModel },
+    probeSummary: { count: psCount, items: psModel.known ? psModel.services.filter(s => s.overThreshold) : [], known: psModel.known, model: psModel },
     total, allOk: total === 0 };
 }
 function excDetail(key, item){
@@ -4217,6 +4328,7 @@ function excDetail(key, item){
   if (key === 'review') return item.items.length ? `#${item.items[0].id} ${item.items[0].title}` + (n > 1 ? ` 等 ${n} 项` : '') : `待审 ${n} 项`;
   if (key === 'depCooldown') return item.items.length ? `待冷却 ${item.items[0].pendingCooldown} · 缺依据 ${item.items[0].exceptionMissingBasis}（判定 ${item.items[0].checkedAtJst}）` : `依赖冷却异常 ${n} 项`;
   if (key === 'bootTunnel') return item.items.length ? `FAIL${item.items[0].summary ? ' · ' + item.items[0].summary : ''}（判定 ${item.items[0].atJst}）` : `开机自检异常 ${n} 项`;
+  if (key === 'probeSummary') return item.items.length ? item.items.map(s => `${s.name} p95 ${probeSummaryFmtMs(s.p95Ms)}ms · 抖动 ${probeSummaryFmtMs(s.jitterMs)}ms`).join('；') : `探针超阈 ${n} 项`;
   if (key === 'smoke') return item.items.length ? (item.items[0].title || '冒烟检查失败') + (n > 1 ? ` 等 ${n} 项` : '') : `失败 ${n} 项`;
   return '';
 }
@@ -4225,11 +4337,11 @@ function renderExceptionZone(){
   if (!box) return;
   if (!state) { box.innerHTML = '<span class="text-dim">异常汇总读取中…</span>'; return; }
   const reviewPending = reviewData && reviewData.counts && typeof reviewData.counts.pending === 'number' ? reviewData.counts.pending : null;
-  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw);
+  const z = computeExceptionZone(state, currentAlerts, reviewPending, depCooldownRaw, bootTunnelRaw, probeSummaryRaw);
   if (z.allOk) { box.innerHTML = '<div class="exc-zone__ok">全部正常</div>'; return; }
   const rows = EXC_CATS.filter(c => z[c.key].count > 0).map(c =>
     `<div class="exc-row" data-exc="${c.key}" data-goto="${c.tab}" role="button" tabindex="0"><span class="badge ${c.badge} exc-row__label">${c.label}</span> <span class="exc-row__count">${z[c.key].count}</span> <span class="text-dim">${esc(excDetail(c.key, z[c.key]))}</span> <button class="link-button">查看列表 →</button></div>`).join('');
-  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known));
+  const normals = EXC_CATS.filter(c => z[c.key].count === 0 && !(c.key === 'depCooldown' && !z.depCooldown.known) && !(c.key === 'bootTunnel' && !z.bootTunnel.known) && !(c.key === 'probeSummary' && !z.probeSummary.known));
   const normalLine = normals.length ? `<div class="exc-zone__normal">正常：${normals.map(c => c.label + ' 0').join(' · ')}</div>` : '';
   box.innerHTML = rows + normalLine;
   box.querySelectorAll('.exc-row').forEach(el => {
@@ -4977,7 +5089,7 @@ async function refresh(){
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
   } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message; }
 }
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {

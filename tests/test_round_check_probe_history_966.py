@@ -111,6 +111,9 @@ class ProbeHistory966(unittest.TestCase):
                          os.path.dirname(os.path.abspath(RC_PATH)))
 
     def _run_main(self, argv, env_extra):
+        # #970 起 main 默认还会上传 probe-summary；本套只测落账，关掉汇总避免真发请求
+        if "--no-probe-summary" not in argv:
+            argv = list(argv) + ["--no-probe-summary"]
         def fake_run_all(checker):
             checker.probe_results = list(RESULTS)
             return [{"num": str(i), "name": "x", "ok": True, "detail": {}}
@@ -139,7 +142,8 @@ class ProbeHistory966(unittest.TestCase):
         self.assertEqual(code, 0)
         rows, bad = phs.load_history(self.path)
         self.assertEqual((len(rows), bad), (3, 0))
-        self.assertIn("probe-history 24h:", out.strip().splitlines()[-1])
+        lines = out.strip().splitlines()
+        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-2:]), lines[-2:])
 
     def test_07_append_failure_keeps_exit_code(self):
         # 路径指向目录 -> append 必失败，退出码仍为十项结果（0）
