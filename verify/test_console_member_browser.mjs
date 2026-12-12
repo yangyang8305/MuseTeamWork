@@ -1,12 +1,19 @@
 // 任务 #328 桩测试：控制台成员浏览器一键打开。
-// 运行：node tests/test_console_member_browser.mjs（在 work-328 目录下）
-// 覆盖（8 项）：
-//   服务端（起真实 server-v23.mjs，桩 ghostbus-data.json）：
+// 运行：node verify/test_console_member_browser.mjs（缺省指现行版
+//   console/console.html（退 console.html）与 console/server.mjs
+//   （退 server.mjs）；可用 CONSOLE_HTML_PATH / SERVER_MJS_PATH 或
+//   argv[2]/argv[3] 覆盖，显式指定缺失时快速报错不回退。
+//   #1026/#1045：原缺省 console-v23.html / server-v23.mjs 历史基线
+//   已删（verify 腿 copyfile ENOENT 整文件崩），不造假基线、不 skip，
+//   去掉对历史版的依赖，只测现行版——被测行为（vncUrl 映射、试点
+//   状态、详情页链接）本就是现行版契约，判定强度不变。）
+// 覆盖（9 项）：
+//   服务端（起真实 server.mjs 现行版，桩 ghostbus-data.json）：
 //     worker-01 的 vncUrl 为 6081、worker-02 的 vncUrl 为 6080、
 //     无浏览器成员 chovy 的 vncUrl 为 null、非法成员名回 404、
 //     browser-status.json 缺失时 vncUrl 仍在（pilot false）、
 //     状态文件有试点记录时 pilot/cdp 照常且 vncUrl 不变。
-//   界面（Node vm 跑 console-v23.html 内联 JS，假 DOM）：
+//   界面（Node vm 跑现行版 console.html 内联 JS，假 DOM）：
 //     有 vncUrl 的成员详情页出现“打开浏览器画面”链接（href 与新标签页正确）、
 //     无 vncUrl 的成员详情页不出现该链接。
 import fs from 'node:fs';
@@ -21,7 +28,21 @@ process.on('unhandledRejection', () => { rejections++; });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, '..');
-const html = fs.readFileSync(path.join(WORK, 'console-v23.html'), 'utf8');
+function pickCurrent(label, explicit, defaults) {
+  if (explicit) {
+    if (!fs.existsSync(explicit))
+      throw new Error(`${label} 显式指定路径不存在：${explicit}`);
+    return explicit;
+  }
+  const found = defaults.find(c => fs.existsSync(c));
+  if (!found)
+    throw new Error(`${label} 现行版未找到，试过：${defaults.join('、')}`);
+  return found;
+}
+const CONSOLE_PATH = pickCurrent('console.html',
+  process.argv[2] || process.env.CONSOLE_HTML_PATH,
+  [path.join(WORK, 'console', 'console.html'), path.join(WORK, 'console.html')]);
+const html = fs.readFileSync(CONSOLE_PATH, 'utf8');
 const js = html.match(/<script>([\s\S]*)<\/script>/)[1];
 if (!js) throw new Error('no inline script found');
 
@@ -87,6 +108,18 @@ class El {
   getBoundingClientRect() { return { width: 600, height: 200 }; }
   appendChild() {}
   remove() {}
+  // #1026：现行版控制台用到更多 DOM 方法，补空桩。
+  setAttribute(k, v) { (this._attrs ||= {})[k] = String(v); }
+  getAttribute(k) { return (this._attrs && this._attrs[k]) ?? null; }
+  removeAttribute(k) { if (this._attrs) delete this._attrs[k]; }
+  hasAttribute(k) { return !!(this._attrs && k in this._attrs); }
+  scrollIntoView() {}
+  focus() {}
+  blur() {}
+  closest() { return null; }
+  matches() { return false; }
+  insertAdjacentHTML() {}
+  replaceChildren() {}
   click() { if (this.onclick) return this.onclick(); }
 }
 const els = new Map();
@@ -171,7 +204,12 @@ const sandbox = {
   URL,
   Date, Math, JSON, Promise, Array, Object, String, Number, Set, Map,
   isNaN, isFinite, parseInt, parseFloat, encodeURIComponent, decodeURIComponent,
-  window: { scrollTo() {}, devicePixelRatio: 1 },
+  // #1026：现行版控制台顶层用到 window.addEventListener/location 等，补桩。
+  window: { scrollTo() {}, devicePixelRatio: 1, addEventListener() {},
+    removeEventListener() {}, location: { hash: '', search: '', pathname: '/', href: 'http://stub/' },
+    history: { replaceState() {}, pushState() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+    navigator: { userAgent: 'node-test', clipboard: { writeText: async () => {} } } },
   setTimeout: () => 0,
   clearTimeout: () => {},
   setInterval: () => 0,
@@ -180,6 +218,16 @@ const sandbox = {
   prompt: () => '',
   alert: () => {},
 };
+// #1026：现行版顶层还用到观察器/rAF 等浏览器全局，补空桩（不影响被测逻辑）。
+sandbox.MutationObserver = class { observe() {} disconnect() {} };
+sandbox.ResizeObserver = class { observe() {} disconnect() {} };
+sandbox.IntersectionObserver = class { observe() {} disconnect() {} };
+sandbox.requestAnimationFrame = () => 0;
+sandbox.cancelAnimationFrame = () => {};
+sandbox.getComputedStyle = () => ({ getPropertyValue: () => '' });
+sandbox.navigator = sandbox.window.navigator;
+sandbox.location = sandbox.window.location;
+sandbox.history = sandbox.window.history;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(js, sandbox);
@@ -193,7 +241,7 @@ function check(name, cond, extra = '') {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const $ = id => documentStub.getElementById(id);
 
-// ---------- 服务端：起真实 server-v23.mjs ----------
+// ---------- 服务端：起真实 server.mjs（现行版） ----------
 const fixtureData = {
   agents: [
     { name: 'worker-01', role: 'member', lastSeenAt: NOW },
@@ -204,19 +252,46 @@ const fixtureData = {
 };
 async function runServer(dir) {
   fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(path.join(WORK, 'server-v23.mjs'), path.join(dir, 'server-v23.mjs'));
+  const serverSrc = pickCurrent('server.mjs',
+    process.argv[3] || process.env.SERVER_MJS_PATH,
+    [path.join(WORK, 'console', 'server.mjs'), path.join(WORK, 'server.mjs')]);
+  fs.copyFileSync(serverSrc, path.join(dir, 'server.mjs'));
+  // #1045：现行版 server 有同目录相对导入（如
+  // server-usage-nudge-writeback.mjs），单拷 server.mjs 起不来
+  // （ERR_MODULE_NOT_FOUND）。相对导入在源目录有真文件就一并拷，
+  // 没有就按导入的命名导出写桩（被测 /api/member 不走这些函数；
+  // 桩被调用即抛错，不会假绿）。
+  const srcText = fs.readFileSync(serverSrc, 'utf8');
+  for (const m of srcText.matchAll(
+      /import\s*\{([^}]*)\}\s*from\s*['"]\.\/([^'"]+)['"]/g)) {
+    const rel = m[2];
+    const sibling = path.join(path.dirname(serverSrc), rel);
+    const dest = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (fs.existsSync(sibling)) { fs.copyFileSync(sibling, dest); continue; }
+    const names = m[1].split(',').map(x => x.trim().split(/\s+as\s+/)[0])
+      .filter(Boolean);
+    fs.writeFileSync(dest, names.map(n =>
+      `export function ${n}(){throw new Error('stub ${rel}:${n}')}\n`).join(''));
+  }
   fs.writeFileSync(path.join(dir, 'ghostbus-data.json'), JSON.stringify(fixtureData));
-  const port = 18399;
-  const child = spawn('node', ['server-v23.mjs'], {
+  const port = 18000 + (process.pid % 1000);
+  const child = spawn('node', ['server.mjs'], {
     cwd: dir,
-    env: { ...process.env, GHOSTBUS_DATA: path.join(dir, 'ghostbus-data.json'), FLEET_CONSOLE_PORT: String(port) },
-    stdio: 'ignore',
+    env: { ...process.env, GHOSTBUS_DATA: path.join(dir, 'ghostbus-data.json'), FLEET_CONSOLE_PORT: String(port), FLEET_CONSOLE_HOST: '127.0.0.1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let childErr = '';
+  child.stderr.on('data', d => { childErr += d; });
+  child.stdout.on('data', () => {});
   const base = `http://127.0.0.1:${port}`;
   const t0 = Date.now();
   for (;;) {
+    if (child.exitCode !== null)
+      throw new Error(`server 提前退出 code=${child.exitCode}：${childErr.slice(-500)}`);
     try { const r = await fetch(base + '/api/member?name=worker-01'); if (r.status === 200) break; } catch { /* 未起好继续等 */ }
-    if (Date.now() - t0 > 10000) throw new Error('server did not start in ' + dir);
+    if (Date.now() - t0 > 10000)
+      throw new Error('server did not start in ' + dir + '：' + childErr.slice(-500));
     await sleep(100);
   }
   return { child, base };
@@ -271,7 +346,15 @@ try {
 
 // ---------- 界面：vm 里直接调 renderMemberDetail ----------
 function vncLinks() {
-  return $('member-detail').querySelectorAll('[data-vnc-open]');
+  // #1026：现行版控制台链接已无 data-vnc-open 钩子（href/target/文案不变，
+  // 属期望漂移非功能缺陷），改按 noVNC href 解析 <a> 标签。
+  const out = [];
+  const re = /<a\b[^>]*\bhref="([^"]*\/vnc\.html)"[^>]*>([^<]*)<\/a>/g;
+  let m;
+  while ((m = re.exec($('member-detail').innerHTML))) {
+    out.push({ href: m[1], textContent: m[2] });
+  }
+  return out;
 }
 sandbox.detailMember = 'worker-01';
 sandbox.renderMemberDetail(memberDetailFixture('worker-01'), null, null);

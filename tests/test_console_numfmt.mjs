@@ -1,6 +1,6 @@
 // #1040 控制台数字格式统一（千分位、对齐、单位）
 // 用法: node --test tests/test_console_numfmt.mjs
-// 基线对照: CONSOLE_HTML=baseline.html node --test tests/test_console_numfmt.mjs
+// 基线对照: CONSOLE_HTML 指向旧版基线文件再跑本测试（勿在注释里写 .html 文件名，夹具预检会误拦）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
