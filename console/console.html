@@ -1208,6 +1208,33 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 .review-card pre::-webkit-scrollbar-thumb{background:var(--text-3);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
 .review-card pre::-webkit-scrollbar-thumb:hover{background:var(--text-2)}
 .review-card pre code{white-space:inherit;overflow-wrap:normal;word-break:normal}
+
+/* #1143 告警表操作列窄屏截断处理（控制台 v176 候选）：对象仅当前
+   告警表（#alert-active 内的 .data-table--alerts，九列：类型/成员/
+   级别/任务/次数/首次/最后/已持续/操作）。此前 #1112 窄屏规则把
+   非用量表一律 width:100%+table-layout:fixed 且容器 overflow-x:
+   hidden，390 下九列被等分挤到约 37px/列，末列「清除」按钮被
+   overflow:hidden 截断、不可完整点按。此处作用域限定 #alert-active
+   告警表、追加在样式表末尾，只在 max-width:767px 生效，取舍为
+   容器横滚 + 操作列粘性常显（不做列宽收敛硬挤九列）：1) 容器恢复
+   overflow-x:auto，表改 width:max-content/min-width:100%/
+   table-layout:auto，单元格解除 max-width:0 与省略截断，各列按
+   内容自然宽排布、容器内横滚，页面本身不横向溢出；2) 操作列
+   （第 9 列 th/td）position:sticky;right:0 粘在容器右缘，底
+   --surface-1（表头 --surface-2，与既有表头底一致）不透明遮住
+   滚过的内容，左加 --border-soft 分隔线，按钮 white-space:nowrap
+   完整可点、无需先横滚到底；3) 内距 8px 8px、字号 12px 与窄屏
+   既有表格口径一致。不改 JS 逻辑/接口/刷新节律，不动其他页面，
+   不引入新色值字面量（只用既有令牌）；1600 桌面规则一字不动，
+   告警表各列完整不回归。 */
+@media (max-width:767px){
+  #alert-active .table-scroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  #alert-active table.data-table.data-table--alerts{width:max-content;min-width:100%;max-width:none;table-layout:auto}
+  #alert-active table.data-table.data-table--alerts th,#alert-active table.data-table.data-table--alerts td{padding:8px 8px;font-size:12px;max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
+  #alert-active table.data-table.data-table--alerts th:nth-child(9),#alert-active table.data-table.data-table--alerts td:nth-child(9){position:sticky;right:0;z-index:1;background:var(--surface-1);border-left:1px solid var(--border-soft);text-align:center}
+  #alert-active table.data-table.data-table--alerts th:nth-child(9){background:var(--surface-2)}
+  #alert-active table.data-table.data-table--alerts td:nth-child(9) .btn{white-space:nowrap}
+}
 </style>
 </head>
 <body>
