@@ -1036,6 +1036,35 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 @media (prefers-reduced-motion:reduce){
   .back-to-top,.back-to-top.is-on{transition:none;transform:none}
 }
+/* #1112 390 窄屏导航折叠与表格列收敛：仅 max-width:767px（390 在内），
+   1600/2560/3840 桌面规则一字不动。导航：横滑条左右渐隐提示——
+   在起点只右缘淡出、在中间两缘都淡出、到终点只左缘淡出（is-at-start/
+   is-at-end 由 updateNavHint 按 scrollLeft 维护，当前页由
+   scrollActiveNavIntoView 自动滚入可见区居中）。表格：主要数据表
+   （看板/待审/告警/审计/用量台账共用 .table-scroll>.data-table，
+   用量台账已有五列收敛不重复覆盖）改 width:100%+table-layout:fixed，
+   不再 max-content 横滚；次要列单行截断省略，关键列（首列名称/
+   .num 数字/.ident/.nowrap 状态类）white-space:nowrap 不折行；
+   容器 overflow-x:hidden，页面无横向溢出。只用既有令牌与 mask
+   透明渐变（与 #389/#420 既有淡出同法），不加新色值。 */
+@media (max-width:767px){
+  .nav-list.is-scrollable.is-at-start:not(.is-at-end){-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)}
+  .nav-list.is-scrollable:not(.is-at-start):not(.is-at-end){-webkit-mask-image:linear-gradient(to right,transparent,#000 28px,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,transparent,#000 28px,#000 calc(100% - 28px),transparent)}
+  .nav-list.is-scrollable:not(.is-at-start).is-at-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 28px);mask-image:linear-gradient(to right,transparent,#000 28px)}
+  .table-scroll{overflow-x:hidden;max-width:100%}
+  .table-scroll table.data-table:not(.data-table--usage){width:100%;max-width:100%;table-layout:fixed}
+  .table-scroll table.data-table:not(.data-table--usage) th,.table-scroll table.data-table:not(.data-table--usage) td{padding:8px 4px;font-size:11px;max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .table-scroll table.data-table:not(.data-table--usage) td:first-child,.table-scroll table.data-table:not(.data-table--usage) th:first-child{font-weight:600;color:var(--text-1)}
+  .table-scroll table.data-table:not(.data-table--usage) td.num,.table-scroll table.data-table:not(.data-table--usage) th.num,.table-scroll table.data-table:not(.data-table--usage) td.ident,.table-scroll table.data-table:not(.data-table--usage) td.nowrap,.table-scroll table.data-table:not(.data-table--usage) th.nowrap{white-space:nowrap;text-overflow:clip}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(1){width:15%}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(2){width:13%}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(3){width:20%}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(4){width:17%}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(5){width:17%}
+  .table-scroll table.data-table:not(.data-table--usage):not(.data-table--alerts) th:nth-child(6){width:18%}
+  .table-scroll table.kv-table{width:100%;max-width:100%;table-layout:fixed}
+  .table-scroll table.kv-table td{overflow-wrap:anywhere}
+}
 </style>
 </head>
 <body>
@@ -2210,6 +2239,7 @@ function switchTab(name, opts){
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
   if (typeof buildSectionAnchors === 'function') { buildSectionAnchors(); updateBackToTop(); }
+  if (typeof scrollActiveNavIntoView === 'function') scrollActiveNavIntoView();
 }
 document.querySelectorAll('.nav-item').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
 /* #1108 长页页内锚点与回到顶部：滚动容器是 .content。当前页已有
@@ -2276,17 +2306,34 @@ document.addEventListener('click', e => {
   if (g) switchTab(g.dataset.goto);
 });
 /* P0 #389：390 下导航横向滚动提示——有未滚内容时右缘淡出，滚到底后取消 */
+/* #1112：补左缘渐隐（is-at-start）与当前页自动滚入可见区。导航条
+   仅窄屏横滑（scrollWidth>clientWidth）时才滚，桌面纵向导航不受
+   影响；居中定位用 rect 差计算，不用 scrollIntoView 以免带动页面
+   纵向滚动；prefers-reduced-motion 时不用平滑。 */
 function updateNavHint(){
   const nl = $('nav-list'); if(!nl) return;
   const over = nl.scrollWidth > nl.clientWidth + 1;
   nl.classList.toggle('is-scrollable', over);
+  nl.classList.toggle('is-at-start', !over || nl.scrollLeft <= 1);
   nl.classList.toggle('is-at-end', over && nl.scrollLeft + nl.clientWidth >= nl.scrollWidth - 1);
+}
+function scrollActiveNavIntoView(){
+  const nl = $('nav-list'); if(!nl) return;
+  if (nl.scrollWidth <= nl.clientWidth + 1) return;
+  const item = nl.querySelector('.nav-item.is-active'); if(!item) return;
+  const left = nl.scrollLeft + item.getBoundingClientRect().left - nl.getBoundingClientRect().left
+    - (nl.clientWidth - item.getBoundingClientRect().width) / 2;
+  const max = nl.scrollWidth - nl.clientWidth;
+  const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  nl.scrollTo({ left: Math.max(0, Math.min(max, left)), behavior: reduced ? 'auto' : 'smooth' });
+  updateNavHint();
 }
 (function(){
   const nl = $('nav-list'); if(!nl) return;
   nl.addEventListener('scroll', updateNavHint, {passive:true});
-  window.addEventListener('resize', updateNavHint);
+  window.addEventListener('resize', () => { updateNavHint(); scrollActiveNavIntoView(); });
   updateNavHint();
+  scrollActiveNavIntoView();
 })();
 /* #420 #8/#9/#24/#26：表格横向滚动提示——与 #3 已用做法（#389 导航）同法：
    .table-scroll 有未滚内容时加 .is-scrollable，滚到底加 .is-at-end；

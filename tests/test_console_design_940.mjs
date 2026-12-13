@@ -19,7 +19,8 @@ ok('字体阶梯令牌 20/15.5/14/13/12', ['--fs-page:20px','--fs-panel:15.5px',
 ok('强调色浅底派生档', css.includes('--accent-soft:#e3ebf4') && css.includes('--accent-softer:#eef3f9'));
 ok('卡片圆角 14 / 控件 8', css.includes('--radius-card:14px') && /\.btn\{[^}]*border-radius:8px/.test(css));
 ok('阴影克制一档', css.includes('--shadow-card:0 1px 2px'));
-ok('无渐变/发光充设计感', !/linear-gradient|radial-gradient|text-shadow|filter:\s*drop-shadow/.test(css));
+// mask-image 渐隐（#389/#420/#1112 导航边缘提示）是功能性遮罩非背景渐变，先剔除再查
+ok('无渐变/发光充设计感', !/linear-gradient|radial-gradient|text-shadow|filter:\s*drop-shadow/.test(css.replace(/-webkit-mask-image:[^;}]+;?/g,'').replace(/(^|[;{])mask-image:[^;}]+;?/g,'$1')));
 // 排版层级
 ok('页标题 20/650', /\.top-bar-title\{font-size:var\(--fs-page\);font-weight:650/.test(css));
 ok('面板标题 15.5/650', /\.panel-title\{font-size:var\(--fs-panel\);font-weight:650/.test(css));

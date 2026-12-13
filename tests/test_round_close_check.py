@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""round_close_check.py 测试（任务 #1109）。构造样本，不碰真实仓库。
+"""round_close_check.py 测试（任务 #1109，#1113 增误报样本）。构造样本，不碰真实仓库。
 
 运行：python3 -m unittest discover -s tests -v
 基线对照：ROUND_CLOSE_CHECK=/nonexistent/round_close_check.py 同套应失败。
@@ -156,6 +156,108 @@ class RoundCloseCheckTest(unittest.TestCase):
         self.assertIn("RESULT: OK", r.stdout)
         self.assertIn("unchecked_count: 3", r.stdout)
         self.assertIn("UI=19", r.stdout)
+
+
+STATUS_MESSY = """# STATUS
+
+## 2026-12-13 19:49 轮
+- 派 #1108；验收 #1104。
+- 当日类别计数：UI=19、功能=8、可靠性与缺陷=7、测试=3、性能=5、安全与权限=6、文档与接入=5
+
+## 2026-12-13 20:49 轮
+- 02:80 这一轮的说明 bullet，不是轮次标题。
+- 验收 #1110、#1109 过审（对照任务#700）；新派 #1112、#1113。
+- 测试说明：历史任务#700 与纯提及 #701 都不算本轮任务；派生样本 #702 也不算。
+- 控制台自动派用量自报 #1106、#1107。
+- 当日类别计数：UI=20、功能=8、可靠性与缺陷=7、测试=4、性能=5、安全与权限=6、文档与接入=6（v21=5、（=6、安全=99、其他=3）
+"""
+
+DELIVERIES_MESSY = """# v168 交付清单
+- [x] #1109 轮次收尾核对 过审
+- [x] #1110 基线重试 过审
+- [ ] #1112 窄屏导航 交下一轮验收
+- [ ] #1113 解析口径修正 仍未回报
+"""
+
+
+class RoundCloseCheck1113Test(unittest.TestCase):
+    """#1113 四类误报样本：标题行/垃圾计数键/纯提及/--ignore。"""
+
+    def setUp(self):
+        RoundCloseCheckTest.setUp(self)
+
+    def write(self, **kw):
+        RoundCloseCheckTest.write(self, **kw)
+
+    def run_cli(self, *extra):
+        return RoundCloseCheckTest.run_cli(self, *extra)
+
+    def run_json(self, *extra):
+        return RoundCloseCheckTest.run_json(self, *extra)
+
+    def test_round_title_and_time_from_heading_not_bullet(self):
+        self.write(status=STATUS_MESSY, deliveries=DELIVERIES_MESSY)
+        _r, out = self.run_json("--ignore", "1106,1107")
+        self.assertEqual(out["round_title"], "## 2026-12-13 20:49 轮")
+        self.assertEqual(out["round_time"], "2026-12-13 20:49")
+
+    def test_daily_counts_fixed_seven_garbage_ignored(self):
+        self.write(status=STATUS_MESSY, deliveries=DELIVERIES_MESSY)
+        _r, out = self.run_json("--ignore", "1106,1107")
+        self.assertEqual(out["category_counts"], {
+            "UI": 20, "功能": 8, "可靠性与缺陷": 7, "测试": 4,
+            "性能": 5, "安全与权限": 6, "文档与接入": 6})
+        self.assertEqual(out["category_count_total"], 56)
+
+    def test_pure_mentions_not_in_status_tasks(self):
+        self.write(status=STATUS_MESSY, deliveries=DELIVERIES_MESSY)
+        r, out = self.run_json("--ignore", "1106,1107")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(out["status_tasks"],
+                         [1109, 1110, 1112, 1113])
+        for mention in (700, 701, 702):
+            self.assertNotIn(mention, out["only_in_status"])
+
+    def test_without_ignore_usage_tasks_are_the_only_diff(self):
+        self.write(status=STATUS_MESSY, deliveries=DELIVERIES_MESSY)
+        r, out = self.run_json()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(out["only_in_status"], [1106, 1107])
+        self.assertEqual(out["only_in_deliveries"], [])
+
+    def test_ignore_excludes_both_sides_and_unchecked(self):
+        deliveries = DELIVERIES_MESSY + "- [ ] #1106 用量自报\n"
+        self.write(status=STATUS_MESSY, deliveries=deliveries)
+        r, out = self.run_json("--ignore", "#1106", "--ignore", "1107")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(out["ignored_tasks"], [1106, 1107])
+        self.assertNotIn(1106, out["delivery_tasks"])
+        self.assertEqual(out["unchecked_without_handover"], [])
+
+    def test_leading_subitem_tasks_collected(self):
+        status = ("# STATUS\n\n## 2026-12-13 20:49 轮\n"
+                  "- 新派：\n  - #1112 窄屏导航\n  - #1113 解析修正\n"
+                  "- 验收 #1110 过审。\n"
+                  "- 说明里提及任务#700 不算。\n")
+        deliveries = "- [x] #1110 a\n- [x] #1112 b\n- [x] #1113 c\n"
+        self.write(status=status, deliveries=deliveries)
+        r, out = self.run_json()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(out["status_tasks"], [1110, 1112, 1113])
+
+    def test_invalid_time_not_reported_as_round_time(self):
+        status = ("# STATUS\n\n## 某轮\n"
+                  "- 02:80 说明 bullet 含轮字。\n"
+                  "- 派 #1112。\n")
+        self.write(status=status, deliveries="- [x] #1112 a\n")
+        _r, out = self.run_json()
+        self.assertNotEqual(out["round_time"], "02:80")
+        self.assertEqual(out["status_tasks"], [1112])
+
+    def test_ignore_invalid_value_exits_2(self):
+        self.write()
+        r = self.run_cli("--ignore", "abc")
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":
