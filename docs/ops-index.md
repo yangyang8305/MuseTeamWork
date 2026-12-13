@@ -98,3 +98,4 @@
 - `docs/repo-root-catalog.md`：仓库根目录条目分类盘点，只盘点不删除。
 - `docs/workspace-quota-cleanup.md`：共享区配额候选规则与人工确认流程。
 - `docs/failure-postmortem.md`：失败复盘模板与首批三起登记（触发条件/时间线/促成因素/行动项表/关闭标准），核对脚本 `docs/check_failure_postmortem.py`；与本索引互链。
+- `docs/smoke-dual-check.md`：冒烟双路核对操作速查，派冒烟前双路放置守门、成员回写、验收四格核对、smoke-latest.json 台账与常见失败处置；与本索引互链。
