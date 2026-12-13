@@ -99,6 +99,8 @@ check("全站 text-decoration 只在统一集合内（基态 none/悬停 underli
     // #1007 同步 v144 文件管理新页签：文件名悬停同口径 underline、操作区按钮基态 none
     if (sel === ".fm-name:hover") return m[1].trim() === "underline";
     if (sel === ".fm-actions .btn") return m[1].trim() === "none";
+    // #1089 同步 v163 清理卡目录行：悬停同口径 accent+underline
+    if (sel === ".ws-clean-top__row:hover .ws-clean-top__name") return m[1].trim() === "underline";
     return false;
   }));
 
