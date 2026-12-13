@@ -370,6 +370,12 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .output-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:16px}
 .output-card{border:1px solid var(--border);border-radius:var(--radius-ctl);overflow:hidden;cursor:pointer;background:var(--surface-1);min-width:0}
 .output-card img,.output-card video{width:100%;height:auto;aspect-ratio:3/2;object-fit:cover;display:block;background:var(--surface-2)}
+/* #1081 产出库视频卡片角标：右下角显示大小（有时长字段再加 m:ss），
+   底/字/边走既有 --surface-1/--text-1/--border 令牌，不新造色值；
+   bottom:56px 避开视频控件条、pointer-events:none 不挡点击，max-width+省略防 390 溢出，
+   角标在媒体区内、不遮下方文件名。 */
+.output-card__media{position:relative}
+.output-card__badge{position:absolute;right:8px;bottom:56px;max-width:calc(100% - 16px);background:var(--surface-1);color:var(--text-1);border:1px solid var(--border);border-radius:999px;padding:2px 8px;font-size:12px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .output-card__cap{padding:8px 12px;font-size:12px;overflow-wrap:anywhere}
 .output-card__placeholder{aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;color:var(--text-3);background:var(--surface-2);font-size:14px;padding:8px;text-align:center;overflow-wrap:anywhere}
 .version-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
@@ -4992,6 +4998,22 @@ function outputThumbError(el){
   d.textContent = '图片加载失败';
   el.replaceWith(d);
 }
+/* #1081 视频角标文案：大小走 fmtBytes（人类可读）；时长只认数据里
+   duration/durationSec/durationSeconds 三个字段之一且为有限非负数，
+   格式化 m:ss；无时长只显示大小、不编造；两者皆无则不渲染角标。 */
+function outputVideoBadge(f){
+  const parts = [];
+  if (f.size != null && Number.isFinite(Number(f.size)) && Number(f.size) >= 0)
+    parts.push(fmtBytes(f.size));
+  const dur = f.duration != null ? f.duration
+    : (f.durationSec != null ? f.durationSec : f.durationSeconds);
+  if (dur != null && Number.isFinite(Number(dur)) && Number(dur) >= 0) {
+    const s = Math.round(Number(dur));
+    parts.push(Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'));
+  }
+  return parts.length
+    ? `<span class="output-card__badge">${parts.join(' · ')}</span>` : '';
+}
 let outputsShown = OUTPUT_SHOW_STEP;
 function renderOutputs(){
   const box = $('outputs');
@@ -5002,7 +5024,7 @@ function renderOutputs(){
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
     const cap = `<div class="output-card__cap">${esc(f.path)}<br><span class="text-faint">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
     if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${f.thumb || url}" alt="${esc(f.name)}" loading="lazy" decoding="async" onerror="outputThumbError(this)">${cap}</div>`;
-    if (f.kind === 'video') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><video src="${url}" controls preload="metadata"></video>${cap}</div>`;
+    if (f.kind === 'video') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><div class="output-card__media"><video src="${url}" controls preload="metadata"></video>${outputVideoBadge(f)}</div>${cap}</div>`;
     return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><div class="output-card__placeholder">📄 ${esc(f.name)}</div>${cap}</div>`;
   }).join('') + '</div>' + (outputsList.length > outputsShown ? `<div class="show-more-row"><button class="btn" id="outputs-more">显示更多（剩 ${outputsList.length - outputsShown} 个）</button></div>` : '');
   box.querySelectorAll('.output-card').forEach(el => el.onclick = () => {

@@ -5128,3 +5128,19 @@
 - 用量：总管 84%（stale 43.8 小时，12-13 14:06 重置）、worker-01 75%（stale 43.0 小时）、worker-02 80%，均低于 95% 停派线。
 - 遗留：v161 部署与 #1082/#1083 脚本入库交下一建造轮、overview_fold 时序偶发、守听锁数据路径、v106 审查补派、worker-01/总管用量 stale。工作区另有主对话遗留未提交改动，本轮未动（只提交 PRODUCT.md、STATUS.md、deliveries/v209.md）。
 - 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-13 14:49 轮（建造轮；当日考察轮已于 13:49 完成，本轮不是考察轮）
+- 轮初 ensure_tunnel PASS（隧道文件恢复），round_check2 8/10（④用量 stale chovy 44.8 小时/worker-01 44.0 小时、⑤critical 3：usage-line chovy:84、worker-02:80、workspace-quota 2150，预期内）；headSeq 10139，任务 1084（done 990、cancelled 94、open 0），待审 0。交付清单审计：v209 遗留 v161 部署与 #1082/#1083 入库本轮接手，v106 审查补派仍未补（如实记），本轮写 v210。
+- 上轮遗留闭合：#1081 视频卡片角标部署现网 v161（备份 console.html.bak-v160，现网 464136 字节 sha 2380d633… 与候选一致，三服务 active），console/console.html、console-v161.html、测试 test_video_card_badge_1081.mjs（复跑 8/8）入库，基线 console-v161.html.b64 双路同步 RESULT OK；#1082 deliveries_version_check.py（3910 字节 sha 9437f88a…）与测试入库，复跑 13/13，真实 deliveries 169 件缺号 37-41；#1083 ws_stale_baseline_scan.py（6398 字节 sha 58d4a15c…）与测试入库（测试默认路径改 ../ 口径），复跑 12/12。PRODUCT.md 三项划 [x]。
+- 本轮新派 4 件（#1085/#1086 worker-01、#1087/#1088 worker-02；用量 worker-01 75% stale/worker-02 80%，低于 95% 停派线；心跳均在数分钟内），验收交下一轮：
+  - #1085 → worker-01 UI（当日 UI 第 14 项）：上传进度与成功标示，基线 console-v161.html.b64，候选 v162，含改前/改后 1600 与改后 390 截图逐张自审、测试不少于 6 项验收点。
+  - #1086 → worker-01 功能（当日功能第 6 项，本轮新提）：用量重置倒计时清单 usage_reset_countdown.py，已写进 PRODUCT.md；输入 inputs-20261213-1449/usage.json 已放共享区。轮末已完成（消息 #1358 自报测试 11/11），验收交下一轮核对实际产出。
+  - #1087 → worker-02 可靠性与缺陷（当日可靠性第 5 项，考察轮新增）：任务死信清单 task_dead_letter.py；输入 inputs-20261213-1449/tasks.json（1084 件导出）已放共享区。
+  - #1088 → worker-02 冒烟 20261213n（当日测试第 20 项）：源 188 字节 sha f55cdd23… 已双路放置，回写后 smoke_dual_check 四格核对。
+- 新功能提案：用量重置倒计时清单（功能类，源于用量 stale 44 小时且 chovy 重置点 14:06 已过而台账未刷新），已写进 PRODUCT.md 均衡迭代清单末尾（说明＋验收标准），本轮派 #1086 推进。
+- 全套测试（work/suite-20261213-1449.log，SUITE_EXIT=1）：Python 1651/1651、node-verify 408/408、tests-stubs 1052/1054（1 跳过，1 红 test_console_overview_fold，时序偶发同款）、probe-console-live 10/10 PASS（1600x900 十页均为 900，390/2560/3840 无横向溢出）。未全绿如实记。
+- 当日类别计数（2026-12-13，轮末，含本轮已派未验收）：UI 14（6/6 达标）、功能 6、可靠性与缺陷 5、测试 20、性能 3、安全与权限 4、文档与接入 4。
+- 用量：总管 84%（stale 44.8 小时，重置点 12-13 14:06 已过、台账未刷新）、worker-01 75%（stale）、worker-02 80%，均低于 95% 停派线。
+- 中转与 A7A 三服务 active，控制台 html v161；任务 1088（open 3 均为本轮新派进行中，#1086 已完成待验收），待审清零（#1086 待下轮评审）。
+- 遗留：#1085-#1088 验收、overview_fold 时序偶发、守听锁数据路径、v106 审查补派、worker-01/总管用量 stale。工作区另有主对话遗留未提交改动，本轮未动（只提交本轮文件）。
+- 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
