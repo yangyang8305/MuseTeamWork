@@ -184,11 +184,12 @@ textarea{line-height:1.5}
 .member-card__head .badge{font-size:14px;font-weight:600;line-height:22px}
 .member-card__seen{margin-top:8px;font-size:14px;font-weight:600;color:var(--text-2)}
 .member-card__usage{margin-top:8px;font-size:12px;font-weight:400;color:var(--text-2);font-variant-numeric:tabular-nums}
-.avatar{border-radius:50%;object-fit:cover;vertical-align:-6px;background:var(--surface-2);color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-weight:500;flex:0 0 auto}
-.avatar--sm{width:22px;height:22px;font-size:12px}
-.avatar--md{width:40px;height:40px;font-size:16px}
-.avatar--lg{width:56px;height:56px;font-size:16px}
-span.avatar{border:1px solid var(--border)}
+/* #1061 头像尺寸三档统一：sm 列表/消息头、md 成员列表/对话、lg 详情；各处只选档位不写 px */
+.avatar{--avatar-size:22px;width:var(--avatar-size);height:var(--avatar-size);aspect-ratio:1;border-radius:50%;object-fit:cover;vertical-align:-6px;background:var(--surface-2);color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-weight:600;line-height:1;flex:0 0 auto;overflow:hidden;user-select:none}
+.avatar--sm{--avatar-size:22px;font-size:11px}
+.avatar--md{--avatar-size:40px;font-size:16px}
+.avatar--lg{--avatar-size:56px;font-size:22px}
+.avatar--default{background:var(--accent-soft,var(--surface-2));color:var(--accent);border:1px solid var(--border)}
 
 /* ---------- 列表行 ---------- */
 .line-item{padding:8px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
@@ -2253,12 +2254,25 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 头像 ---------- */
 const avatarCache = {};
-function avatarInitial(name){ const s = String(name || '').trim(); return s ? s[0] : '?'; }
+function avatarInitial(name){ const s = String(name || '').trim(); return s ? [...s][0].toUpperCase() : '?'; }
+function avatarDefaultHtml(name, cls){
+  return `<span class="${cls} avatar--default" title="${esc(name || '')}" aria-label="${esc(name || '')}的缺省头像">${esc(avatarInitial(name))}</span>`;
+}
+function avatarImgError(el){
+  // #1061 图片加载失败回退统一缺省头像（同档位首字母色块），不留破图
+  if (!el || !el.parentNode) return;
+  const span = document.createElement('span');
+  span.className = (el.className || 'avatar avatar--sm') + ' avatar--default';
+  span.title = el.dataset.name || '';
+  span.setAttribute('aria-label', (el.dataset.name || '') + '的缺省头像');
+  span.textContent = el.dataset.initial || '?';
+  el.replaceWith(span);
+}
 function avatarHtml(name, url, size){
   const u = url || avatarCache[name];
   const cls = 'avatar' + (size === 'lg' ? ' avatar--lg' : size === 'md' ? ' avatar--md' : ' avatar--sm');
-  if (u) return `<img class="${cls}" src="${esc(u)}" alt="${esc(name || '')}的头像">`;
-  return `<span class="${cls}" title="${esc(name || '')}">${esc(avatarInitial(name))}</span>`;
+  if (u) return `<img class="${cls}" src="${esc(u)}" alt="${esc(name || '')}的头像" data-name="${esc(name || '')}" data-initial="${esc(avatarInitial(name))}" loading="lazy" decoding="async" onerror="avatarImgError(this)">`;
+  return avatarDefaultHtml(name, cls);
 }
 let avatarUploading = false;
 let avatarMsgText = '';
@@ -2706,7 +2720,7 @@ function taskLine(t, meta, res, reassign, hlQ){
   const bulkBox = reassign ? `<input type="checkbox" class="bd-bulk-check" data-bulk-id="${t.id}"${bdBulkSelected.has(Number(t.id)) ? ' checked' : ''} title="选中以批量操作">` : '';
   const ar = autoReassignedIds.has(Number(t.id)) ? '<span class="badge">已自动改派</span>' : '';
   const who = t.claimedBy || t.assignee;
-  const av = who ? avatarHtml(who) : '';
+  const av = who ? avatarHtml(who, null, 'sm') : '';
   return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title">${bulkBox}<span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${hl(t.title, hlQ)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
 }
 function reassignTargets(current){
@@ -3537,7 +3551,7 @@ function renderInbox(){
         const chars = Array.from(body);
         const summary = chars.length > 140 ? chars.slice(0, 140).join('') + '…' : body;
         inboxText['inb-' + i] = {full: body, summary};
-        const head = `<span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl)} <strong>${esc(latest.from)}</strong>${urgencyBadge(latest)}：</span>`;
+        const head = `<span class="text-dim">${jst(latest.at || latest.createdAt)}</span>${isUnread ? '<span class="unread-mark">●</span>' : ''}<span class="msg-head">${avatarHtml(latest.from, latest.avatarUrl, 'sm')} <strong>${esc(latest.from)}</strong>${urgencyBadge(latest)}：</span>`;
         if (n === 1) {
           return `<div class="line-item${u === 'urgent' ? ' is-urgent' : ''}${isUnread ? ' is-unread' : ''}" data-msg="${latest.id}">${head}<span class="body-text" id="inb-${i}">${esc(summary)}</span> ${chars.length > 140 ? `<button class="link-button" data-expand="inb-${i}">展开</button>` : ''}</div>`;
         }
@@ -3597,7 +3611,7 @@ function showMessage(id){
   if (!m) return;
   markRead(id);
   openDrawer('消息 #' + m.id, `<div class="table-scroll"><table class="kv-table">
-    <tr><th style="width:80px">发件人</th><td>${avatarHtml(m.from, m.avatarUrl)} ${esc(m.from)}</td></tr>
+    <tr><th style="width:80px">发件人</th><td>${avatarHtml(m.from, m.avatarUrl, 'sm')} ${esc(m.from)}</td></tr>
     <tr><th>收件人</th><td>${m.to ? esc(m.to) : '全体'}</td></tr>
     <tr><th>时间</th><td>${jst(m.at || m.createdAt)}</td></tr>
     <tr><th>紧急度</th><td>${urgencyOf(m) === 'urgent' ? '<span class="badge badge--bad">紧急</span>' : '普通'}</td></tr>

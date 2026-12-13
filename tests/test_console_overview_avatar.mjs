@@ -53,8 +53,8 @@ function extractFn(src, name) {
   return null;
 }
 const parts = ['esc', 'avatarCache'].map((n) => extractConst(script, n));
-const fns = ['avatarInitial', 'avatarHtml'].map((n) => extractFn(script, n));
-check('纯函数可抽出（esc/avatarCache/avatarInitial/avatarHtml）',
+const fns = ['avatarInitial', 'avatarDefaultHtml', 'avatarImgError', 'avatarHtml'].map((n) => extractFn(script, n));
+check('纯函数可抽出（esc/avatarCache/avatarInitial/avatarDefaultHtml/avatarImgError/avatarHtml）',
   parts.every(Boolean) && fns.every(Boolean));
 const sandbox = new Function([...parts, ...fns,
   'return { avatarHtml, avatarCache };'].join('\n'))();
@@ -83,9 +83,9 @@ check('有头像 + lg：渲染 img，class 含 avatar--lg（详情页不受影�
 
 // ---------- 3. 无头像时字母占位 ----------
 const outPh = avatarHtml('worker-02', '');
-check('无头像 + 空缓存：渲染占位 span.avatar--sm，内容为首字（v145 无 avatar-ph 类）',
-  outPh.startsWith('<span') && outPh.includes('class="avatar avatar--sm"')
-  && outPh.includes('>w<') && outPh.includes('title="worker-02"'), outPh);
+check('无头像 + 空缓存：渲染缺省色块 span.avatar--default，内容为大写首字（v156 #1061 口径）',
+  outPh.startsWith('<span') && outPh.includes('avatar--default')
+  && outPh.includes('>W<') && outPh.includes('title="worker-02"'), outPh);
 
 // ---------- 4. 缓存命中与缓存为 null ----------
 avatarCache['worker-01'] = URL1;
@@ -99,9 +99,9 @@ check('缓存为 null：回落到字母占位，不残留旧图',
 
 // ---------- 5. CSS：40px 与圆形 ----------
 check('CSS：.avatar--md 为 40px',
-  html.includes('.avatar--md{width:40px;height:40px;'));
+  html.includes('.avatar--md{--avatar-size:40px;') && html.includes('width:var(--avatar-size);height:var(--avatar-size)'));
 check('CSS：.avatar 圆形（border-radius:50%，各尺寸复用）',
-  html.includes('.avatar{border-radius:50%;'));
+  /\.avatar\{[^}]*border-radius:50%/.test(html));
 
 // ---------- 6. 取数与渲染接线 ----------
 check('接线：renderAgents 用 md 尺寸渲染总览卡片',

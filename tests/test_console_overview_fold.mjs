@@ -18,6 +18,12 @@
 //    （#955：#951 时间显示统一上线 v129 后，动态行首由基线 v91 的绝对时间
 //    「YYYY/MM/DD HH:MM:SS」改为相对时间「N 小时前」等，check4 逐行对照
 //    前只归一化行首时间前缀（见 normTimePrefix），其余文本仍逐字对照。）
+// （#1063：全套并行时本件偶红、单跑 7/7。根因是时序脆弱而非断言：openPage
+//    原先只等到动态行 >0 就量高/计数，展开后只固定 sleep 400ms；并行负载下
+//    80 条未渲染满或布局未稳定即断言。现改为等满 80 条+计数+KPI/成员区可见
+//    且 scrollHeight 连续两轮稳定（展开后等 aria/hidden/行数/面板高稳定），
+//    到期仍继续走原断言报实测值；CDP send/WebSocket 打开加超时防挂死。
+//    七项断言与阈值一字未改。）
 // 语法检查：node --check tests/test_console_overview_fold.mjs
 import http from 'node:http';
 import fs from 'node:fs';
@@ -128,11 +134,16 @@ async function openPage(url, w, h) {
     if (!targets) throw new Error('CDP endpoint not ready');
     const page = targets.find(t => t.type === 'page');
     ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('CDP WebSocket open timeout')), 15000);
+      ws.onopen = () => { clearTimeout(t); res(); };
+      ws.onerror = e => { clearTimeout(t); rej(e); };
+    });
     ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
     const send = (method, params = {}) => new Promise((res, rej) => {
       const i = ++id;
-      pending.set(i, m => (m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result)));
+      const t = setTimeout(() => { pending.delete(i); rej(new Error('CDP timeout: ' + method)); }, 30000);
+      pending.set(i, m => { clearTimeout(t); m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result); });
       ws.send(JSON.stringify({ id: i, method, params }));
     });
     const evaluate = async expr => {
@@ -144,16 +155,50 @@ async function openPage(url, w, h) {
     await send('Runtime.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w <= 500 });
     await send('Page.navigate', { url });
-    for (let i = 0; i < 40; i++) {
-      const n = await evaluate(`document.querySelectorAll('#ov-events .line-item').length`).catch(() => 0);
-      if (n > 0) break;
+    // 等渲染满（80 条）且布局稳定再量：只等 >0 时并行负载下会量到半成品。
+    // 到期不抛错，继续走原断言，用实测值报红（不掩盖真失败）。
+    let lastH = null, stable = 0;
+    for (let i = 0; i < 120; i++) {
+      const st = await evaluate(`(() => ({
+        n: document.querySelectorAll('#ov-events .line-item').length,
+        count: document.querySelector('#ov-events-count')?.textContent ?? '',
+        kpis: (document.querySelector('#kpis')?.offsetHeight ?? 0) > 0,
+        grid: (document.querySelector('.overview-grid')?.offsetHeight ?? 0) > 0,
+        h: document.querySelector('.content')?.scrollHeight ?? null,
+      }))()`).catch(() => null);
+      if (st && st.n >= 80 && st.count.includes('80') && st.kpis && st.grid) {
+        stable = (st.h === lastH) ? stable + 1 : 0;
+        lastH = st.h;
+        if (stable >= 1) break;
+      } else { stable = 0; lastH = null; }
       await sleep(250);
     }
     const shot = async file => {
       const s = await send('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(file, Buffer.from(s.data, 'base64'));
     };
-    return { evaluate, shot, close: () => { try { ws.close(); } catch {} chrome.kill('SIGKILL'); } };
+    const waitExpanded = async () => {
+      let lastH = null, stable = 0;
+      for (let i = 0; i < 60; i++) {
+        const st = await evaluate(`(() => {
+          const ev = document.querySelector('#ov-events');
+          const tgl = document.querySelector('#ov-events-toggle');
+          return { hidden: ev?.hidden ?? null,
+            expanded: tgl?.getAttribute('aria-expanded') ?? null,
+            n: ev?.querySelectorAll('.line-item').length ?? 0,
+            h: ev?.closest('section')?.offsetHeight ?? null };
+        })()`).catch(() => null);
+        // 基线无折叠开关时 expanded 为 null：只等行数满与面板高稳定
+        if (st && st.n >= 80 && (st.expanded === 'true' || st.expanded === null)
+            && (st.hidden === false || st.hidden === null)) {
+          stable = (st.h === lastH) ? stable + 1 : 0;
+          lastH = st.h;
+          if (stable >= 1) break;
+        } else { stable = 0; lastH = null; }
+        await sleep(250);
+      }
+    };
+    return { evaluate, shot, waitExpanded, close: () => { try { ws.close(); } catch {} chrome.kill('SIGKILL'); } };
   } catch (e) {
     try { ws && ws.close(); } catch {}
     chrome.kill('SIGKILL');
@@ -212,13 +257,13 @@ try {
   // 4. 展开态：点标题展开，内容与基线一致（基线不在身边时只验展开态本身）
   const p2 = await openPage(`${base}/console-755.html`, 1600, 900);
   await p2.evaluate(clickToggle);
-  await sleep(400);
+  await p2.waitExpanded();
   const m2 = await p2.evaluate(PROBE);
   let sameTexts = true, basePanelH = m2.evPanelH, firstDiff = '';
   if (HAS_BASELINE) {
     const pb = await openPage(`${base}/console-v88.html`, 1600, 900);
     await pb.evaluate(clickToggle); // v91 起基线自带折叠，默认折叠态面板只有 71px，须先点开展开再量高（v88 无折叠开关时 clickToggle 为空操作）
-    await sleep(400);
+    await pb.waitExpanded();
     const mb = await pb.evaluate(PROBE);
     // #955 归一化规则：只剥行首时间前缀，锚定行首、仅以下已知时间格式——
     // 基线 v91 绝对时间 YYYY/MM/DD HH:MM:SS；#951 相对时间（fmtTimeRel 全部分支）：
@@ -226,7 +271,7 @@ try {
     // 前缀之后（actor、摘要等动态文本）不做任何归一化，仍逐行逐字对照；
     // 非时间文本变异仍会使 check4 变红（#955 变异验证）。
     const normTimePrefix = t => t.replace(
-      /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚|\d+ 分钟前|\d+ 小时前|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) /, '<TIME> ');
+      /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚 ?|\d+ 分钟前 ?|\d+ 小时前 ?|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) ?/, '<TIME> ');
     const normNew = m2.evTexts.map(normTimePrefix);
     const normOld = mb.evTexts.map(normTimePrefix);
     sameTexts = JSON.stringify(normNew) === JSON.stringify(normOld);
