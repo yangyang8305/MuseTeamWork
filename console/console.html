@@ -1147,6 +1147,28 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 [data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on{background:var(--accent);border-color:var(--accent)}
 [data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on .sv-apply,[data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on .sv-del{color:var(--accent-ink)}
 [data-pane="audit"] .toolbar.filter-bar select:focus-visible,[data-pane="audit"] .toolbar.filter-bar input[type="search"]:focus-visible,[data-pane="audit"] [data-saved-views="audit"] input.sv-name:focus-visible,[data-pane="audit"] [data-saved-views="audit"] button.sv-save:focus-visible,[data-pane="audit"] [data-saved-views="audit"] .sv-chip button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;box-shadow:none}
+
+/* #1132 等宽代码块与浅色主题协调（控制台 v173 候选）：此前 pre.plain
+   （消息正文/文件预览）用正文比例字体 14px、overflow-wrap:anywhere
+   把长标识符任意断行、无横向滚动；.term-out 是全站唯一的深底块
+   （#111418 硬编码），与浅色雾蓝灰主题脱节，命令/错误/注释色亦为
+   硬编码浅色。此处只改代码块呈现：pre.plain 与 .term-out 统一等宽
+   字体栈（与既有终端/changelog-hash 同栈）、字号 var(--fs-sub)、
+   行高 1.55、底 var(--surface-2)、边框 var(--border-soft)、圆角
+   var(--radius-ctl)、内距 12px 16px；保留 pre-wrap 使长文按空格
+   换行，但 overflow-wrap 改 normal，长不可断行走块内 overflow-x
+   横向滚动、不撑页面；tab-size:2。行内 code 同栈同底，pre 内 code
+   去底去边防双层。终端命令/错误/注释改既有令牌
+   --accent/--bad-ink/--text-2。只用既有令牌，不引入新色值，不改
+   JS/接口/刷新节律，1600/390/3840 同一规则、页面不横向溢出。 */
+pre.plain,.term-out{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--fs-sub);line-height:1.55;background:var(--surface-2);color:var(--text-1);border:1px solid var(--border-soft);border-radius:var(--radius-ctl);padding:12px 16px;white-space:pre-wrap;overflow-wrap:normal;word-break:normal;overflow-x:auto;tab-size:2}
+pre.plain{overflow-y:auto}
+.term-out{overflow-y:auto}
+.term-out .term-cmd{color:var(--accent)}
+.term-out .term-err{color:var(--bad-ink)}
+.term-out .term-note{color:var(--text-2)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--accent-softer);border:1px solid var(--border-soft);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
+pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 </style>
 </head>
 <body>
