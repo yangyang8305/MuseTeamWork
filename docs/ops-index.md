@@ -97,3 +97,4 @@
 - `docs/git-tracked-secret-scan.md`：Git 已跟踪文件密钥扫描的口径与白名单。
 - `docs/repo-root-catalog.md`：仓库根目录条目分类盘点，只盘点不删除。
 - `docs/workspace-quota-cleanup.md`：共享区配额候选规则与人工确认流程。
+- `docs/failure-postmortem.md`：失败复盘模板与首批三起登记（触发条件/时间线/促成因素/行动项表/关闭标准），核对脚本 `docs/check_failure_postmortem.py`；与本索引互链。

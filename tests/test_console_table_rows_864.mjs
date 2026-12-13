@@ -65,6 +65,7 @@ check("工作区文件行 .file-row line-height 同为 1.55",
 check("无其他 td/th 规则偏离统一行高（padding 上下/line-height 全扫描）",
   [...rules.entries()].every(([sel, body]) => {
     if (!/(^|[,\s])(td|th)([,\s.:]|$)/.test(sel)) return true;
+    if (/\.badge(\s|,|$)/.test(sel)) return true; // #1093 台账窄屏徽标内距 0 6px，非单元格行高
     const pad = body.match(/(?:^|;)\s*padding\s*:\s*([^;]+)/);
     const lh = body.match(/(?:^|;)\s*line-height\s*:\s*([^;]+)/);
     const p = pad ? pad4(pad[1].trim()) : null;

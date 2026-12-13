@@ -275,6 +275,23 @@ textarea{line-height:1.5}
 }
 /* #428 390 下用量台账：窄屏显示去年份/去秒的短时间（与完整时间同值不同形）。 */
 .ts-short{display:none}
+/* #1093 台账 390 五列一次看全（保持复核）：#428 已使五列不横滚，但实测
+   390 下催报按钮竖排（催/报）、worker-01 断行、表头「本周用量」与
+   重置/数据时间多处折行。窄屏内重分配列宽（额外池让宽给时间与催报）、
+   收紧内距、时间列小一号字、催报按钮不折行，五列仍一次看全、无横滚；
+   只用既有令牌、无新色值，1600 布局不变。 */
+@media (max-width:500px){
+  .table-scroll table.data-table.data-table--usage col:nth-child(1){width:20%!important}
+  .table-scroll table.data-table.data-table--usage col:nth-child(2){width:17%!important}
+  .table-scroll table.data-table.data-table--usage col:nth-child(3){width:15%!important}
+  .table-scroll table.data-table.data-table--usage col:nth-child(4){width:31%!important}
+  .table-scroll table.data-table.data-table--usage col:nth-child(5){width:17%!important}
+  .table-scroll table.data-table.data-table--usage th,.table-scroll table.data-table.data-table--usage td{padding:8px 4px}
+  .table-scroll table.data-table.data-table--usage th{font-size:11px;letter-spacing:0;color:var(--text-2);white-space:nowrap}
+  .table-scroll table.data-table.data-table--usage td:nth-child(4){font-size:11px}
+  .table-scroll table.data-table.data-table--usage td:nth-child(4) .badge{font-size:11px;padding:0 6px}
+  .table-scroll table.data-table.data-table--usage [data-nudge]{white-space:nowrap;padding:3px 7px;border-color:var(--border)}
+}
 table.data-table{border-collapse:collapse;width:100%;font-size:14px}
 table.data-table th{ text-align:left;color:var(--text-2);font-size:12px;font-weight:500;padding:8px 12px;line-height:1.55;border-bottom:1px solid var(--border);white-space:nowrap}
 table.data-table td{padding:8px 12px;line-height:1.55;border-bottom:1px solid var(--border);vertical-align:top}
