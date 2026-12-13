@@ -20,9 +20,14 @@ read_token/build_opener 与 bus_get_file；没有时按同一协议直连，
 凭证只读既有文件/环境变量，绝不打印、不进报告：
   fleet-ws 令牌 FLEET_WS_TOKEN_FILE，或 ~/fleet-ws-token.txt，
     或 ~/workspace/muse-fleet/fleet-ws-token.txt；
-  中转 key FLEET_BUS_KEY_FILE，或 ~/workspace/muse-fleet/bus-key.txt
-    （或 relay-key.txt）；worker token FLEET_BUS_TOKEN_FILE 或
-    ~/workspace/muse-fleet/worker-token.txt。
+  中转 key FLEET_BUS_KEY_FILE，或 ~/workspace/muse-fleet/relay-key.txt
+    （旧名 bus-key.txt 兜底）；agent token FLEET_BUS_TOKEN_FILE，或
+    ~/workspace/muse-fleet/chovy-agent-token.txt（旧名 worker-token.txt
+    兜底），与仓库 fleet_ws.py 的候选口径一致。
+本地文件与 .b64 基线名配对时：本地已是单行 base64 则原样同步；
+本地是原始文件（如 console/console.html）则自动 base64 编码后同步；
+本地 .b64 却不是单行合法 base64、原始文件后缀与基线内层后缀不符、
+或解码/原始内容与内层文本类型不符时报错退出 2，不写任何一路。
 
 用法：
   baseline_sync.py <基线名> --local-path <仓库本地文件>
@@ -51,7 +56,7 @@ ROUTE_LOCAL = "local"
 FLEET_BASE_URL = "http://100.126.115.63:8378"
 RELAY_BASE_URL = "http://100.126.115.63:8377"
 FLEET_DIR = os.path.expanduser("~/workspace/muse-fleet")
-AGENT = "worker-01"
+AGENT = os.environ.get("FLEET_BUS_AGENT", "chovy")  # 令牌是总管的，agent 名须与令牌同属（2026-12-13 09:49 轮实测写死 worker-01 致中转路 write-failed）
 
 
 class RouteMissing(Exception):
@@ -80,6 +85,94 @@ def _read_secret(candidates, what):
             raise RouteUnknown("%s file is empty: %s" % (what, path))
     raise RouteUnknown("%s file not found (tried: %s)"
                        % (what, ", ".join(p for p in candidates if p)))
+
+
+def _relay_key_candidates():
+    """中转 key 候选：环境变量 > 仓库实际名 relay-key.txt > 旧名兜底。"""
+    return [os.environ.get("FLEET_BUS_KEY_FILE"),
+            os.path.join(FLEET_DIR, "relay-key.txt"),
+            os.path.join(FLEET_DIR, "bus-key.txt")]
+
+
+def _relay_token_candidates():
+    """中转 agent token 候选：环境变量 > chovy-agent-token.txt > 旧名。"""
+    return [os.environ.get("FLEET_BUS_TOKEN_FILE"),
+            os.path.join(FLEET_DIR, "chovy-agent-token.txt"),
+            os.path.join(FLEET_DIR, "worker-token.txt")]
+
+
+_TEXT_SUFFIXES = (".html", ".htm", ".py", ".mjs", ".js", ".md",
+                  ".txt", ".json", ".css", ".sh")
+
+
+def _is_single_line_b64(data):
+    """data 是否为单行规范 base64（允许末尾一个换行）。"""
+    stripped = data.strip()
+    if not stripped or len(stripped.splitlines()) != 1:
+        return False
+    if any(c in stripped for c in b" \t\r\n"):
+        return False
+    try:
+        decoded = base64.b64decode(stripped, validate=True)
+    except ValueError:
+        return False
+    return base64.b64encode(decoded) == stripped
+
+
+def normalize_local_data(name, local_path, data):
+    """把本地文件归一成基线名的存储形态，坏输入抛 ValueError。
+
+    基线名 .b64：本地单行 base64 原样返回（不双重编码）；本地原始
+    文件自动编码。基线名非 .b64 而本地是 .b64、本地 .b64 内容非法、
+    原始后缀与内层后缀不符、文本内层却非 UTF-8，均视为不符报错。
+    """
+    if not name.endswith(".b64"):
+        if local_path.endswith(".b64"):
+            raise ValueError(
+                "local file %s is .b64 but baseline %s is not"
+                % (local_path, name))
+        return data
+    inner = name[:-4]
+    inner_ext = os.path.splitext(inner)[1].lower()
+    if local_path.endswith(".b64"):
+        if not _is_single_line_b64(data):
+            raise ValueError(
+                "local file %s is not single-line valid base64 "
+                "for .b64 baseline %s" % (local_path, name))
+        decoded = base64.b64decode(data.strip(), validate=True)
+        if inner_ext in _TEXT_SUFFIXES:
+            try:
+                decoded.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(
+                    "decoded %s is not UTF-8 text for baseline %s"
+                    % (local_path, name))
+        return data
+    if _is_single_line_b64(data):
+        decoded = base64.b64decode(data.strip(), validate=True)
+        if inner_ext in _TEXT_SUFFIXES:
+            try:
+                decoded.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(
+                    "decoded %s is not UTF-8 text for baseline %s"
+                    % (local_path, name))
+        return data
+    if not data:
+        raise ValueError("local file %s is empty" % local_path)
+    local_ext = os.path.splitext(local_path)[1].lower()
+    if inner_ext and local_ext and local_ext != inner_ext:
+        raise ValueError(
+            "local file %s suffix %s does not match baseline %s "
+            "inner suffix %s" % (local_path, local_ext, name, inner_ext))
+    if inner_ext in _TEXT_SUFFIXES:
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(
+                "local file %s is not UTF-8 text for baseline %s"
+                % (local_path, name))
+    return base64.b64encode(data)
 
 
 def _tunnel_opener(base_url):
@@ -190,13 +283,8 @@ class RelayRoute:
     def _setup(self):
         if self._state is not None:
             return self._state
-        key = _read_secret(
-            [os.environ.get("FLEET_BUS_KEY_FILE"),
-             os.path.join(FLEET_DIR, "bus-key.txt"),
-             os.path.join(FLEET_DIR, "relay-key.txt")], "bus key")
-        token = _read_secret(
-            [os.environ.get("FLEET_BUS_TOKEN_FILE"),
-             os.path.join(FLEET_DIR, "worker-token.txt")], "worker token")
+        key = _read_secret(_relay_key_candidates(), "bus key")
+        token = _read_secret(_relay_token_candidates(), "worker token")
         self._state = {"key": key, "token": token,
                        "opener": _tunnel_opener(self.base_url)}
         return self._state
@@ -434,14 +522,12 @@ def main(argv=None, routes=None):
         print("baseline_sync: error: cannot read local file %s (%s)"
               % (args.local_path, ex.strerror or ex), file=sys.stderr)
         return 2
-    if name.endswith(".b64") or args.local_path.endswith(".b64"):
-        try:
-            base64.b64decode(b"".join(local_data.split()), validate=True)
-        except ValueError:
-            print("baseline_sync: error: local file %s is not valid "
-                  "base64 for .b64 baseline %s"
-                  % (args.local_path, name), file=sys.stderr)
-            return 2
+    try:
+        local_data = normalize_local_data(name, args.local_path,
+                                          local_data)
+    except ValueError as ex:
+        print("baseline_sync: error: %s" % ex, file=sys.stderr)
+        return 2
     if routes is None:
         routes = {
             ROUTE_FLEET: FleetRoute(base_url=args.fleet_base_url,

@@ -573,6 +573,7 @@ mark.hl{background:var(--border);color:var(--text-1);border-radius:2px;padding:0
   --shadow-card:0 1px 2px rgba(31,40,51,.05),0 4px 16px rgba(31,40,51,.04);
   --shadow-hover:0 2px 4px rgba(31,40,51,.07),0 8px 24px rgba(31,40,51,.07);
   --fs-page:20px; --fs-panel:15.5px; --fs-body:14px; --fs-sub:13px; --fs-note:12px;
+  --card-gap:20px; --card-pad:20px; --card-title-gap:16px;
 }
 body{font:var(--fs-body)/1.6 var(--font);-webkit-font-smoothing:antialiased}
 
@@ -593,12 +594,21 @@ body{font:var(--fs-body)/1.6 var(--font);-webkit-font-smoothing:antialiased}
 .content{padding:20px 24px 28px}
 
 /* ---------- 面板与标题层级 ---------- */
-.page-grid{gap:20px}
-.panel{border-color:var(--border-soft);border-radius:var(--radius-card);padding:20px;box-shadow:var(--shadow-card)}
-.panel-title{font-size:var(--fs-panel);font-weight:650;letter-spacing:.01em;margin:0 0 16px;color:var(--text-1)}
+.page-grid{gap:var(--card-gap)}
+.panel{border-color:var(--border-soft);border-radius:var(--radius-card);padding:var(--card-pad);box-shadow:var(--shadow-card)}
+.panel-title{font-size:var(--fs-panel);font-weight:650;letter-spacing:.01em;margin:0 0 var(--card-title-gap);color:var(--text-1)}
 .panel-title-row{margin-bottom:16px}
 .sub-title{font-size:13.5px;font-weight:650;color:var(--text-1);margin:20px 0 10px}
 .empty-note{border-radius:10px;padding:16px;background:var(--surface-2);color:var(--text-2)}
+/* #1065 成员详情四块卡片（任务/消息/用量曲线/浏览器状态）间距统一：
+   与全站卡片同一令牌——网格 gap 与卡片内边距同 .page-grid/.panel，
+   卡内标题下距同 .panel-title；网格外账号卡与网格之间补同一 gap；
+   minmax(0,1fr)+min-width:0 防长内容把列撑出。只动间距/对齐。 */
+.detail-grid{gap:var(--card-gap);grid-template-columns:repeat(2,minmax(0,1fr))}
+.detail-block{padding:var(--card-pad);border-radius:var(--radius-card);min-width:0}
+.detail-block .sub-title{margin:0 0 var(--card-title-gap)}
+#member-detail>.detail-block{margin-bottom:var(--card-gap)}
+@media (max-width:1199px){.detail-grid{grid-template-columns:minmax(0,1fr)}}
 .text-dim{color:var(--text-2)}
 
 /* ---------- 控件：按钮/胶囊/输入同一套状态 ---------- */

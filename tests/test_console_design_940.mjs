@@ -37,7 +37,7 @@ ok('看板列分层+卡片悬停', /\.board-column\{[^}]*background:var\(--surfa
 ok('成员卡悬停', css.includes('.member-card:hover'));
 ok('抽屉/空状态层级', css.includes('.drawer-head .t{font-size:15.5px') && css.includes('.empty-state__title'));
 // 布局与窄屏
-ok('面板 padding 20 + 软阴影', /\.panel\{[^}]*padding:20px;box-shadow:var\(--shadow-card\)/.test(css));
+ok('面板 padding 20 + 软阴影', /\.panel\{[^}]*padding:(20px|var\(--card-pad\));box-shadow:var\(--shadow-card\)/.test(css) && (!css.includes('padding:var(--card-pad)') || css.includes('--card-pad:20px'))); // v157 间距令牌化，值仍 20
 ok('移动端外壳恢复（767）', /@media \(max-width:767px\)\{\s*\.side-nav\{width:auto;flex:none/.test(css));
 ok('窄屏间距收档', /@media \(max-width:720px\)/.test(css));
 // 不动逻辑：与基线比脚本与 id 集合（给基线路径时）
