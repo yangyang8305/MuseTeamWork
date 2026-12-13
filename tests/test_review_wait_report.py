@@ -139,5 +139,167 @@ class ReviewWaitReportTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 2, data)
 
 
+def task_item(id_, history, assignee="worker-02", status="done"):
+    return {"id": id_, "assignee": assignee, "status": status,
+            "history": history}
+
+
+def ev(at, action="completed", by="worker-02"):
+    return {"at": at, "by": by, "action": action}
+
+
+class TasksCaliberTest(unittest.TestCase):
+    """--tasks 口径：完成时刻取 history 最后一次 completed。"""
+
+    def run_with_tasks(self, review, tasks, *extra, tasks_raw=None,
+                       tasks_path=None):
+        self.assertTrue(SCRIPT.is_file(), f"脚本缺失: {SCRIPT}")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False, encoding="utf-8") as f:
+            f.write(json.dumps(review, ensure_ascii=False))
+            review_path = f.name
+        if tasks_path is None:
+            with tempfile.NamedTemporaryFile(
+                    "w", suffix=".json", delete=False,
+                    encoding="utf-8") as f:
+                f.write(tasks_raw if tasks_raw is not None
+                        else json.dumps(tasks, ensure_ascii=False))
+                tasks_path = f.name
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), review_path,
+             "--tasks", tasks_path, *extra],
+            capture_output=True, text=True)
+
+    def run_tasks_json(self, review, tasks, *extra):
+        proc = self.run_with_tasks(review, tasks, "--json", *extra)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_tasks_caliber_hand_calc(self):
+        # completedAt 是评审回写时刻（晚于 at），--tasks 应忽略它：
+        # #1 完成 00:00、决定 01:00 等待 60；#2 完成 00:30、决定 01:00 等待 30
+        # 中位 45，p95 第 ceil(0.95*2)=2 个 = 60，无负等待
+        review = {"pending": [{"id": 9}], "decided": [
+            item(1, "2026-12-13T01:00:01Z", "2026-12-13T01:00:00Z"),
+            item(2, "2026-12-13T01:00:01Z", "2026-12-13T01:00:00Z"),
+        ]}
+        tasks = {"tasks": [
+            task_item(1, [ev("2026-12-13T00:00:00Z")]),
+            task_item(2, [ev("2026-12-13T00:30:00Z")]),
+        ]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["caliber"], "task-history-completed")
+        self.assertEqual(r["pending_count"], 1)
+        self.assertEqual(r["valid_count"], 2)
+        self.assertEqual(r["median_minutes"], 45)
+        self.assertEqual(r["p95_minutes"], 60)
+        self.assertEqual(r["negative_wait_count"], 0)
+        self.assertEqual([e["id"] for e in r["top"]], [1, 2])
+
+    def test_multiple_completed_takes_last(self):
+        # 两次 completed 00:00 与 00:50，取最后：决定 01:00 等待 10
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z")]}
+        tasks = {"tasks": [task_item(1, [
+            ev("2026-12-13T00:00:00Z"),
+            ev("2026-12-13T00:10:00Z", action="commented"),
+            ev("2026-12-13T00:50:00Z"),
+        ])]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["median_minutes"], 10)
+        self.assertEqual(r["top"][0]["wait_minutes"], 10)
+
+    def test_missing_task_anomaly(self):
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z"),
+            item(2, None, "2026-12-13T01:00:00Z"),
+        ]}
+        tasks = {"tasks": [task_item(1, [ev("2026-12-13T00:00:00Z")])]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["valid_count"], 1)
+        self.assertEqual(r["missing_task_count"], 1)
+        self.assertEqual(r["missing_task_ids"], [2])
+
+    def test_no_completed_event_anomaly(self):
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z")]}
+        tasks = {"tasks": [task_item(1, [
+            ev("2026-12-13T00:00:00Z", action="claimed")])]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["valid_count"], 0)
+        self.assertEqual(r["no_completed_event_count"], 1)
+        self.assertEqual(r["no_completed_event_ids"], [1])
+        self.assertIsNone(r["median_minutes"])
+
+    def test_unparseable_timestamp_anomaly(self):
+        # #1 最后一次 completed 时刻坏；#2 决定 at 坏：均单列不计入
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z"),
+            item(2, None, "not-a-time"),
+            item(3, None, "2026-12-13T01:00:00Z"),
+        ]}
+        tasks = {"tasks": [
+            task_item(1, [ev("2026-12-13T00:00:00Z"), ev("bad")]),
+            task_item(2, [ev("2026-12-13T00:00:00Z")]),
+            task_item(3, [ev("2026-12-13T00:00:00Z")]),
+        ]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["valid_count"], 1)
+        self.assertEqual(r["unparseable_timestamp_count"], 2)
+        self.assertEqual(r["unparseable_timestamp_ids"], [1, 2])
+
+    def test_caliber_field_both_modes_and_text(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "/nonexistent/x.json"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        # 旧口径 JSON 与文本都标 caliber
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False, encoding="utf-8") as f:
+            f.write(json.dumps(MAIN, ensure_ascii=False))
+            path = f.name
+        r = json.loads(subprocess.run(
+            [sys.executable, str(SCRIPT), path, "--json"],
+            capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(r["caliber"], "review-completedAt")
+        text = subprocess.run(
+            [sys.executable, str(SCRIPT), path],
+            capture_output=True, text=True, check=True).stdout
+        self.assertIn("caliber: review-completedAt", text)
+        # 新口径文本标 caliber 且单列异常行
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z")]}
+        proc = self.run_with_tasks(review, {"tasks": []})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("caliber: task-history-completed", proc.stdout)
+        self.assertIn("缺任务异常: 1 件", proc.stdout)
+
+    def test_bad_tasks_exit_2(self):
+        review = {"pending": [], "decided": []}
+        # 文件缺失
+        proc = self.run_with_tasks(
+            review, None, tasks_path="/nonexistent/tasks.json")
+        self.assertEqual(proc.returncode, 2)
+        # 坏 JSON
+        proc = self.run_with_tasks(review, None, tasks_raw="{bad")
+        self.assertEqual(proc.returncode, 2)
+        # 结构不对
+        for tasks in ([], {}, {"tasks": {}}, {"tasks": [42]},
+                      {"tasks": [{"history": []}]},
+                      {"tasks": [{"id": 1, "history": {}}]}):
+            proc = self.run_with_tasks(review, tasks)
+            self.assertEqual(proc.returncode, 2, tasks)
+
+    def test_tasks_negative_wait_still_counted(self):
+        # 完成 01:10 晚于决定 01:00：等待 -10，计入并单列
+        review = {"pending": [], "decided": [
+            item(1, None, "2026-12-13T01:00:00Z")]}
+        tasks = {"tasks": [task_item(1, [ev("2026-12-13T01:10:00Z")])]}
+        r = self.run_tasks_json(review, tasks)
+        self.assertEqual(r["valid_count"], 1)
+        self.assertEqual(r["median_minutes"], -10)
+        self.assertEqual(r["negative_wait_ids"], [1])
+
+
 if __name__ == "__main__":
     unittest.main()

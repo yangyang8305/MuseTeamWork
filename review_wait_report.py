@@ -2,9 +2,16 @@
 """评审等待时长报告：只读本地 review.json，不联网、不读令牌。
 
 用法: review_wait_report.py <review.json> [--json] [--top N]
+      [--tasks <tasks.json>]
 
 口径:
-- 等待分钟 = decided[].at - decided[].completedAt（评审决定时刻减完成时刻）。
+- 无 --tasks（caliber=review-completedAt）:
+  等待分钟 = decided[].at - decided[].completedAt（评审决定时刻减完成时刻）。
+- 有 --tasks（caliber=task-history-completed）:
+  完成时刻取任务导出 history 中 action=completed 的时刻，
+  同一任务多次 completed 取最后一次；等待分钟 = decided[].at - 该完成时刻。
+  任务导出缺该任务、该任务无 completed 事件、或时刻不可解析的件
+  分别单列异常件数与 id，不计入统计，不静默吞。
 - 中位为通常中位数（偶数件取中间两值平均）；p95 为 nearest-rank：
   升序后取第 ceil(0.95 * n) 个（1 起）。
 - 统计样本为两个时间戳都可解析的 decided 件，负等待也计入统计，
@@ -64,16 +71,60 @@ def load_review(path):
     return data
 
 
-def build_report(data, top_n):
+def load_tasks(path):
+    """读并校验任务导出；坏输入抛 ValueError。返回 {id: task}。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as e:
+        raise ValueError(f"tasks 文件不可读: {e}") from e
+    except json.JSONDecodeError as e:
+        raise ValueError(f"tasks 坏 JSON: {e}") from e
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        raise ValueError("tasks 结构不对: 顶层须为含 tasks 数组的对象")
+    by_id = {}
+    for i, task in enumerate(data["tasks"]):
+        if not isinstance(task, dict) or "id" not in task:
+            raise ValueError(f"tasks 结构不对: tasks[{i}] 须为含 id 的对象")
+        history = task.get("history", [])
+        if not isinstance(history, list) or any(
+                not isinstance(h, dict) for h in history):
+            raise ValueError(
+                f"tasks 结构不对: tasks[{i}].history 须为对象数组")
+        by_id[task["id"]] = task
+    return by_id
+
+
+def build_report(data, top_n, tasks_by_id=None):
     waits = []          # (wait_minutes, item)
     negative_ids = []
     missing_ids = []
+    missing_task_ids = []
+    no_completed_ids = []
+    unparseable_ids = []
     for item in data["decided"]:
-        completed = parse_ts(item.get("completedAt"))
         decided_at = parse_ts(item.get("at"))
-        if completed is None or decided_at is None:
-            missing_ids.append(item.get("id"))
-            continue
+        if tasks_by_id is None:
+            completed = parse_ts(item.get("completedAt"))
+            if completed is None or decided_at is None:
+                missing_ids.append(item.get("id"))
+                continue
+        else:
+            task = tasks_by_id.get(item.get("id"))
+            if task is None:
+                missing_task_ids.append(item.get("id"))
+                continue
+            completed_events = [
+                h for h in task.get("history", [])
+                if h.get("action") == "completed"]
+            if not completed_events:
+                no_completed_ids.append(item.get("id"))
+                continue
+            # 多次 completed 取最后一次（history 顺序中的最后一件）
+            completed = parse_ts(completed_events[-1].get("at"))
+            if completed is None or decided_at is None:
+                unparseable_ids.append(item.get("id"))
+                continue
         wait = (decided_at - completed).total_seconds() / 60.0
         waits.append((wait, item))
         if wait < 0:
@@ -99,6 +150,8 @@ def build_report(data, top_n):
         for wait, item in longest
     ]
     return {
+        "caliber": ("task-history-completed" if tasks_by_id is not None
+                    else "review-completedAt"),
         "pending_count": len(data["pending"]),
         "decided_count": len(data["decided"]),
         "valid_count": len(waits),
@@ -108,6 +161,12 @@ def build_report(data, top_n):
         "negative_wait_ids": negative_ids,
         "missing_timestamp_count": len(missing_ids),
         "missing_timestamp_ids": missing_ids,
+        "missing_task_count": len(missing_task_ids),
+        "missing_task_ids": missing_task_ids,
+        "no_completed_event_count": len(no_completed_ids),
+        "no_completed_event_ids": no_completed_ids,
+        "unparseable_timestamp_count": len(unparseable_ids),
+        "unparseable_timestamp_ids": unparseable_ids,
         "top": top,
     }
 
@@ -118,6 +177,7 @@ def fmt_minutes(value):
 
 def render_text(report):
     lines = [
+        f"口径 caliber: {report['caliber']}",
         f"pending 件数: {report['pending_count']}",
         f"decided 件数: {report['decided_count']}"
         f"（可算等待 {report['valid_count']} 件）",
@@ -127,6 +187,12 @@ def render_text(report):
         f" id={report['negative_wait_ids']}",
         f"缺时间戳异常: {report['missing_timestamp_count']} 件"
         f" id={report['missing_timestamp_ids']}",
+        f"缺任务异常: {report['missing_task_count']} 件"
+        f" id={report['missing_task_ids']}",
+        f"无 completed 事件异常: {report['no_completed_event_count']} 件"
+        f" id={report['no_completed_event_ids']}",
+        f"时刻不可解析异常: {report['unparseable_timestamp_count']} 件"
+        f" id={report['unparseable_timestamp_ids']}",
         "最久 Top:",
     ]
     if report["top"]:
@@ -146,15 +212,19 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="JSON 输出")
     parser.add_argument("--top", type=int, default=5,
                         help="最久 Top N（默认 5）")
+    parser.add_argument("--tasks", metavar="TASKS_JSON", default=None,
+                        help="任务导出 tasks.json；完成时刻改取 history "
+                             "中最后一次 completed")
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top 不能为负数")
     try:
         data = load_review(args.review_json)
+        tasks_by_id = load_tasks(args.tasks) if args.tasks else None
     except ValueError as e:
         print(f"错误: {e}", file=sys.stderr)
         return 2
-    report = build_report(data, args.top)
+    report = build_report(data, args.top, tasks_by_id)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

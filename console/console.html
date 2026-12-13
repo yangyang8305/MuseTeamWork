@@ -1253,6 +1253,25 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
   #alert-history-list table.data-table.data-table--alerts{width:max-content;min-width:100%;max-width:none;table-layout:auto}
   #alert-history-list table.data-table.data-table--alerts th,#alert-history-list table.data-table.data-table--alerts td{padding:8px 8px;font-size:12px;max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
 }
+
+/* #1151 诊断快照表窄屏横滚处理（控制台 v178 候选）：量测其余数据表
+   390 窄屏（成员用量表五列换行不截断、清理计划表三列一列截断、
+   诊断快照表五列：时间/成员/原任务号/trigger/新任务号最挤——
+   列宽 60/52/80/68/68px、成员与 trigger 两列截断、容器
+   overflow-x:hidden）。此处作用域限定 #diag-list、追加在样式表
+   末尾（#1147 块之后，不与之冲突），只在 max-width:767px 生效：
+   容器恢复 overflow-x:auto，表改 width:max-content/min-width:
+   100%/table-layout:auto，单元格解除 max-width:0 与省略截断
+   （width:auto 一并取消 #1112 的 th 百分比列宽，仿 #1124 审计表
+   口径），各列按内容自然宽排布、容器内横滚，页面本身不横向
+   溢出；内距 8px 8px、字号 12px 与窄屏既有表格口径一致。不改
+   JS 逻辑/接口/刷新节律，不动其他页面，不引入新色值字面量
+   （只用既有令牌）；1600 桌面规则一字不动。 */
+@media (max-width:767px){
+  #diag-list .table-scroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  #diag-list table.data-table{width:max-content;min-width:100%;max-width:none;table-layout:auto}
+  #diag-list table.data-table th,#diag-list table.data-table td{width:auto;padding:8px 8px;font-size:12px;max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
+}
 </style>
 </head>
 <body>
