@@ -363,11 +363,15 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .project-file-row .project-file-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .preview-pane{border:1px solid var(--border);border-radius:var(--radius-ctl);padding:12px;min-height:320px}
 .preview-pane img,.preview-pane video{max-width:100%;border-radius:var(--radius-ctl)}
-.output-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
-.output-card{border:1px solid var(--border);border-radius:var(--radius-ctl);overflow:hidden;cursor:pointer;background:var(--surface-1)}
-.output-card img,.output-card video{width:100%;height:150px;object-fit:cover;display:block;background:var(--surface-2)}
+/* #1077 产出库图片网格缩略图统一 3:2（现行最小列 220x150 约 1.47，
+   最接近的常用比例）：aspect-ratio 随列宽定高，object-fit:cover 裁切
+   不拉伸；加载前/破图占位底色走既有 --surface-2，不新造色值；
+   minmax 的 min(220px,100%) 与卡片 min-width:0 防窄屏横向溢出。 */
+.output-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:16px}
+.output-card{border:1px solid var(--border);border-radius:var(--radius-ctl);overflow:hidden;cursor:pointer;background:var(--surface-1);min-width:0}
+.output-card img,.output-card video{width:100%;height:auto;aspect-ratio:3/2;object-fit:cover;display:block;background:var(--surface-2)}
 .output-card__cap{padding:8px 12px;font-size:12px;overflow-wrap:anywhere}
-.output-card__placeholder{height:150px;display:flex;align-items:center;justify-content:center;color:var(--text-3);background:var(--surface-2);font-size:14px;padding:8px;text-align:center;overflow-wrap:anywhere}
+.output-card__placeholder{aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;color:var(--text-3);background:var(--surface-2);font-size:14px;padding:8px;text-align:center;overflow-wrap:anywhere}
 .version-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
 .version-row .btn{margin-left:auto}
 /* #776 工作区回收站：条目区内部滚动，页高不随条目数涨；窄屏换行，不横向溢出 */
@@ -4980,6 +4984,14 @@ async function loadProject(name){
 }
 const OUTPUT_SHOW_STEP = 60;
 let outputsList = null;
+/* #1077 破图不撑版：缩略图加载失败换同比例占位块（--surface-2 底），
+   卡片高度与网格行高不变，不留破图图标。 */
+function outputThumbError(el){
+  const d = document.createElement('div');
+  d.className = 'output-card__placeholder';
+  d.textContent = '图片加载失败';
+  el.replaceWith(d);
+}
 let outputsShown = OUTPUT_SHOW_STEP;
 function renderOutputs(){
   const box = $('outputs');
@@ -4989,7 +5001,7 @@ function renderOutputs(){
   box.innerHTML = `<div class="text-dim" style="margin-bottom:12px">共 ${outputsList.length} 个，已显示 ${shown.length} 个</div><div class="output-grid">` + shown.map(f => {
     const url = '/api/ws/file?path=' + encodeURIComponent(f.path);
     const cap = `<div class="output-card__cap">${esc(f.path)}<br><span class="text-faint">${f.size != null ? fmtBytes(f.size) : ''} · ${f.mtime ? jst(f.mtime) : ''}</span></div>`;
-    if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${f.thumb || url}" alt="${esc(f.name)}" loading="lazy">${cap}</div>`;
+    if (f.kind === 'image') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><img src="${f.thumb || url}" alt="${esc(f.name)}" loading="lazy" decoding="async" onerror="outputThumbError(this)">${cap}</div>`;
     if (f.kind === 'video') return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><video src="${url}" controls preload="metadata"></video>${cap}</div>`;
     return `<div class="output-card" data-file="${esc(f.path)}" data-name="${esc(f.name)}"><div class="output-card__placeholder">📄 ${esc(f.name)}</div>${cap}</div>`;
   }).join('') + '</div>' + (outputsList.length > outputsShown ? `<div class="show-more-row"><button class="btn" id="outputs-more">显示更多（剩 ${outputsList.length - outputsShown} 个）</button></div>` : '');

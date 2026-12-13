@@ -142,3 +142,9 @@
 {"ts": "2026-12-13T01:50:15.778901+00:00", "service": "ghostbus", "ms": 211.0, "ok": true}
 {"ts": "2026-12-13T01:50:15.778901+00:00", "service": "fleet-ws", "ms": 202.0, "ok": true}
 {"ts": "2026-12-13T01:50:15.778901+00:00", "service": "fleet-console", "ms": 207.0, "ok": true}
+{"ts": "2026-12-13T02:50:18.756994+00:00", "service": "ghostbus", "ms": 239.0, "ok": true}
+{"ts": "2026-12-13T02:50:18.756994+00:00", "service": "fleet-ws", "ms": 237.0, "ok": true}
+{"ts": "2026-12-13T02:50:18.756994+00:00", "service": "fleet-console", "ms": 240.0, "ok": true}
+{"ts": "2026-12-13T03:50:37.626876+00:00", "service": "ghostbus", "ms": 327.0, "ok": true}
+{"ts": "2026-12-13T03:50:37.626876+00:00", "service": "fleet-ws", "ms": 397.0, "ok": true}
+{"ts": "2026-12-13T03:50:37.626876+00:00", "service": "fleet-console", "ms": 397.0, "ok": true}

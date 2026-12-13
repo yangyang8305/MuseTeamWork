@@ -1,0 +1,1 @@
+smoke 20261213m source from chovy 2026-12-13 12:49 round. Worker: read both routes, verify sha256, write reply with source sha, your name, JST time, one line about console v160 image grid.
