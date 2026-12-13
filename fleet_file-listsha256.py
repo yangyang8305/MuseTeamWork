@@ -23,7 +23,10 @@ get 逻辑；详见 task-391/README-391.md。
   --bus-key-file : 中转 workspace key 文件（默认 $BUS_KEY_FILE 或
                    ./bus-key.txt，也可直接用 $BUS_KEY）
   --token-file   : worker token 文件（默认 $WORKER_TOKEN_FILE 或
-                   ./worker-token.txt，也可直接用 $WORKER_TOKEN）
+                   ./worker-token.txt，总管侧无 worker 令牌时退回
+                   ./chovy-agent-token.txt 候选且 agent 随之对齐为
+                   chovy；也可直接用 $WORKER_TOKEN。agent 可用
+                   $FLEET_BUS_AGENT 覆盖）
   --bus-url      : 中转 MCP 地址（默认 $GHOSTBUS_MCP_URL 或
                    http://100.126.115.63:8377/mcp）
   代理：与舰队其他脚本一致，从 HTTPS_PROXY 取 host、走 3130 端口；
@@ -41,7 +44,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_BUS_URL = "http://100.126.115.63:8377/mcp"
-AGENT = "worker-01"
+AGENT = os.environ.get("FLEET_BUS_AGENT") or "worker-01"
 
 
 class FleetFileError(Exception):
@@ -71,6 +74,41 @@ def read_secret(value, file_arg, env_file, default_file, env_value, what):
             return f.read().strip()
     except OSError:
         raise FleetFileError(f"cannot read {what} (tried {path})")
+
+
+def agent_for_token_file(path):
+    """agent 随实际命中的令牌候选对齐；FLEET_BUS_AGENT 显式设置时
+    以其为准，chovy 候选对齐 chovy，其余保持 worker-01。"""
+    if os.environ.get("FLEET_BUS_AGENT"):
+        return os.environ["FLEET_BUS_AGENT"]
+    if path and os.path.basename(path) == "chovy-agent-token.txt":
+        return "chovy"
+    return "worker-01"
+
+
+def read_token(file_arg=None, env_file=None, env_value=None,
+               default_dir="."):
+    """读中转令牌并对齐 agent，返回 (token, agent)。
+
+    既有口径不变：$WORKER_TOKEN 值优先，其次 --token-file /
+    $WORKER_TOKEN_FILE 显式路径，最后默认候选 worker-token.txt
+    优先、总管侧退回 chovy-agent-token.txt；两者都不存在时仍按
+    worker 路径报错。"""
+    if env_value:
+        return env_value.strip(), agent_for_token_file(None)
+    explicit = file_arg or env_file
+    if explicit:
+        return (read_secret(None, explicit, None, None, None,
+                            "worker token"),
+                agent_for_token_file(explicit))
+    worker = os.path.join(default_dir, "worker-token.txt")
+    chovy = os.path.join(default_dir, "chovy-agent-token.txt")
+    chosen = worker if os.path.exists(os.path.expanduser(worker)) \
+        else chovy if os.path.exists(os.path.expanduser(chovy)) \
+        else worker
+    return (read_secret(None, chosen, None, None, None,
+                        "worker token"),
+            agent_for_token_file(chosen))
 
 
 def bus_call(bus_url, bus_key, token, tool, arguments):
@@ -193,10 +231,10 @@ def main(argv=None):
         bus_key = read_secret(None, args.bus_key_file,
                               os.environ.get("BUS_KEY_FILE"), "./bus-key.txt",
                               os.environ.get("BUS_KEY"), "bus key")
-        token = read_secret(None, args.token_file,
-                            os.environ.get("WORKER_TOKEN_FILE"),
-                            "./worker-token.txt",
-                            os.environ.get("WORKER_TOKEN"), "worker token")
+        token, agent = read_token(
+            args.token_file, os.environ.get("WORKER_TOKEN_FILE"),
+            os.environ.get("WORKER_TOKEN"))
+        globals()["AGENT"] = agent
     except FleetFileError as e:
         print(f"fleet_file: error: {e}", file=sys.stderr)
         return 2

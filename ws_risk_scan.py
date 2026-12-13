@@ -18,7 +18,8 @@
   --from-json <文件>  离线模式：读清单 JSON（{"files":[{path,bytes,
                       updatedAt,...}]} 或裸数组），便于测试与复算。
   缺省在线模式：经中转 workspace_list_files 取清单；凭证只从脚本
-  同目录候选文件读（bus-key.txt / worker-token.txt，及
+  同目录候选文件读（bus-key.txt / worker-token.txt，总管侧退回
+  chovy-agent-token.txt 候选且 agent 随之对齐为 chovy，及
   workspace/muse-fleet/、~/workspace/muse-fleet/ 下同名文件），
   绝不打印、不写进输出。--source fleet 时改走 fleet-ws GET /files
   （x-fleet-token 从同目录候选 fleet-ws-token.txt / ~/fleet-ws-token.txt 读）。
@@ -121,15 +122,28 @@ def _cred_candidates(name):
             os.path.join(home, name)]
 
 
+def _token_and_agent():
+    """worker 候选优先（agent=worker-01）；只有 chovy 候选时 agent 对齐
+    为 chovy。FLEET_BUS_AGENT 显式设置时以其为准。"""
+    for name, agent in (("worker-token.txt", "worker-01"),
+                        ("chovy-agent-token.txt", "chovy")):
+        value = _read_first(_cred_candidates(name))
+        if value:
+            return value, os.environ.get("FLEET_BUS_AGENT") or agent
+    return None, os.environ.get("FLEET_BUS_AGENT") or "worker-01"
+
+
 def fetch_relay():
     key = _read_first(_cred_candidates("bus-key.txt"))
-    token = _read_first(_cred_candidates("worker-token.txt"))
+    token, agent = _token_and_agent()
     if not key or not token:
-        raise ValueError("中转凭证文件未找到（bus-key.txt/worker-token.txt）")
+        raise ValueError(
+            "中转凭证文件未找到（bus-key.txt/worker-token.txt/"
+            "chovy-agent-token.txt）")
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "workspace_list_files",
-                   "arguments": {"agent": "worker-01", "token": token}},
+                   "arguments": {"agent": agent, "token": token}},
     }).encode()
     req = urllib.request.Request(
         RELAY_BASE + "/mcp", data=body, headers={

@@ -40,7 +40,8 @@ smoke_dual_check.py，先读后写，未另发明协议）：
     中转 key FLEET_BUS_KEY_FILE 或 ~/workspace/muse-fleet/relay-key.txt
     （不存在时退回同目录 bus-key.txt）；
     worker token FLEET_BUS_TOKEN_FILE 或
-    ~/workspace/muse-fleet/worker-token.txt。
+    ~/workspace/muse-fleet/worker-token.txt（总管侧退回同目录
+    chovy-agent-token.txt 候选，worker 候选优先不变）。
   - 只读：不写共享区（--out 落本地 JSON 除外）、不补放、不部署。
 """
 import argparse
@@ -198,7 +199,8 @@ def make_relay_fetcher(timeout=60):
                 os.path.join(FLEET_DIR, "bus-key.txt")])
             token_file = _first_existing([
                 os.environ.get("FLEET_BUS_TOKEN_FILE"),
-                os.path.join(FLEET_DIR, "worker-token.txt")])
+                os.path.join(FLEET_DIR, "worker-token.txt"),
+                os.path.join(FLEET_DIR, "chovy-agent-token.txt")])
             state.update(
                 key=_read_secret(key_file, "bus key"),
                 token=_read_secret(token_file, "worker token"),

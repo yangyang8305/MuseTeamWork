@@ -1169,6 +1169,24 @@ pre.plain{overflow-y:auto}
 .term-out .term-note{color:var(--text-2)}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--accent-softer);border:1px solid var(--border-soft);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
 pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
+
+/* #1137 审计表时间列与 actor 列对齐统一（控制台 v174 候选）：审计表
+   列序为类别/操作者(actor,第2列)/动作/对象/时间(第5列)/详情。
+   此前 actor 列仅靠 .ident 的 nowrap+tabular，时间列靠 .nowrap，
+   两列无统一列宽口径，长 actor 名会把列撑宽、挤压详情列；表头
+   与单元格内距在窄屏(8px 10px)与桌面(9px 12px)亦不一致。此处
+   作用域仅 #audit-list、追加在样式表末尾：actor 与时间两列的
+   th/td 统一 padding:8px 12px（全站统一行高口径）、line-height:1.55、text-align:left、
+   vertical-align:top、font-variant-numeric:tabular-nums（数字等宽，
+   时间逐行对齐）、white-space:nowrap；actor 列宽 144px
+   （min 112/max 160），超长名 overflow:hidden+text-overflow:ellipsis
+   省略不撑表；时间列宽 172px（min 156/max 184）同口径截断保护。
+   只改样式，不改 JS 逻辑/接口/刷新节律，不引入新色值、只用既有
+   呈现口径；390 窄屏仍由既有 .table-scroll 容器横滚，页面本身
+   不横向溢出。 */
+#audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2),#audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){padding:8px 12px;line-height:1.55;text-align:left;vertical-align:top;font-variant-numeric:tabular-nums;white-space:nowrap}
+#audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2){width:144px;min-width:112px;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+#audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){width:172px;min-width:156px;max-width:184px;overflow:hidden;text-overflow:ellipsis}
 </style>
 </head>
 <body>

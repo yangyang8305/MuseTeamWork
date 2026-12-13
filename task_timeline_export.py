@@ -8,7 +8,8 @@
     默认经 GhostBus 中转只读接口 bus_list_tasks 取该任务。凭证只从脚本
     同目录候选文件读、绝不打印:
       bus key: relay-key.txt（默认名）, bus-key.txt
-      token:   worker-token.txt, agent-token.txt, token.txt
+      token:   worker-token.txt, chovy-agent-token.txt, agent-token.txt,
+               token.txt（worker 候选优先，总管侧退回 chovy 候选）
     --from-json 离线模式读任务 JSON: 单任务对象、{"tasks": [...]} 或列表。
 
 导出 Markdown 时间线: 标题、成员、状态、创建/领取/完成时间、耗时（可算
@@ -30,7 +31,8 @@ from pathlib import Path
 
 BASE = "http://100.126.115.63:8377"
 KEY_FILES = ("relay-key.txt", "bus-key.txt")
-TOKEN_FILES = ("worker-token.txt", "agent-token.txt", "token.txt")
+TOKEN_FILES = ("worker-token.txt", "chovy-agent-token.txt",
+               "agent-token.txt", "token.txt")
 SUMMARY_LEN = 200
 
 

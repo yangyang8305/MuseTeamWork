@@ -16,7 +16,10 @@ Replaces the inner loop of watch.sh. Behaviour:
 
 Credentials: workspace key is read from the file named by env BUS_KEY_FILE
 (default ./relay-key.txt) or from env BUS_KEY. The agent token is read
-from env BUS_TOKEN_FILE (default ./worker-token.txt) or env BUS_TOKEN.
+from env BUS_TOKEN_FILE (default ./worker-token.txt, falling back to
+./chovy-agent-token.txt on the coordinator side) or env BUS_TOKEN.
+AGENT comes from FLEET_BUS_AGENT/BUS_AGENT; when unset and only the
+chovy token candidate exists, AGENT aligns to "chovy".
 Adapt those two reads to wherever this machine already keeps them
 (the same places the old watch.sh used).
 """
@@ -30,7 +33,7 @@ import urllib.error
 
 BASE = "http://100.126.115.63:8377"
 HERE = os.path.dirname(os.path.abspath(__file__))
-AGENT = os.environ.get("BUS_AGENT", "")
+AGENT = os.environ.get("FLEET_BUS_AGENT") or os.environ.get("BUS_AGENT", "")
 SEQ_FILE = os.path.join(HERE, "seq.txt")
 EVENT_FILE = os.path.join(HERE, "last-event.json")
 HOLD_SECONDS = 3300  # ~55 minutes
@@ -41,17 +44,26 @@ LOCK_FILE = os.environ.get("WATCH_LOCK_FILE", os.path.join(HERE, "watch2.lock"))
 REJECTED_FILE = os.environ.get("WATCH_LOCK_REJECTED_FILE") or None
 
 
-def read_secret(env_name, file_env, default_file):
+def read_secret(env_name, file_env, default_file, fallback_file=None):
     v = os.environ.get(env_name)
     if v:
         return v.strip()
     path = os.environ.get(file_env, os.path.join(HERE, default_file))
+    if fallback_file and not os.environ.get(file_env) \
+            and not os.path.exists(path):
+        alt = os.path.join(HERE, fallback_file)
+        if os.path.exists(alt):
+            path = alt
     with open(path) as f:
         return f.read().strip()
 
 
 KEY = read_secret("BUS_KEY", "BUS_KEY_FILE", "relay-key.txt")
-TOKEN = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt")
+TOKEN = read_secret("BUS_TOKEN", "BUS_TOKEN_FILE", "worker-token.txt",
+                    fallback_file="chovy-agent-token.txt")
+if not AGENT and not os.path.exists(os.path.join(HERE, "worker-token.txt")) \
+        and os.path.exists(os.path.join(HERE, "chovy-agent-token.txt")):
+    AGENT = "chovy"
 
 PROXY = None
 hp = os.environ.get("HTTPS_PROXY", "")

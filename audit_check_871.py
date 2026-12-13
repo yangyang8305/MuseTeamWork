@@ -4,6 +4,7 @@
 只读：GET 控制台现网 /api/audit（8380，经 Tailscale 3130 代理）+
 GhostBus bus_list_tasks(status=done) 交叉核对。不写任何接口、不改服务端、
 不部署。凭证只从 600 权限文件读（bus-key.txt / worker-token.txt，
+总管侧同目录无 worker 令牌时退回 chovy-agent-token.txt 候选；
 可用环境变量 BUS_KEY_FILE / WORKER_TOKEN_FILE 覆盖路径），绝不打印令牌值。
 
 接口依据：共享区基线 console-v113.html.b64 中 loadAuditLog() 调
@@ -56,7 +57,13 @@ def fetch_done_tasks(opener=None):
     """经 GhostBus MCP bus_list_tasks(status=done) 取中转任务记录（只读）。"""
     opener = opener or _proxy_opener()
     key = _read_secret(os.environ.get("BUS_KEY_FILE", os.path.join(HERE, "bus-key.txt")))
-    token = _read_secret(os.environ.get("WORKER_TOKEN_FILE", os.path.join(HERE, "worker-token.txt")))
+    _tok_env = os.environ.get("WORKER_TOKEN_FILE")
+    _tok_candidates = [os.path.join(HERE, "worker-token.txt"),
+                       os.path.join(HERE, "chovy-agent-token.txt")]
+    _tok_path = _tok_env or next(
+        (p for p in _tok_candidates if os.path.exists(p)),
+        _tok_candidates[0])
+    token = _read_secret(_tok_path)
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "bus_list_tasks",
