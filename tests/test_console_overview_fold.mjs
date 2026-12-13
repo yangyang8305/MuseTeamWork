@@ -284,7 +284,12 @@ try {
     // 两侧同口径；actor 本身与摘要仍逐字对照。
     const normTimePrefix = t => t.replace(
       /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚 ?|\d+ 分钟前 ?|\d+ 小时前 ?|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) ?/, '<TIME> ')
-      .replace(/^<TIME> (\S+) ?/, '<TIME> $1');
+      .replace(/^<TIME> (\S+) ?/, '<TIME> $1')
+      // 2026-12-13 19:49 轮补：innerText 内联元素间空格随版式变化
+      // （新版「任务#700」「文件demo/…」、v91 基线「任务 #700」「文件 demo/…」），
+      // 逐处补空格归一化是打地鼠；改为去全部空白后比字符序列，
+      // 内容增删改序仍变红，只放过纯空格差异。
+      .replace(/\s+/g, '');
     const normNew = m2.evTexts.map(normTimePrefix);
     const normOld = mb.evTexts.map(normTimePrefix);
     sameTexts = JSON.stringify(normNew) === JSON.stringify(normOld);

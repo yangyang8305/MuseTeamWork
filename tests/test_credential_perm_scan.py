@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Tests for credential_perm_scan.py (task #1104)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "..", "credential_perm_scan.py")
+
+
+def make(directory, name, mode, content="sample-content"):
+    path = os.path.join(directory, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    os.chmod(path, mode)
+    return path
+
+
+def run(*args, cwd=None):
+    return subprocess.run([sys.executable, SCRIPT, *args],
+                          capture_output=True, text=True, cwd=cwd)
+
+
+class CredentialPermScanTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_600_is_not_a_hit(self):
+        make(self.dir, "worker-token.txt", 0o600)
+        result = run(self.dir)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("0 hit(s)", result.stdout)
+        self.assertNotIn("worker-token.txt", result.stdout)
+
+    def test_644_is_a_hit(self):
+        path = make(self.dir, "worker-token.txt", 0o644)
+        result = run(self.dir)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("0644", result.stdout)
+        self.assertIn(path, result.stdout)
+
+    def test_640_is_a_hit(self):
+        make(self.dir, "bus-key.txt", 0o640)
+        result = run(self.dir, "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual(data["hit_count"], 1)
+        self.assertEqual(data["hits"][0]["mode"], "0640")
+
+    def test_three_samples_together(self):
+        make(self.dir, "a-token.txt", 0o600)
+        make(self.dir, "b-token.txt", 0o644)
+        make(self.dir, "c-key.txt", 0o640)
+        data = json.loads(run(self.dir, "--json").stdout)
+        self.assertEqual(data["scanned"], 3)
+        self.assertEqual([h["mode"] for h in data["hits"]], ["0644", "0640"])
+
+    def test_name_patterns(self):
+        make(self.dir, "my-secret.json", 0o644)     # *secret* matches
+        make(self.dir, "notes.txt", 0o644)          # no pattern
+        make(self.dir, "token.md", 0o644)           # token needs .txt
+        make(self.dir, "API-KEY.txt", 0o644)        # case-insensitive
+        data = json.loads(run(self.dir, "--json").stdout)
+        names = sorted(os.path.basename(h["path"]) for h in data["hits"])
+        self.assertEqual(names, ["API-KEY.txt", "my-secret.json"])
+
+    def test_recursive_flag(self):
+        make(self.dir, os.path.join("sub", "deep-token.txt"), 0o644)
+        shallow = json.loads(run(self.dir, "--json").stdout)
+        deep = json.loads(run(self.dir, "--recursive", "--json").stdout)
+        self.assertEqual(shallow["hit_count"], 0)
+        self.assertEqual(deep["hit_count"], 1)
+
+    def test_fail_on_hit_exit_codes(self):
+        make(self.dir, "a-token.txt", 0o600)
+        self.assertEqual(run(self.dir, "--fail-on-hit").returncode, 0)
+        make(self.dir, "b-token.txt", 0o644)
+        self.assertEqual(run(self.dir, "--fail-on-hit").returncode, 3)
+        self.assertEqual(run(self.dir).returncode, 0)
+
+    def test_bad_directory_exit_2(self):
+        missing = os.path.join(self.dir, "no-such-dir")
+        self.assertEqual(run(missing).returncode, 2)
+        a_file = make(self.dir, "plain.txt", 0o644)
+        self.assertEqual(run(a_file).returncode, 2)
+
+    def test_output_never_contains_file_content(self):
+        make(self.dir, "a-secret.txt", 0o644, content="DO-NOT-PRINT-THIS")
+        for args in [(self.dir,), (self.dir, "--json")]:
+            self.assertNotIn("DO-NOT-PRINT-THIS", run(*args).stdout)
+
+    def test_json_reports_size_and_multiple_dirs(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        make(self.dir, "a-token.txt", 0o644, content="12345")
+        make(other.name, "b-key.txt", 0o640, content="123")
+        data = json.loads(run(self.dir, other.name, "--json").stdout)
+        self.assertEqual(data["hit_count"], 2)
+        self.assertEqual(sorted(h["size"] for h in data["hits"]), [3, 5])
+
+    def test_default_directory_is_cwd(self):
+        make(self.dir, "a-token.txt", 0o644)
+        result = run("--fail-on-hit", cwd=self.dir)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("a-token.txt", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

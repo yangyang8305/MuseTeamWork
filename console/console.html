@@ -1001,6 +1001,20 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   .drawer{transition:none}
   .backdrop,.auth-modal,.cmdk-overlay,.auth-modal__box,.cmdk-panel{animation:none}
 }
+/* #1101 数据刷新轻提示：10 秒主刷新成功拿到新数据时右下角小徽标
+   「已更新 HH:MM:SS」，数秒自动淡出。position:fixed 脱离文档流，
+   显隐只动 opacity/transform/visibility，不占位、不挤版面（不跳版）；
+   pointer-events:none 不挡点击；z-index:30 低于 backdrop(40)/
+   drawer(50)/auth-modal(200)/cmdk(300)，弹窗时不盖其上。色值只用
+   既有令牌（--surface-1/--border/--text-2），动效复用
+   --motion-overlay 令牌对，不引入新色值/新时长；max-width 按视口
+   收缩、单行省略，390 宽不横向溢出。prefers-reduced-motion 下
+   取消过渡与位移，只做显隐切换。 */
+.refresh-hint{position:fixed;right:16px;bottom:16px;z-index:30;background:var(--surface-1);color:var(--text-2);border:1px solid var(--border);border-radius:999px;padding:4px 12px;font-size:12px;line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100vw - 32px);pointer-events:none;opacity:0;visibility:hidden;transform:translateY(4px);transition:opacity var(--motion-overlay) var(--motion-overlay-ease),transform var(--motion-overlay) var(--motion-overlay-ease),visibility 0s linear var(--motion-overlay)}
+.refresh-hint.is-on{opacity:1;visibility:visible;transform:none;transition:opacity var(--motion-overlay) var(--motion-overlay-ease),transform var(--motion-overlay) var(--motion-overlay-ease),visibility 0s}
+@media (prefers-reduced-motion:reduce){
+  .refresh-hint,.refresh-hint.is-on{transition:none;transform:none}
+}
 </style>
 </head>
 <body>
@@ -1392,6 +1406,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   </div>
 </div>
 
+<div class="refresh-hint" id="refresh-hint" role="status" aria-live="polite" aria-hidden="true"></div>
 <div class="backdrop" id="backdrop"></div>
 <aside class="drawer" id="drawer">
   <div class="drawer-head"><span class="t" id="drawer-title">详情</span><button class="btn" id="drawer-x">关闭</button></div>
@@ -6857,6 +6872,26 @@ function clearFirstPaintSkeleton(){
 setTimeout(clearFirstPaintSkeleton, 15000);
 
 /* ---------- 主刷新 ---------- */
+/* #1101 刷新轻提示：首次成功加载不提示（首屏非「刷新」），其后每次
+   主刷新成功在右下角徽标显示「已更新 HH:MM:SS」，3 秒后自动淡出；
+   刷新失败只隐藏、绝不写「已更新」，不误报。重复刷新重置淡出计时。 */
+let refreshHintTimer = null;
+let refreshHintPrimed = false;
+function showRefreshHint(){
+  if (!refreshHintPrimed) { refreshHintPrimed = true; return; }
+  const el = $('refresh-hint'); if (!el) return;
+  el.textContent = '已更新 ' + fmtTimeAbs(Date.now()).slice(11);
+  el.classList.add('is-on');
+  el.removeAttribute('aria-hidden');
+  clearTimeout(refreshHintTimer);
+  refreshHintTimer = setTimeout(hideRefreshHint, 3000);
+}
+function hideRefreshHint(){
+  clearTimeout(refreshHintTimer);
+  const el = $('refresh-hint'); if (!el) return;
+  el.classList.remove('is-on');
+  el.setAttribute('aria-hidden', 'true');
+}
 async function refresh(){
   try {
     const r = await apiFetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
@@ -6877,7 +6912,8 @@ async function refresh(){
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
     loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
-  } catch (e) { $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message;
+    showRefreshHint();
+  } catch (e) { hideRefreshHint(); $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message;
     showErrorState('ov-error', { title: '总览数据没加载出来', error: e, retry: () => refresh(), retryKey: 'overview' });
     showErrorState('board-error', { title: '任务看板数据没加载出来', error: e, retry: () => refresh(), retryKey: 'board', compact: true }); }
   finally { clearFirstPaintSkeleton(); }
