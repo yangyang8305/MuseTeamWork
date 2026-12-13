@@ -7,7 +7,7 @@
 //   .badge--accent 后段主题规则改 accent-soft 底+accent 字、.file-icon
 //   改 accent（文件行可点语境）；accent 使用处随暗色主题双写与新增可点/
 //   选中元素增至 50（v156 缺省头像 +1、v159 在岗率比例条填充 +1）；十六进制色值随暗色主题令牌扩充。以下期望按现行版
-//   同步并保留上限：总量 <=53（v162 #1085 上传进度条填充 accent +1、v163 #1089 清理卡目录行悬停色与占比条填充 accent +2）、色值集合不得再扩，新增 accent/新色仍会红。） 
+//   同步并保留上限：总量 <=56（v162 #1085 上传进度条填充 accent +1、v163 #1089 清理卡 +2、v167 #1108 回到顶部/分节芯片悬停/焦点 accent +3，均为可点元素）、色值集合不得再扩，新增 accent/新色仍会红。） 
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,8 +80,8 @@ check("收敛-搜索高亮 mark.hl 改 --text-1 且无 accent，--border 底保�
   rule("mark.hl").includes("color:var(--text-1)") &&
   rule("mark.hl").includes("background:var(--border)") &&
   !rule("mark.hl").includes("var(--accent)"));
-check("总量上限：CSS（去注释）var(--accent) 使用处 <=53（v163 实测 53，#1089 清理卡目录行悬停色与占比条填充 accent +2，含暗色双写）",
-  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 53);
+check("总量上限：CSS（去注释）var(--accent) 使用处 <=56（v167 实测 56，#1108 回到顶部/分节芯片悬停/焦点 accent +3，含暗色双写）",
+  (cssNoComments.match(/var\(--accent\)/g) || []).length <= 56);
 
 // 无新配色：CSS 中十六进制色值集合不超出基线令牌集合
 const BASE_HEX = new Set(["#f3f5f7","#ffffff","#eef1f5","#fcfdfe","#dbe1e9","#242b34",

@@ -29,6 +29,13 @@ read_token/build_opener 与 bus_get_file；没有时按同一协议直连，
 本地 .b64 却不是单行合法 base64、原始文件后缀与基线内层后缀不符、
 或解码/原始内容与内层文本类型不符时报错退出 2，不写任何一路。
 
+中转路瞬断重试（任务 #1110）：中转路读/写遇连接类错误
+（ConnectionError、RemoteDisconnected、timeout 类）睡
+RELAY_RETRY_DELAY_SECONDS 秒重试 RELAY_RETRY_COUNT 次，仍失败才判
+unknown 并逐路报明；fleet-ws 路行为不变；非连接类错误不重试；
+重试只重做失败的那一次调用，已写成功的一路不重复写（写后读回
+断连只重试读回，不重写）。
+
 用法：
   baseline_sync.py <基线名> --local-path <仓库本地文件>
       [--dry-run] [--json]
@@ -44,8 +51,11 @@ import argparse
 import base64
 import hashlib
 import json
+import http.client
 import os
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,6 +66,8 @@ ROUTE_LOCAL = "local"
 FLEET_BASE_URL = "http://100.126.115.63:8378"
 RELAY_BASE_URL = "http://100.126.115.63:8377"
 FLEET_DIR = os.path.expanduser("~/workspace/muse-fleet")
+RELAY_RETRY_COUNT = 1
+RELAY_RETRY_DELAY_SECONDS = 3
 AGENT = os.environ.get("FLEET_BUS_AGENT", "chovy")  # 令牌是总管的，agent 名须与令牌同属（2026-12-13 09:49 轮实测写死 worker-01 致中转路 write-failed）
 
 
@@ -65,6 +77,30 @@ class RouteMissing(Exception):
 
 class RouteUnknown(Exception):
     """该路状态未知（网络、凭证、响应异常），不判通过、不盲写。"""
+
+
+class RouteConnectionError(RouteUnknown):
+    """中转路连接类错误（断连/超时），可按 #1110 口径重试一次。"""
+
+
+def _is_connection_error(ex):
+    """连接类错误判定：断连、连接重置、超时类才算，可重试。
+
+    RemoteDisconnected 是 ConnectionResetError 子类；socket.timeout
+    与 TimeoutError 同类。HTTP 状态错、凭证错、响应解析错等非连接
+    类不在此列，不重试。URLError 只在其 reason 为连接/超时类时算。
+    """
+    if isinstance(ex, RouteMissing):
+        return False
+    if isinstance(ex, RouteConnectionError):
+        return True
+    if isinstance(ex, (ConnectionError, TimeoutError, socket.timeout,
+                       http.client.RemoteDisconnected)):
+        return True
+    if isinstance(ex, urllib.error.URLError) and not isinstance(
+            ex, urllib.error.HTTPError):
+        return _is_connection_error(getattr(ex, "reason", None))
+    return False
 
 
 def _sha256(data):
@@ -307,7 +343,16 @@ class RelayRoute:
                 payload = json.loads(resp.read().decode())
         except urllib.error.HTTPError as ex:
             raise RouteUnknown("relay %s HTTP %s" % (tool, ex.code))
-        except (urllib.error.URLError, ValueError) as ex:
+        except (ConnectionError, TimeoutError, socket.timeout) as ex:
+            raise RouteConnectionError(
+                "relay connection error (%s: %s)"
+                % (type(ex).__name__, ex))
+        except urllib.error.URLError as ex:
+            if _is_connection_error(ex):
+                raise RouteConnectionError(
+                    "relay connection error (%s)" % ex)
+            raise RouteUnknown("cannot reach relay (%s)" % ex)
+        except ValueError as ex:
             raise RouteUnknown("cannot reach relay (%s)" % ex)
         try:
             result = payload["result"]
@@ -332,6 +377,8 @@ class RelayRoute:
                         or "file not found" in msg.lower() \
                         or "no such file" in msg.lower():
                     raise RouteMissing(msg)
+                if _is_connection_error(ex):
+                    raise RouteConnectionError(msg)
                 raise RouteUnknown(msg)
         text = self._mcp("workspace_get_file",
                          {"agent": AGENT, "path": name})
@@ -369,12 +416,31 @@ def decide(status, route_sha, local_sha):
     return "fail"
 
 
+def _call_route(route, result, fn, *args):
+    """调用一路的 get/put；仅中转路连接类错误重试（#1110）。
+
+    只重做失败的那一次调用：put 已成功时读回断连只重试读回，
+    不重复写。fleet-ws 路与非连接类错误直接抛原异常，行为不变。
+    """
+    attempt = 0
+    while True:
+        try:
+            return fn(*args)
+        except Exception as ex:
+            if route != ROUTE_RELAY or attempt >= RELAY_RETRY_COUNT \
+                    or not _is_connection_error(ex):
+                raise
+            attempt += 1
+            result["retries"] = result.get("retries", 0) + 1
+            time.sleep(RELAY_RETRY_DELAY_SECONDS)
+
+
 def sync_one_route(route, name, local_data, local_sha, handler, dry_run):
     """核对并按需补齐一路，返回该路结果 dict（不抛异常）。"""
     result = {"route": route, "status": None, "bytes": None,
-              "sha256": None, "action": None, "detail": ""}
+              "sha256": None, "action": None, "detail": "", "retries": 0}
     try:
-        data = handler.get(name)
+        data = _call_route(route, result, handler.get, name)
     except RouteMissing as ex:
         result.update(status="missing", detail=str(ex))
         data = None
@@ -392,6 +458,9 @@ def sync_one_route(route, name, local_data, local_sha, handler, dry_run):
             result.update(status="present", bytes=len(data),
                           sha256=_sha256(data))
     action = decide(result["status"], result["sha256"], local_sha)
+    if result["retries"] and not result["detail"]:
+        result["detail"] = ("relay connection error, retried %d time(s)"
+                            % result["retries"])
     if action == "ok":
         result["action"] = "none"
         result["ok"] = True
@@ -408,7 +477,7 @@ def sync_one_route(route, name, local_data, local_sha, handler, dry_run):
                             else "") + "dry-run: would write from local"
         return result
     try:
-        handler.put(name, local_data)
+        _call_route(route, result, handler.put, name, local_data)
     except Exception as ex:
         result["action"] = "write-failed"
         result["ok"] = False
@@ -416,7 +485,7 @@ def sync_one_route(route, name, local_data, local_sha, handler, dry_run):
         return result
     # 读回核对：写后必须与本地逐字节一致才算补齐
     try:
-        back = handler.get(name)
+        back = _call_route(route, result, handler.get, name)
     except Exception as ex:
         result["action"] = "write-unverified"
         result["ok"] = False
@@ -429,7 +498,9 @@ def sync_one_route(route, name, local_data, local_sha, handler, dry_run):
         result["status"] = "present"
         result["action"] = "written"
         result["ok"] = True
-        result["detail"] = "synced from local, read-back verified"
+        result["detail"] = "synced from local, read-back verified" + (
+            " (relay connection error, retried %d time(s))"
+            % result["retries"] if result["retries"] else "")
     else:
         result["action"] = "write-mismatch"
         result["ok"] = False
@@ -468,15 +539,18 @@ def format_human(report):
         r = report["routes"].get(route)
         if r is None:
             continue
+        retry_note = (" retries=%d" % r["retries"]
+                      if r.get("retries") else "")
         if r["status"] == "present":
             lines.append("%s [%s] present %dB sha256 %s action=%s%s"
                          % (report["name"], route, r["bytes"],
-                            r["sha256"], r["action"],
+                            r["sha256"], r["action"] + retry_note,
                             (" (%s)" % r["detail"]) if r["detail"] else ""))
         else:
             lines.append("%s [%s] %s action=%s (%s)"
                          % (report["name"], route, r["status"],
-                            r["action"], r["detail"] or "no detail"))
+                            r["action"] + retry_note,
+                            r["detail"] or "no detail"))
         if not r["ok"]:
             lines.append("PROBLEM %s: %s route not in sync (%s)"
                          % (report["name"], route,

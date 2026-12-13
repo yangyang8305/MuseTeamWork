@@ -1015,6 +1015,27 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 @media (prefers-reduced-motion:reduce){
   .refresh-hint,.refresh-hint.is-on{transition:none;transform:none}
 }
+/* #1108 长页页内锚点与回到顶部：.content 内容高超过约 1.5 屏且已
+   滚离页顶（>240px）时，右下角出现「↑ 顶部」按钮与当前页分节锚点
+   芯片（按钮上方纵向排布）；接近页顶或短页时隐藏。fixed 脱流不占位、
+   不引起版面跳动；bottom:56px 错开 #1101 刷新轻提示（bottom:16px
+   高约 30px），两者同现不重叠；z-index:30 与轻提示同层，低于
+   backdrop(40)/drawer(50)/auth-modal(200)/cmdk(300)。隐藏态
+   pointer-events:none + visibility:hidden，只在可见时可点。色值只用
+   既有令牌（--surface-1/--border/--text-1/--text-2/--accent），动效
+   复用 --motion-overlay 令牌对；max-width 按视口收缩，390 宽不横向
+   溢出、不遮正文（芯片单行省略）。prefers-reduced-motion 下取消过渡
+   与平滑滚动（JS 同步判定）。 */
+.back-to-top{position:fixed;right:16px;bottom:56px;z-index:30;display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:calc(100vw - 32px);opacity:0;visibility:hidden;transform:translateY(4px);pointer-events:none;transition:opacity var(--motion-overlay) var(--motion-overlay-ease),transform var(--motion-overlay) var(--motion-overlay-ease),visibility 0s linear var(--motion-overlay)}
+.back-to-top.is-on{opacity:1;visibility:visible;transform:none;pointer-events:auto;transition:opacity var(--motion-overlay) var(--motion-overlay-ease),transform var(--motion-overlay) var(--motion-overlay-ease),visibility 0s}
+.back-to-top__anchors{display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:100%}
+.back-to-top__chip,.back-to-top__btn{background:var(--surface-1);color:var(--text-2);border:1px solid var(--border);border-radius:999px;padding:4px 12px;font:inherit;font-size:12px;line-height:20px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.back-to-top__btn{color:var(--text-1);font-weight:600}
+.back-to-top__chip:hover,.back-to-top__btn:hover{color:var(--accent);border-color:var(--accent)}
+.back-to-top__chip:focus-visible,.back-to-top__btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){
+  .back-to-top,.back-to-top.is-on{transition:none;transform:none}
+}
 </style>
 </head>
 <body>
@@ -1407,6 +1428,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 </div>
 
 <div class="refresh-hint" id="refresh-hint" role="status" aria-live="polite" aria-hidden="true"></div>
+<div class="back-to-top" id="back-to-top" aria-hidden="true"><nav class="back-to-top__anchors" id="back-to-top-anchors" aria-label="本页分节"></nav><button type="button" class="back-to-top__btn" id="back-to-top-btn" aria-label="回到顶部">↑ 顶部</button></div>
 <div class="backdrop" id="backdrop"></div>
 <aside class="drawer" id="drawer">
   <div class="drawer-head"><span class="t" id="drawer-title">详情</span><button class="btn" id="drawer-x">关闭</button></div>
@@ -2187,8 +2209,67 @@ function switchTab(name, opts){
   if (name === 'terminal') termSyncCwd();
   renderAlertbar();
   document.querySelector('.content').scrollTo(0, 0);
+  if (typeof buildSectionAnchors === 'function') { buildSectionAnchors(); updateBackToTop(); }
 }
 document.querySelectorAll('.nav-item').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
+/* #1108 长页页内锚点与回到顶部：滚动容器是 .content。当前页已有
+   分节标题（.panel-title）逐个补唯一 id（sec-<pane>-<序号>，已有 id
+   不动），在按钮上方生成可点锚点芯片（只用已有分节，不新造内容；
+   分节少于 2 个的页不生成芯片）。内容高 > 1.5 屏且 scrollTop > 240
+   才显示，接近页顶隐藏；切页回顶后自然隐藏并按新页重建锚点。
+   点击锚点/顶部用 scrollTo 定位，prefers-reduced-motion 时不用平滑。 */
+const BTT_LONG_PAGE_RATIO = 1.5;
+const BTT_SHOW_AFTER_PX = 240;
+function bttReducedMotion(){
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function bttScrollBehavior(){ return bttReducedMotion() ? 'auto' : 'smooth'; }
+function buildSectionAnchors(){
+  const box = $('back-to-top-anchors'); if (!box) return;
+  box.innerHTML = '';
+  const page = document.querySelector('.page.is-active'); if (!page) return;
+  const pane = page.dataset.pane || 'page';
+  const titles = Array.from(page.querySelectorAll('.panel-title'));
+  if (titles.length < 2) return;
+  titles.forEach((t, i) => {
+    if (!t.id) t.id = 'sec-' + pane + '-' + i;
+    const label = (t.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 14);
+    if (!label) return;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'back-to-top__chip';
+    chip.textContent = label;
+    chip.dataset.target = t.id;
+    chip.setAttribute('aria-label', '跳到分节：' + label);
+    chip.onclick = () => {
+      const el = document.getElementById(chip.dataset.target);
+      const sc = document.querySelector('.content');
+      if (!el || !sc) return;
+      const top = sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 12;
+      sc.scrollTo({ top: Math.max(0, top), behavior: bttScrollBehavior() });
+    };
+    box.appendChild(chip);
+  });
+}
+function updateBackToTop(){
+  const wrap = $('back-to-top'); const sc = document.querySelector('.content');
+  if (!wrap || !sc) return;
+  const longPage = sc.scrollHeight > sc.clientHeight * BTT_LONG_PAGE_RATIO;
+  const on = longPage && sc.scrollTop > BTT_SHOW_AFTER_PX;
+  wrap.classList.toggle('is-on', on);
+  wrap.setAttribute('aria-hidden', on ? 'false' : 'true');
+}
+(function initBackToTop(){
+  const sc = document.querySelector('.content');
+  const btn = $('back-to-top-btn');
+  if (sc) sc.addEventListener('scroll', updateBackToTop, { passive: true });
+  if (btn) btn.onclick = () => {
+    const s = document.querySelector('.content');
+    if (s) s.scrollTo({ top: 0, behavior: bttScrollBehavior() });
+  };
+  buildSectionAnchors();
+  updateBackToTop();
+})();
 /* P1P2 #393：空态入口按钮（待审区 / 项目）跳到对应页 */
 document.addEventListener('click', e => {
   const g = e.target && e.target.closest ? e.target.closest('[data-goto]') : null;
