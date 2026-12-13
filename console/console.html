@@ -1187,6 +1187,27 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 #audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2),#audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){padding:8px 12px;line-height:1.55;text-align:left;vertical-align:top;font-variant-numeric:tabular-nums;white-space:nowrap}
 #audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2){width:144px;min-width:112px;max-width:160px;overflow:hidden;text-overflow:ellipsis}
 #audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){width:172px;min-width:156px;max-width:184px;overflow:hidden;text-overflow:ellipsis}
+
+/* #1140 待审卡片代码块横向滚动提示（控制台 v175 候选）：对象仅
+   待审区卡片（.review-card）内的 pre/code 长行。此前 pre.plain
+   虽可 overflow-x 横滚，但滚动条为全站通用细条、右缘无提示，
+   长行被卡片右缘截断时不易察觉还能横滚。此处作用域限定
+   .review-card pre、追加在样式表末尾，只改提示样式：1) 块内
+   横滚且 max-width:100%，长不可断行在块内滚、不撑卡片与页面
+   （390 窄屏页面不横向溢出）；2) 滚动阴影用 background 多层
+   渐变 + background-attachment:local/scroll 组合——左右遮盖层随
+   内容滚动、阴影层固定在视口缘，只有内容确实溢出且该侧还有
+   未滚到的内容时阴影才露出，短代码两缘被遮盖层盖住、无误导
+   提示；3) 横向细滚动条常显口径（WebKit 高 8px、Firefox thin），
+   滑块/轨道只用既有令牌 --text-3/--surface-2/--border-soft，
+   与浅色雾蓝灰主题协调。不改 JS 逻辑/接口/刷新节律，不动
+   其他页面，不引入新色值字面量（只用既有令牌与 transparent）。 */
+.review-card pre,.review-card pre.plain{max-width:100%;overflow-x:auto;overflow-y:auto;white-space:pre-wrap;overflow-wrap:normal;word-break:normal;scrollbar-width:thin;scrollbar-color:var(--text-3) var(--surface-2);background-image:linear-gradient(to right,var(--surface-2) 30%,transparent),linear-gradient(to right,transparent,var(--surface-2) 70%),radial-gradient(farthest-side at 0 50%,var(--text-3),transparent),radial-gradient(farthest-side at 100% 50%,var(--text-3),transparent);background-position:0 0,100% 0,0 0,100% 0;background-size:40px 100%,40px 100%,14px 100%,14px 100%;background-repeat:no-repeat;background-attachment:local,local,scroll,scroll}
+.review-card pre::-webkit-scrollbar{height:8px;width:8px}
+.review-card pre::-webkit-scrollbar-track{background:var(--surface-2);border-top:1px solid var(--border-soft)}
+.review-card pre::-webkit-scrollbar-thumb{background:var(--text-3);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+.review-card pre::-webkit-scrollbar-thumb:hover{background:var(--text-2)}
+.review-card pre code{white-space:inherit;overflow-wrap:normal;word-break:normal}
 </style>
 </head>
 <body>

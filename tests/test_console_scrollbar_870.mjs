@@ -56,13 +56,15 @@ const CONTAINERS = [".nav-list", ".content", ".table-scroll", "pre.plain",
   ".ws-trash-list", ".drawer-body", ".board-column", ".cmdk-list"];
 check("盘点容器均存在且为 overflow auto（纵/横）",
   CONTAINERS.every(s => /overflow(-[xy])?\s*:\s*auto/.test(rule(s))));
-check("无容器专属 ::-webkit-scrollbar 规则（统一走 *）",
+// #1140 待审代码块横滚提示给 .review-card pre 专属细滚动条（8px/令牌色，与 * 统一口径一致），其余容器仍统一走 *
+check("无容器专属 ::-webkit-scrollbar 规则（统一走 *，#1140 待审代码块除外）",
   [...rules.keys()].filter(s => s.includes("::-webkit-scrollbar"))
-    .every(s => s.startsWith("*::")));
+    .every(s => s.startsWith("*::") || s.startsWith(".review-card pre::")));
 check("scrollbar 声明只出现在统一集合与既有 thin 声明内",
   [...rules.entries()].every(([sel, body]) => {
     if (!/scrollbar/.test(body)) return true;
     if (sel === "*" || sel.startsWith("*::")) return true;
+    if (sel.startsWith(".review-card pre")) return true; // #1140 同上
     // 基线既有：.table-scroll / 移动端 .nav-list / .board-column 的 scrollbar-width:thin
     return /(?:^|;)\s*scrollbar-width\s*:\s*thin\s*(;|$)/.test(body) &&
       !/scrollbar-color|::-webkit-scrollbar/.test(sel + body);

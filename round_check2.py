@@ -24,7 +24,12 @@
 
 十项判定只读；另把③三服务耗时自动落账到 probe-history.jsonl
 （与脚本同目录，$PROBE_HISTORY_FILE 可覆盖，--no-probe-history 关闭），
-并在输出末尾加一行 24 小时 p95/抖动汇总（复用 probe_history_stats 口径）。
+并在输出末尾加一行 24 小时 p95/抖动汇总（复用 probe_history_stats 口径），
+其后追加一行 p95 回归判定（复用同目录 probe_p95_regression 的判定口径：
+近 24h vs 前 24h；无 regression 写明三服务 ok/insufficient，有 regression
+指明服务与涨幅；判定模块缺失或历史不可读时写 unknown，--no-probe-history
+时写 skipped）。回归判定只报行，不改十项判定与退出码；--json 同步带
+probe_p95_regression 字段（含 status/regression/services/line）。
 落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
 供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
 $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
@@ -1029,6 +1034,117 @@ def probe_history_summary_line(path=None, now=None, append_error=None):
     return "probe-history 24h: " + "; ".join(parts) + suffix
 
 
+# ---------------------------------------------------------------------------
+# p95 回归判定行（任务 #1141）：复用同目录 probe_p95_regression 的判定
+# 口径（load_history/evaluate，阈值与样本下限都在该模块，本件不复制、
+# 不改阈值），在 24h p95 汇总行之后追加一行。只报行：regression 不新增
+# 退出码变化，模块缺失/历史不可读写 unknown 且不影响十项判定与退出码。
+# ---------------------------------------------------------------------------
+_P95_REGRESSION_PREFIX = "probe p95 regression 24h vs prev 24h"
+_MODULE_UNSET = object()
+
+
+def _p95_regression_unknown(reason):
+    return {"status": "unknown", "regression": None, "services": [],
+            "reason": reason,
+            "line": f"{_P95_REGRESSION_PREFIX}: unknown ({reason})"}
+
+
+def _load_p95_regression_module():
+    """导入同目录 probe_p95_regression；缺失/导入失败返回 None。"""
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import probe_p95_regression
+        return probe_p95_regression
+    except Exception:
+        return None
+
+
+def _insufficient_entry(name):
+    window = {"count": 0, "ok_count": 0, "p95_ms": None}
+    return {"service": name, "status": "insufficient",
+            "recent": dict(window), "previous": dict(window),
+            "delta_ms": None, "pct_change": None}
+
+
+def probe_p95_regression_status(path=None, now=None, skipped=False,
+                                module=_MODULE_UNSET):
+    """返回回归判定 dict：status/regression/services/line（+reason）。
+
+    status: regression（任一服务 regression）/ ok（无 regression 且至少
+    一服务可判定）/ insufficient（三服务均样本不足）/ unknown（判定模块
+    缺失或历史不可读，regression=None）/ skipped（--no-probe-history，
+    regression=None）。services 恒按 PROBE_SERVICES 顺序列三服务，判定
+    模块未返回的服务（48h 内无样本）补 insufficient。永不抛异常。
+    module 参数仅供测试注入：不传则导入同目录模块，传 None 视为缺失。
+    """
+    if skipped:
+        return {"status": "skipped", "regression": None, "services": [],
+                "reason": "--no-probe-history",
+                "line": f"{_P95_REGRESSION_PREFIX}: "
+                        "skipped (--no-probe-history)"}
+    if module is _MODULE_UNSET:
+        module = _load_p95_regression_module()
+    if module is None:
+        return _p95_regression_unknown(
+            "probe_p95_regression module unavailable")
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    try:
+        rows, _bad = module.load_history(path)
+        evaluated, _any_regression = module.evaluate(rows, now)
+    except OSError as e:
+        return _p95_regression_unknown(
+            f"history unreadable: {type(e).__name__}")
+    except Exception as e:
+        return _p95_regression_unknown(
+            f"regression check failed: {type(e).__name__}")
+    by_name = {}
+    try:
+        for entry in evaluated:
+            if entry.get("service") in PROBE_SERVICES:
+                by_name[entry["service"]] = entry
+    except Exception:
+        return _p95_regression_unknown("regression check failed: bad result")
+    services = [by_name.get(name) or _insufficient_entry(name)
+                for name in PROBE_SERVICES]
+    regressed = [s for s in services if s.get("status") == "regression"]
+    # 只看三服务的判定（any_regression 可能含历史里的其他服务名，不采）
+    if regressed:
+        status = "regression"
+    elif all(s.get("status") == "insufficient" for s in services):
+        status = "insufficient"
+    else:
+        status = "ok"
+    parts = []
+    for s in services:
+        if s.get("status") == "regression":
+            pct = (f"{s['pct_change']:+.1f}%"
+                   if s.get("pct_change") is not None else "pct=n/a")
+            delta = (f"{s['delta_ms']:+.1f}ms"
+                     if s.get("delta_ms") is not None else "delta=n/a")
+            recent_p95 = (s.get("recent") or {}).get("p95_ms")
+            previous_p95 = (s.get("previous") or {}).get("p95_ms")
+            p95_text = ""
+            if recent_p95 is not None and previous_p95 is not None:
+                p95_text = f", p95 {previous_p95:.1f}->{recent_p95:.1f}ms"
+            parts.append(f"{s['service']}=regression {pct} ({delta}{p95_text})")
+        else:
+            parts.append(f"{s['service']}={s.get('status', 'insufficient')}")
+    return {"status": status, "regression": bool(regressed),
+            "services": services,
+            "line": f"{_P95_REGRESSION_PREFIX}: {status} "
+                    + " ".join(parts)}
+
+
+def probe_p95_regression_line(path=None, now=None, skipped=False,
+                              module=_MODULE_UNSET):
+    """一行回归判定文本（probe_p95_regression_status 的 line）。"""
+    return probe_p95_regression_status(
+        path=path, now=now, skipped=skipped, module=module)["line"]
+
+
 def record_probe_history(results, path=None, now=None):
     """落账并生成汇总行。返回 (落账成功, 汇总行)；永不抛异常。"""
     path = path or probe_history_path()
@@ -1233,9 +1349,14 @@ def main(argv):
     probe_summary_line = None
     if args.no_probe_history:
         probe_summary_line = "probe-summary: skipped (--no-probe-history)"
+        p95_regression = probe_p95_regression_status(skipped=True)
     else:
+        probe_now = datetime.now(timezone.utc)
         probe_appended, probe_line = record_probe_history(
-            checker.probe_results)
+            checker.probe_results, now=probe_now)
+        # 回归判定在落账后读同一历史文件（与汇总行同一时刻口径）；
+        # 只报行，不参与 passed/退出码计算。
+        p95_regression = probe_p95_regression_status(now=probe_now)
         if args.no_probe_summary:
             probe_summary_line = "probe-summary: skipped (--no-probe-summary)"
         elif not probe_appended:
@@ -1252,6 +1373,7 @@ def main(argv):
               "ok": passed == len(results), "checks": results,
               "probe_history_appended": probe_appended,
               "probe_history_summary": probe_line,
+              "probe_p95_regression": p95_regression,
               "probe_summary": probe_summary_line}
 
     if args.json:
@@ -1266,6 +1388,7 @@ def main(argv):
               + (f" fail={','.join(failed)}" if failed else ""))
         if probe_line:
             print(probe_line)
+        print(p95_regression["line"])
         if probe_summary_line:
             print(probe_summary_line)
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
