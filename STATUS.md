@@ -5113,3 +5113,18 @@
 - 中转与 A7A 三服务 active，控制台 html v160；任务 1084（open 4 均为本轮新派），待审清零；现网 /api/state seq 与中转一致（派活后推进）。
 - 遗留：#1081-#1084 验收、overview_fold 时序偶发、守听锁数据路径、v106 审查补派、worker-01/总管用量 stale；当日考察轮待 13:00 后首轮接任。工作区另有主对话遗留未提交改动，本轮未动（只提交本轮文件）。
 - 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
+
+## 2026-12-13 13:49 轮（当日考察轮：13:00 后首轮且当日此前无考察记录；不派开发任务、不改代码、不部署）
+- 轮初 ensure_tunnel PASS（隧道文件恢复），round_check2 8/10（④用量 stale chovy 43.8 小时/worker-01 43.0 小时、⑤critical 3：usage-line chovy:84、worker-02:80、workspace-quota 2150，预期内）；headSeq 10135，任务 1084（done 990、cancelled 94、open 0），待审 4。交付清单审计：v208 已验收项有证据，#1081-#1084 本轮接手，v106 审查补派仍未补（如实记），本轮写 v209。
+- 轮初验收 #1081-#1084 全部核对实际产出并过审（评审 200×4），待审清零；考察轮不部署、不改代码，v161 部署与 #1082/#1083 脚本入库交下一建造轮：
+  - #1081 → worker-01 UI（当日 UI 第 13 项）：视频卡片角标候选 v161 464136 字节 sha 2380d633… 与回报一致，diff 只动角标 CSS/函数/视频分支三处；新测试总管独立复跑 8/8；改前/改后 1600 与改后 390 截图亲看——角标右下避开控件条、无时长只显示大小、390 无溢出不遮文件名。未部署。
+  - #1082 → worker-01 文档与接入（当日文档第 4 项）：deliveries_version_check.py 3910 字节 sha 9437f88a…，测试复跑 13/13；总管对真实 deliveries/ 实跑：168 个版本文件 v36 与 v42-v208，缺号 37-41（历史缺口），非规范 6 件，退出 1，可复算。未入库。
+  - #1083 → worker-02 安全与权限（当日安全第 4 项）：ws_stale_baseline_scan.py 6398 字节 sha 58d4a15c…，测试复跑 12/12；真实清单 candidate 37 件/18000224 字节（console 35、server 2），只列不删。未入库。
+  - #1084 → worker-02 冒烟 20261213m（当日测试第 19 项）：源 189B sha 9e48cd06…、回写 379B sha 5c093406…，smoke_dual_check 四格一致退出 0。
+- 考察主题：成员失败与停滞记录暴露的产品缺口（按日轮换接 12-09 同类产品、12-10 设计系统、12-11 运维工具、12-12 使用路径摩擦之后）。内部证据：cancelled 94、rejected 19、自动改派 history 77 条、#1018 未写回写即报完成、#714 自报与独立复跑不符、用量 stale 43 小时。
+- 来源（4 个真实来源）：V12 Labs 常开成员恢复设计（死信队列、心跳、幂等）https://www.v12labs.io/blog/2026-11-26-what-it-takes-to-build-an-ai-agent-that-never-sleeps ；Temporal 活动超时与心跳文档 https://docs.temporal.io/develop/java/activities/timeouts ；SQS 死信队列与 redrive 实践 https://www.invicly.com/blog/process-sqs-messages-reliably-with-retries-and-a-dlq/ ；OpenLegion 成员可靠性（熔断、退避、死信）https://www.openlegion.ai/en/learn/ai-agent-reliability ；另 Google SRE 无责复盘 https://www.getlockstep.dev/blog/blameless-postmortem-template 。
+- 新增条目 7 项，已查重后写入 PRODUCT.md 均衡迭代清单末尾：功能 2（任务失败原因分类统计报告、改派链追踪清单）、可靠性与缺陷 2（任务死信清单、领取后首动静时限核查）、测试 1（驳回样本验收回归集）、安全与权限 1（成员连续失败熔断停派建议）、文档与接入 1（失败复盘模板与行动项登记）；每项含一句说明、一条可核对验收标准与来源链接。UI 类本轮未新增（当日 UI 已 13 项达标，考察优先补 UI 以外类别）。
+- 当日类别计数（2026-12-13，轮末，与 12:49 轮相同，考察轮不计完成项）：UI 13（6/6 达标）、功能 5、可靠性与缺陷 4、测试 19、性能 3、安全与权限 4、文档与接入 4。
+- 用量：总管 84%（stale 43.8 小时，12-13 14:06 重置）、worker-01 75%（stale 43.0 小时）、worker-02 80%，均低于 95% 停派线。
+- 遗留：v161 部署与 #1082/#1083 脚本入库交下一建造轮、overview_fold 时序偶发、守听锁数据路径、v106 审查补派、worker-01/总管用量 stale。工作区另有主对话遗留未提交改动，本轮未动（只提交 PRODUCT.md、STATUS.md、deliveries/v209.md）。
+- 无需主人决定的事：除既有待定项外无；轮次汇报已按主人 2026-12-05 命令停止，本轮不发完成汇总。
