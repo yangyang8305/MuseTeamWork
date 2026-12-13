@@ -1085,6 +1085,16 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   .top-bar{padding-left:calc((100% - var(--wide-content-max)) / 2);padding-right:calc((100% - var(--wide-content-max)) / 2)}
   .refresh-hint,.back-to-top{right:calc((100vw - 240px - var(--wide-content-max)) / 2 + 16px)}
 }
+/* #1120 4K 视口字号与行宽上限：仅 min-width:3840px，1600/2560/390
+   一字不回归，v169 的 2560 内容列居中规则保持不变。3840 档下
+   正文字号由 14px 适度放大到 16px（次级/注释/面板/页题同步小幅
+   放大），长文本行宽上限 78ch，避免一行过长难读；不改内容列
+   上限、server.mjs、数据接口与刷新节律，不引入新色值。 */
+@media (min-width:3840px){
+  :root{--fs-body:16px;--fs-sub:14.5px;--fs-note:13px;--fs-panel:17px;--fs-page:22px;--text-measure:78ch}
+  body{font-size:var(--fs-body)}
+  .body-text,.board-narrative,.template-card__body,.group-msg-body,.detail-block p{max-width:var(--text-measure)}
+}
 </style>
 </head>
 <body>
