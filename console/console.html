@@ -649,6 +649,15 @@ input:not(.cmdk-input):focus,select:focus,textarea:focus{border-color:var(--acce
 .member-card__usage{font-size:var(--fs-note);line-height:1.6}
 .meter{height:7px;border-radius:999px;background:var(--accent-soft)}
 .meter>i{border-radius:999px}
+/* #1073 总览成员区在岗率：标题行右侧数字（在岗/总人数 · 百分比）+ 一条
+   比例条；填充走 --accent、轨道走 --border-soft，不新造色值；标题行与
+   条的下距收紧，净增高控制在一条细条内，不撑总览高度预算。 */
+.presence-head{margin-bottom:4px}
+[data-pane="overview"] .presence-head .panel-title{margin-bottom:0}
+.presence-rate{margin-left:auto;font-size:var(--fs-sub);color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.presence-rate strong{color:var(--text-1);font-weight:650}
+.presence-bar{height:6px;background:var(--border-soft);border-radius:999px;overflow:hidden;margin-bottom:6px}
+.presence-bar>i{display:block;height:100%;background:var(--accent);border-radius:999px}
 
 /* ---------- 列表行与对话 ---------- */
 .line-item{padding:10px 0;border-bottom-color:var(--border-soft)}
@@ -973,7 +982,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
           <div class="kpi-strip" id="kpis"></div>
           <div class="recent-row" id="ov-recent" aria-label="最近看过"><span class="text-dim">最近看过：</span><span class="text-dim">暂无</span></div>
           <div class="overview-grid">
-            <section class="panel"><h2 class="panel-title">成员状态</h2><div class="member-grid" id="agents">—</div></section>
+            <section class="panel"><div class="panel-title-row presence-head"><h2 class="panel-title">成员状态</h2><span class="presence-rate" id="presence-rate">在岗率 —</span></div><div class="presence-bar" aria-hidden="true"><i id="presence-bar-fill" style="width:0%"></i></div><div class="member-grid" id="agents">—</div></section>
             <section class="panel"><h2 class="panel-title">当前告警</h2><div>当前 <strong id="alert-count">—</strong> 条 · 历史 <strong id="alert-history-count">—</strong> 条，详情只在告警页 <button class="link-button" id="alert-goto">去告警页 →</button></div></section>
           </div>
           <section class="panel" id="ov-events-panel"><h2 class="panel-title"><button class="fold-toggle" id="ov-events-toggle" aria-expanded="false" aria-controls="ov-events"><span class="fold-toggle__chev" aria-hidden="true">▸</span><span class="fold-toggle__label">最近动态</span><span class="fold-toggle__count" id="ov-events-count"></span></button></h2><div id="ov-events" hidden>—</div></section>
@@ -2349,6 +2358,15 @@ function usageCardAsof(usage){
   return ` · 数据时间 ${esc(shown)}${mark}`;
 }
 function renderAgents(){
+  /* #1073 在岗率显示：在岗判定与 KPI/成员徽标同口径（a.present），只加
+     显示不改判定；无成员时数字显示 —、条宽 0，不报错。 */
+  const presenceTotal = state.agents.length;
+  const presenceOnline = state.agents.filter(a => a.present).length;
+  const presencePct = presenceTotal ? presenceOnline / presenceTotal * 100 : null;
+  $('presence-rate').innerHTML = presenceTotal
+    ? `在岗率 <strong>${fmtNum(presenceOnline)}/${fmtNum(presenceTotal)} · ${fmtPct(presencePct)}</strong>`
+    : '在岗率 —';
+  $('presence-bar-fill').style.width = (presencePct == null ? 0 : presencePct) + '%';
   $('agents').innerHTML = state.agents.map(a => {
     const usage = (state.usage.members || []).find(m => m.name === a.name);
     const tasks = a.currentTasks.length ? a.currentTasks.map(t => `#${t.id} ${esc(t.title)}`).join('<br>') : '<span class="text-dim">空闲</span>';

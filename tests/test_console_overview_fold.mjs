@@ -24,6 +24,14 @@
 //    且 scrollHeight 连续两轮稳定（展开后等 aria/hidden/行数/面板高稳定），
 //    到期仍继续走原断言报实测值；CDP send/WebSocket 打开加超时防挂死。
 //    七项断言与阈值一字未改。）
+// （#1075：09:49 全套仍偶红、单跑 7/7。#1063 的稳定判定只要求
+//    scrollHeight 连续两轮（间隔 250ms）相同，全套并行负载下字体/异步
+//    面板晚到仍可在两轮相同后改高（check1 余量仅约 16px）；CDP
+//    /json/list 轮询无单次超时且总等待仅约 10s，负载下可挂死或误报
+//    endpoint not ready。现改为：稳定须连续四轮相同且
+//    document.fonts.status==='loaded'（展开等待同为四轮）；CDP list
+//    单次 fetch 加 1s 超时、总轮询放宽到约 30s。七项断言与阈值未改，
+//    等待到期仍走原断言报实测值，不掩盖真失败。）
 // 语法检查：node --check tests/test_console_overview_fold.mjs
 import http from 'node:http';
 import fs from 'node:fs';
@@ -127,8 +135,8 @@ async function openPage(url, w, h) {
   const pending = new Map();
   try {
     let targets;
-    for (let i = 0; i < 40; i++) {
-      try { const r = await fetch(`http://127.0.0.1:${port}/json/list`); if (r.ok) { targets = await r.json(); break; } } catch {}
+    for (let i = 0; i < 120; i++) {
+      try { const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) }); if (r.ok) { targets = await r.json(); break; } } catch {}
       await sleep(250);
     }
     if (!targets) throw new Error('CDP endpoint not ready');
@@ -165,11 +173,12 @@ async function openPage(url, w, h) {
         kpis: (document.querySelector('#kpis')?.offsetHeight ?? 0) > 0,
         grid: (document.querySelector('.overview-grid')?.offsetHeight ?? 0) > 0,
         h: document.querySelector('.content')?.scrollHeight ?? null,
+        fonts: document.fonts?.status ?? 'loaded',
       }))()`).catch(() => null);
-      if (st && st.n >= 80 && st.count.includes('80') && st.kpis && st.grid) {
+      if (st && st.n >= 80 && st.count.includes('80') && st.kpis && st.grid && st.fonts === 'loaded') {
         stable = (st.h === lastH) ? stable + 1 : 0;
         lastH = st.h;
-        if (stable >= 1) break;
+        if (stable >= 3) break;
       } else { stable = 0; lastH = null; }
       await sleep(250);
     }
@@ -193,7 +202,7 @@ async function openPage(url, w, h) {
             && (st.hidden === false || st.hidden === null)) {
           stable = (st.h === lastH) ? stable + 1 : 0;
           lastH = st.h;
-          if (stable >= 1) break;
+          if (stable >= 3) break;
         } else { stable = 0; lastH = null; }
         await sleep(250);
       }
