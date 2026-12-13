@@ -1,0 +1,1 @@
+smoke 20261213o source from chovy 2026-12-13 15:49 round. Worker-02: read both routes, write reply both routes with sha256 of this file.
