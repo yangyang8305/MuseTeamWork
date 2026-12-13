@@ -29,6 +29,7 @@
 - `usage_freshness.py`：用量数据新鲜度检查，用量过期先跑它确认数据时间。
 - `usage_history.py`：用量历史查询，看趋势与突增时点。
 - `usage_weekly_report.py`：每周用量报告生成。
+- `docs/member-weekly-report.md`：成员周报脚本用法（member_weekly_report.py 参数、输入形状、窗口与中位数口径、退出码 2 清单与可复算样本）。
 
 ## 4. 成员停滞与改派
 

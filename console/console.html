@@ -425,7 +425,8 @@ pre.plain{background:var(--surface-2);border:1px solid var(--border);border-radi
 .form-lines input,.form-lines select{margin-left:8px}
 canvas.chart{width:100%;display:block}
 /* #1057 历史曲线图例：DOM 图例（非 canvas 内绘制），成员名+色块，窄屏换行不溢出 */
-.usage-chart-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 8px;font-size:12px;color:var(--text-2)}
+.usage-chart-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 8px;font-size:var(--fs-note);line-height:1.6;color:var(--text-2);font-variant-numeric:tabular-nums}
+.usage-chart-note{font-size:var(--fs-sub);line-height:1.6;color:var(--text-2);font-variant-numeric:tabular-nums}
 .usage-chart-legend__item{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
 .usage-chart-legend__swatch{flex:none;width:14px;height:3px;border-radius:2px}
 .usage-chart-legend__name{overflow-wrap:anywhere}
@@ -1259,7 +1260,7 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
               <div style="margin-top:8px"><button class="btn btn--danger" id="ws-clean-confirm" disabled>确认清理</button>
               <button class="btn" id="ws-clean-cancel">取消</button></div>
             </section>
-            <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><div class="usage-chart-legend" id="usage-chart-legend" aria-label="历史曲线图例"></div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
+            <section class="panel panel--wide"><h2 class="panel-title">用量历史曲线</h2><div class="text-dim usage-chart-note" id="usage-chart-note" style="margin-bottom:8px">读取中…</div><div class="usage-chart-legend" id="usage-chart-legend" aria-label="历史曲线图例"></div><canvas class="chart" id="usage-chart" height="150" style="height:150px"></canvas></section>
           </div>
         </div>
 
@@ -2697,7 +2698,7 @@ function renderMemberDetail(d, prof, soul){
     `<div class="detail-block"><h3 class="sub-title">进行中的任务（${active.length}）</h3>` + (active.length ? active.map(t => taskHtml(t, false)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block"><h3 class="sub-title">已完成的任务（${done.length}）</h3>` + (done.length ? done.map(t => taskHtml(t, true)).join('') : '<span class="text-dim">无</span>') + '</div>' +
     `<div class="detail-block detail-block--wide"><h3 class="sub-title">最近消息（${msgs.length}）</h3>` + (msgs.length ? msgs.map(x => `<div class="line-item"><span class="text-dim">${jst(x.at)}</span> <strong>${esc(x.from || '')}</strong> ${esc(x.body || '')}</div>`).join('') : '<span class="text-dim">无</span>') + '</div>' +
-    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim" style="margin-bottom:8px">本周用量 ${fmtPct(u.week_pct)} · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><div class="text-dim" id="member-usage-chart-note" style="margin-bottom:8px">读取用量历史…</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
+    `<div class="detail-block detail-block--wide"><h3 class="sub-title">用量历史曲线</h3><div class="text-dim usage-chart-note" style="margin-bottom:8px">本周用量 ${fmtPct(u.week_pct)} · 额外池 ${esc(u.extra || '—')} · 重置 ${esc(u.reset || '—')} · 数据时间 ${esc(u.asof || '—')}</div><div class="text-dim usage-chart-note" id="member-usage-chart-note" style="margin-bottom:8px">读取用量历史…</div><canvas class="chart" id="member-usage-chart" height="220" style="height:220px"></canvas></div>` +
     heartbeatTimelineHtml(d) +
     diagnosisSnapshotsHtml(d) +
     `</div>`;
@@ -4785,27 +4786,31 @@ function drawUsageChart(series, cvId, emptyText){
   const names = Object.keys(series).filter(n => series[n].length);
   const padL = 40, padR = 10, padT = 10, padB = 24;
   const plotW = W - padL - padR, plotH = H - padT - padB;
-  ctx.font = '11px system-ui, sans-serif';
-  ctx.fillStyle = '#5f6d7e';
-  ctx.strokeStyle = '#dbe1e9';
+  const rootStyle = (typeof getComputedStyle === 'function' && document.documentElement) ? getComputedStyle(document.documentElement) : { getPropertyValue: () => '' };
+  const axisFontSize = rootStyle.getPropertyValue('--fs-note').trim() || '12px';
+  const axisFontFamily = rootStyle.getPropertyValue('--font').trim() || 'sans-serif';
+  const axisColor = rootStyle.getPropertyValue('--text-3').trim() || '#7e8fa3';
+  ctx.font = axisFontSize + ' ' + axisFontFamily;
+  ctx.fillStyle = axisColor;
+  ctx.strokeStyle = rootStyle.getPropertyValue('--border-soft').trim() || '#e4eaf1';
   ctx.lineWidth = 1;
   for (const p of [0, 25, 50, 75, 100]) {
     const y = padT + plotH * (1 - p / 100);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
     ctx.fillText(p + '%', 4, y + 4);
   }
-  if (!names.length) { ctx.fillStyle = '#5f6d7e'; ctx.fillText(emptyText || '暂无历史数据', padL + 8, padT + plotH / 2); return true; }
+  if (!names.length) { ctx.fillStyle = axisColor; ctx.fillText(emptyText || '暂无历史数据', padL + 8, padT + plotH / 2); return true; }
   let t0 = Infinity, t1 = -Infinity;
   for (const n of names) for (const pt of series[n]) { t0 = Math.min(t0, pt.t); t1 = Math.max(t1, pt.t); }
   if (t1 <= t0) t1 = t0 + 1;
   const X = t => padL + plotW * (t - t0) / (t1 - t0);
   const Y = v => padT + plotH * (1 - Math.min(100, Math.max(0, v)) / 100);
-  ctx.fillStyle = '#5f6d7e';
+  ctx.fillStyle = axisColor;
   const fmt = t => fmtTimeAbs(t).slice(5, 16); // 图表轴刻度 MM-DD HH:mm，白名单：坐标轴标签
-  const ticks = 5;
+  const ticks = W < 520 ? 3 : 5; // 窄屏减刻度，避免 12px 轴标签重叠
   for (let i = 0; i < ticks; i++) {
     const t = t0 + (t1 - t0) * i / (ticks - 1);
-    ctx.fillText(fmt(t), Math.min(Math.max(X(t) - 30, padL), W - padR - 70), H - 6);
+    ctx.fillText(fmt(t), Math.min(Math.max(X(t) - 34, padL), W - padR - 76), H - 6);
   }
   const lineColors = chartColorsFor(chartLegendNames(series));
   names.forEach((n) => {
