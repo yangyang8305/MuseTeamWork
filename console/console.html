@@ -23,6 +23,7 @@
   --warn:#a87f35; --warn-bg:rgba(168,127,53,.13); --warn-ink:#8a6420;
   --bad:#ac4b3e; --bad-bg:rgba(172,75,62,.11); --bad-ink:#9c4234;
   --radius-card:12px; --radius-ctl:8px;
+  --motion-overlay:.18s; --motion-overlay-ease:ease;
   --font:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
 }
 *{box-sizing:border-box}
@@ -474,7 +475,7 @@ canvas.chart{width:100%;display:block}
 
 /* ---------- 抽屉 ---------- */
 .backdrop{position:fixed;inset:0;background:rgba(36,43,52,.28);display:none;z-index:40}
-.drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,94vw);background:var(--surface-3);border-left:1px solid var(--border);box-shadow:-8px 0 24px rgba(36,43,52,.12);transform:translateX(100%);transition:transform .18s ease;z-index:50;display:flex;flex-direction:column}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,94vw);background:var(--surface-3);border-left:1px solid var(--border);box-shadow:-8px 0 24px rgba(36,43,52,.12);transform:translateX(100%);transition:transform var(--motion-overlay) var(--motion-overlay-ease);z-index:50;display:flex;flex-direction:column}
 .drawer.is-open{transform:none}
 .drawer-head{display:flex;align-items:center;gap:12px;padding:16px 16px;border-bottom:1px solid var(--border)}
 .drawer-head .t{font-weight:600;flex:1;overflow-wrap:anywhere}
@@ -983,6 +984,22 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
 @media (max-width:720px){
   #ov-events .ov-event{gap:6px}
   #ov-events .ov-event__summary{flex:1 1 auto;max-width:100%}
+}
+/* #1097 弹窗/抽屉开关动效统一：盘点见 report.md。现行仅抽屉有
+   transform .18s ease，backdrop/auth-modal/cmdk 均 display 直切无过渡，
+   其余 .15s 为悬停/控件反馈、1.1s/1.6s 为进度/骨架循环，均非开关动效不纳入。
+   本块只把弹窗/抽屉/详情面板（.drawer）开关统一到令牌
+   --motion-overlay/--motion-overlay-ease（沿用抽屉现行 .18s ease，
+   不新造时长）；遮罩淡入与面板入场共用同一令牌，关闭时抽屉滑出同速。
+   不改数据接口、不改布局尺寸、不引入新色值；prefers-reduced-motion
+   下全部取消（原骨架规则保留）。 */
+.backdrop,.auth-modal,.cmdk-overlay{animation:overlay-fade var(--motion-overlay) var(--motion-overlay-ease)}
+.auth-modal__box,.cmdk-panel{animation:overlay-in var(--motion-overlay) var(--motion-overlay-ease)}
+@keyframes overlay-fade{from{opacity:0}to{opacity:1}}
+@keyframes overlay-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  .drawer{transition:none}
+  .backdrop,.auth-modal,.cmdk-overlay,.auth-modal__box,.cmdk-panel{animation:none}
 }
 </style>
 </head>

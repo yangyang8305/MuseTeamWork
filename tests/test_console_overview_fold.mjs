@@ -279,8 +279,12 @@ try {
     // 刚刚 / N 分钟前 / N 小时前 / 昨天 HH:MM / MM-DD HH:MM / YYYY-MM-DD。
     // 前缀之后（actor、摘要等动态文本）不做任何归一化，仍逐行逐字对照；
     // 非时间文本变异仍会使 check4 变红（#955 变异验证）。
+    // 2026-12-13 18:49 轮补：相对时间与 actor 间无空格（「9 小时前chovy完成了」），
+    // 绝对时间有空格（「…09:41:01 chovy 完成了」），actor 后可选空格一并归一化，
+    // 两侧同口径；actor 本身与摘要仍逐字对照。
     const normTimePrefix = t => t.replace(
-      /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚 ?|\d+ 分钟前 ?|\d+ 小时前 ?|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) ?/, '<TIME> ');
+      /^(?:\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}|刚刚 ?|\d+ 分钟前 ?|\d+ 小时前 ?|昨天 \d{2}:\d{2}|\d{2}-\d{2} \d{2}:\d{2}|\d{4}-\d{2}-\d{2}) ?/, '<TIME> ')
+      .replace(/^<TIME> (\S+) ?/, '<TIME> $1');
     const normNew = m2.evTexts.map(normTimePrefix);
     const normOld = mb.evTexts.map(normTimePrefix);
     sameTexts = JSON.stringify(normNew) === JSON.stringify(normOld);
