@@ -1118,6 +1118,35 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   #audit-list table.data-table th:nth-child(6),#audit-list table.data-table td:nth-child(6){width:288px;max-width:288px}
   #audit-list table.data-table td:nth-child(6){white-space:normal;overflow-wrap:anywhere;line-height:1.55}
 }
+
+/* #1128 审计页筛选区 chips/控件样式统一：作用域仅审计页筛选行
+   （.toolbar.filter-bar）与保存视图行（[data-saved-views="audit"]）。
+   此前不一致：筛选行 select/search 约 36px 高、13.5px 字；保存
+   视图行 .sv-name 输入框同为 36px，但相邻「保存视图」.btn--small
+   与 .sv-chip 仅约 25px（3px/2px 纵向内距、--fs-note 字号），同行
+   高低不齐；.sv-chip.is-on 只有描边+文字变色，与全站 .chip.is-on
+   的 accent 填充选中态不一致；chip 内按钮无 :focus-visible 焦点
+   环且被 chip 的 overflow:hidden 裁剪，输入框焦点是柔影、按钮是
+   描边环，两套并存。此处统一：全部控件 height:34px、纵向内距
+   6px、横向内距 12px、字号 13.5px/行高 1.45；矩形控件圆角用既有
+   令牌 --radius-ctl，chip 保持胶囊 999px；选中态与 .chip.is-on
+   同为 accent 填充+--accent-ink 文字；焦点统一 2px accent 描边环
+   offset 2px（chip 改 overflow:visible 使环不被裁）。只用既有令牌，
+   不引入新色值，不改数据接口/筛选逻辑/刷新节律，1600/390/3840
+   同一规则、页面不横向溢出（保存视图行保持自身横滚）。 */
+[data-pane="audit"] .toolbar.filter-bar select,[data-pane="audit"] .toolbar.filter-bar input[type="search"],[data-pane="audit"] [data-saved-views="audit"] input.sv-name,[data-pane="audit"] [data-saved-views="audit"] button.sv-save{height:34px;padding:6px 12px;border-radius:var(--radius-ctl);font-size:13.5px;line-height:1.45}
+[data-pane="audit"] .toolbar.filter-bar{gap:8px}
+[data-pane="audit"] [data-saved-views="audit"]{gap:8px;margin:0 0 12px}
+[data-pane="audit"] .toolbar.filter-bar>.text-dim,[data-pane="audit"] [data-saved-views="audit"]>.text-dim{font-size:13.5px;line-height:1.45}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip{height:34px;border-radius:999px;overflow:visible;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip button{display:inline-flex;align-items:center;min-height:32px;font-size:13.5px;line-height:1.45}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip .sv-apply{padding:6px 4px 6px 12px;border-radius:999px 0 0 999px}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip .sv-del{padding:6px 10px 6px 4px;border-radius:0 999px 999px 0}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip:not(.is-on):hover{border-color:var(--accent);background:var(--accent-softer)}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip:not(.is-on):hover .sv-apply{color:var(--accent)}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on{background:var(--accent);border-color:var(--accent)}
+[data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on .sv-apply,[data-pane="audit"] [data-saved-views="audit"] .sv-chip.is-on .sv-del{color:var(--accent-ink)}
+[data-pane="audit"] .toolbar.filter-bar select:focus-visible,[data-pane="audit"] .toolbar.filter-bar input[type="search"]:focus-visible,[data-pane="audit"] [data-saved-views="audit"] input.sv-name:focus-visible,[data-pane="audit"] [data-saved-views="audit"] button.sv-save:focus-visible,[data-pane="audit"] [data-saved-views="audit"] .sv-chip button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;box-shadow:none}
 </style>
 </head>
 <body>
