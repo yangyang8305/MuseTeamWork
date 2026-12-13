@@ -1095,6 +1095,29 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   body{font-size:var(--fs-body)}
   .body-text,.board-narrative,.template-card__body,.group-msg-body,.detail-block p{max-width:var(--text-measure)}
 }
+/* #1124 390 窄屏审计表列截断修复：仅 max-width:767px 且仅审计页
+   #audit-list，1600/2560/3840 与其他窄屏表格一字不回归。#1112
+   的窄屏收敛把六列压进 390 宽并单行省略，详情几乎不可读；此处
+   反转该收敛：容器恢复横向滚动（既有 is-scrollable 右缘淡出提示
+   由 updateTableScrollHints 按 scrollWidth 自动维护），表格
+   max-content 且 min-width:860px 保底，每列给最小宽度、取消
+   max-width:0/省略号，字号 12px 不靠缩小硬塞；详情列 288px
+   保底并允许换行，横滚到最右可完整读完。页面本身不横向溢出，
+   滚动只发生在表格容器内。不引入新色值，不改
+   server.mjs/数据接口/刷新节律。 */
+@media (max-width:767px){
+  #audit-list .table-scroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  #audit-list table.data-table{width:max-content;min-width:860px;max-width:none;table-layout:auto}
+  #audit-list table.data-table th,#audit-list table.data-table td{width:auto;padding:8px 10px;font-size:12px;max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
+  #audit-list table.data-table th:nth-child(1),#audit-list table.data-table td:nth-child(1){min-width:68px}
+  #audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2){min-width:88px}
+  #audit-list table.data-table th:nth-child(3),#audit-list table.data-table td:nth-child(3){min-width:156px}
+  #audit-list table.data-table th:nth-child(4),#audit-list table.data-table td:nth-child(4){min-width:104px}
+  #audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){min-width:150px}
+  #audit-list table.data-table th:nth-child(6),#audit-list table.data-table td:nth-child(6){min-width:288px}
+  #audit-list table.data-table th:nth-child(6),#audit-list table.data-table td:nth-child(6){width:288px;max-width:288px}
+  #audit-list table.data-table td:nth-child(6){white-space:normal;overflow-wrap:anywhere;line-height:1.55}
+}
 </style>
 </head>
 <body>

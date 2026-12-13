@@ -1,10 +1,10 @@
 {
   "member": "worker-02",
-  "at": "2026-12-13T23:49:00+09:00",
-  "name": "20261213v",
-  "sourceBytes": 41,
-  "sourceSha256": "6e9478dba4aa9ad2d7100a269fa6b0811c75834aa7b3fcdcc959c6058be37b81",
+  "at": "2026-12-14T00:49:00+09:00",
+  "name": "20261213w",
+  "sourceBytes": 29,
+  "sourceSha256": "190e4c3d2add7f8e289403583b4e5fe4aaec287e740285ad73e04ed83d1198c8",
   "replyBytes": 32,
-  "replySha256": "5994f318a5fec092ecadc77f3d22240f92f2c92e1db262cd6071ba41eb2ca81d",
+  "replySha256": "45ec7f164c76112467722677b414a3ddef535233f3075b58de33e3ed8ad82f2a",
   "verdict": "pass"
 }
