@@ -1065,6 +1065,26 @@ table.kv-table tr:nth-child(even) th,table.kv-table tr:nth-child(even) td{backgr
   .table-scroll table.kv-table{width:100%;max-width:100%;table-layout:fixed}
   .table-scroll table.kv-table td{overflow-wrap:anywhere}
 }
+/* #1116 2560 宽视口内容最大宽度与居中：仅 min-width:2560px，
+   1600x900 与 390 布局一字不回归。既有 >=2000px 规则把 .page/
+   #alertbar 上限设为 2560px——在 2560 视口下侧栏 240 + 内容内距
+   48 后可用宽约 2272，上限根本不生效，表格/卡片仍通栏拉伸。
+   本块在 >=2560 时把上限改为 clamp(1920px,80vw,2560px)：2560
+   视口内容列 2048px 居中（左右各留约 112px 内容区留白），视口
+   变宽列宽随 80vw 平滑增长，到 3200 触及既有 2560 上限封顶，
+   3840 档仍为 2560 不回退。导航/顶栏处理一致：侧栏保持 240
+   固定宽不参与居中；顶栏背景仍通栏，但左右内距按同一公式
+   (主列宽-内容列宽)/2 内收，标题左缘与顶栏右侧组右缘分别与
+   内容列左右缘对齐；刷新轻提示/回到顶部芯片同样按内容列右缘
+   内收 16px，不再孤悬视口右缘，两者纵向错开（bottom 16/56）
+   不重叠。只用既有令牌与长度计算，不引入新色值，不改
+   server.mjs/数据接口/刷新节律。 */
+@media (min-width:2560px){
+  :root{--wide-content-max:clamp(1920px,80vw,2560px)}
+  .page,#alertbar{max-width:var(--wide-content-max);margin-left:auto;margin-right:auto}
+  .top-bar{padding-left:calc((100% - var(--wide-content-max)) / 2);padding-right:calc((100% - var(--wide-content-max)) / 2)}
+  .refresh-hint,.back-to-top{right:calc((100vw - 240px - var(--wide-content-max)) / 2 + 16px)}
+}
 </style>
 </head>
 <body>
