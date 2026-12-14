@@ -269,42 +269,102 @@ def _fetch_live_usage_history():
         return json.load(r)
 
 
-def usage_guard(assignee, fetch_live=None):
+def _parse_usage_asof(value):
+    """解析用量 asof 为 aware datetime；解析不到返回 None。
+    带时区 ISO 按原时区；无时区的 YYYY-MM-DD HH:MM[:SS]（可带
+    自由文本后缀）按 JST（UTC+9）计，与控制台新鲜度口径一致。"""
+    if not value:
+        return None
+    text = str(value).strip()
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            return dt
+    except ValueError:
+        pass
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})"
+                  r"(?::(\d{2}))?", text)
+    if not m:
+        return None
+    try:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                        int(m.group(4)), int(m.group(5)),
+                        int(m.group(6) or 0),
+                        tzinfo=timezone(timedelta(hours=9)))
+    except ValueError:
+        return None
+
+
+def usage_guard(assignee, fetch_live=None, now=None):
     """用量强制：成员本周用量到停派线就停派。返回 (blocked, info)。
     任务 #556：停派线取 usage.json 的 pause_at_pct（缺省 95）；80% 的
     alert_at_pct 只告警（告警逻辑不在此），不再拦派活。
     fetch_live 可注入台账来源（返回 history 列表，抛异常视为现网不可达）；
-    默认 None 走现网，生产调用不传、行为与注入前一致（任务 #1218）。"""
+    默认 None 走现网，生产调用不传、行为与注入前一致（任务 #1218）。
+    任务 #1370 真源加固：latest 按 asof 取最大（不按列表序，旧值
+    排在后面不得覆盖新值）；回落本地文件时 info 带
+    source=local-fallback 与文件 mtime；本地数据超 24 小时
+    不拦派、只告警（旧文件不得误拦）。now 可注入供单测。"""
     # 一份数据一个家：守门读现网台账（/api/usage/history 最新自报），
     # 本地 console/usage.json 只是离线兜底，不再当真源（2026-12-14 修）。
+    now = now or datetime.now(timezone.utc)
     u = None
+    source = "live"
+    file_mtime = None
     try:
         hist = (fetch_live if fetch_live is not None
                 else _fetch_live_usage_history)()
         latest = {}
         for h in hist:
             if isinstance(h, dict) and h.get("member"):
-                latest[h["member"]] = h
+                ts = _parse_usage_asof(h.get("asof"))
+                prev = latest.get(h["member"])
+                prev_ts = _parse_usage_asof(prev.get("asof")) if prev else None
+                # asof 不可解析时回落列表序（后者胜，#1370 前行为）；
+                # 两者都可解析才按 asof 取最大，旧值排后面不得覆盖。
+                if prev is None or ts is None or prev_ts is None \
+                        or ts >= prev_ts:
+                    latest[h["member"]] = h
         u = {"pause_at_pct": 95, "members": [
             {"name": k, "week_pct": v.get("week_pct"), "asof": v.get("asof")}
             for k, v in latest.items()]}
     except Exception:
         u = None
     if not u or not u.get("members"):
+        source = "local-fallback"
         try:
+            file_mtime = datetime.fromtimestamp(
+                os.path.getmtime(USAGE_FILE), timezone.utc).isoformat()
             u = json.load(open(USAGE_FILE))
         except Exception as ex:
-            return False, {"warning": f"usage data unreadable ({ex}), guard skipped"}
+            return False, {"warning": f"usage data unreadable ({ex}), guard skipped",
+                           "source": source, "file_mtime": file_mtime}
     limit = u.get("pause_at_pct", 95)
     for m in u.get("members", []):
         if m.get("name") == assignee and isinstance(m.get("week_pct"), (int, float)):
+            info = {"agent": assignee, "week_pct": m["week_pct"],
+                    "pause_at_pct": limit, "asof": m.get("asof"),
+                    "source": source}
+            if source == "local-fallback":
+                info["file_mtime"] = file_mtime
+                ref = _parse_usage_asof(m.get("asof"))
+                if ref is None and file_mtime:
+                    ref = datetime.fromisoformat(file_mtime)
+                age_s = (now - ref).total_seconds() if ref else None
+                if age_s is not None and age_s > 24 * 3600:
+                    info["stale"] = True
+                    info["warning"] = ("local usage data over 24h old, "
+                                       "guard not blocking on stale data")
+                    return False, info
             if m["week_pct"] >= limit:
-                return True, {"agent": assignee, "week_pct": m["week_pct"],
-                              "pause_at_pct": limit, "asof": m.get("asof"),
-                              "reason": "weekly usage at/over pause line, dispatch blocked"}
-            return False, {"agent": assignee, "week_pct": m["week_pct"],
-                           "pause_at_pct": limit, "asof": m.get("asof")}
-    return False, {"warning": f"no usage record for {assignee}, guard skipped"}
+                info["reason"] = "weekly usage at/over pause line, dispatch blocked"
+                return True, info
+            return False, info
+    info = {"warning": f"no usage record for {assignee}, guard skipped",
+            "source": source}
+    if source == "local-fallback":
+        info["file_mtime"] = file_mtime
+    return False, info
 
 
 LIVENESS_MAX_AGE_S = 1800  # 派发前在岗预检：成员 30 分钟内无动静就停派。
