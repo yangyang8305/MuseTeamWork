@@ -24,7 +24,7 @@ const importDir = fs.mkdtempSync(path.join(os.tmpdir(), "forecast-834-"));
 fs.copyFileSync(SERVER_FILE, path.join(importDir, "server.mjs"));
 fs.writeFileSync(path.join(importDir, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-  "export function writeUsageFile() {}\n");
+  "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 const { computeAlertsFromData, computeUsageForecast } =
   await import(pathToFileURL(path.join(importDir, "server.mjs")).href);
 
@@ -136,7 +136,7 @@ test("现行版接线：computeAlertsFromData 含 usage-forecast 预测触线分
   const src = fs.readFileSync(SERVER_FILE, "utf8");
   assert.ok(src.includes("任务 #834：用量预测触线"), "应含 #834 预测触线段");
   assert.ok(src.includes('kind: "usage-forecast"'), "应推送 usage-forecast 告警");
-  assert.ok(src.includes("const fc = computeUsageForecast(usage)"), "应复用 computeUsageForecast");
+  assert.ok(/const fc = computeUsageForecast\(usage[,)]/.test(src), "应复用 computeUsageForecast");
   assert.ok(src.includes('a.kind === "usage-forecast" && Number.isFinite(a.forecastPct)'),
     "指纹应带预测值");
 });

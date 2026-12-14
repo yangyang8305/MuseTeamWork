@@ -1,3 +1,8 @@
+// 任务 #930：控制台更新日志只读接口（见 GET /api/changelog 与
+//   readChangelog）。读同目录 changelog.json（gen_changelog.py 从
+//   git log 生成：最近 7 天、最多 150 条，JST），原样返回条目并附
+//   count；文件缺失或坏 JSON 时返回空列表加 error 字段，不回 500。
+//   只读接口，不进写接口鉴权与限速清单；不部署。
 // 任务 #904：控制台写接口尝试限速（见 RATE_LIMIT_MAX、checkWriteRateLimit、
 //   enforceWriteRateLimit）。全部 30 个写接口（WRITE_ROUTES 的 W1–W28，
 //   外加 POST /api/ws/trash/restore 与 DELETE /api/ws/trash）按来源地址
@@ -372,10 +377,21 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // 任务 #690：用量自报完成回报自动写回台账（独立模块，部署在控制台目录）。
-import { runUsageNudgeWriteback, writeUsageFile } from "./server-usage-nudge-writeback.mjs";
+import { runUsageNudgeWriteback, writeUsageFile, isUsageStale,
+  parseUsageResetMs as parseUsageResetMsStale } from "./server-usage-nudge-writeback.mjs";
+// 任务 #1176（v121 候选，基线现网 server.mjs=v120，427985 字节）：
+// 把 #1172 server-v114 的用量过期守卫移植到现行基线——过期用量
+// 不告警（usage-line/usage-near/预测/突增/增速）、不自动停派、
+// 已过重置时自动催报不再被 asof 新鲜度与 24 小时冷却挡住
+// （isUsageStale：asof 超 24 小时、解析不了、或已过重置且 asof
+// 在重置前）。现网基线已自带 parseUsageResetMs（#936，预测用，
+// 只到日的 reset 按 UTC 午夜），与写回模块同名函数（只到日按
+// 东京零时，宁早不晚）语义不同，故写回模块的以别名
+// parseUsageResetMsStale 导入，催报判定与 isUsageStale 同口径；
+// 本地 parseUsageResetMs 与其导出保持不变。
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
@@ -430,6 +446,42 @@ function memberVncUrl(name) {
     : null;
 }
 const HTML_FILE = path.join(DIR, "console.html");
+// 任务 #930：更新日志数据文件（gen_changelog.py 生成，与 server 同目录；
+// 测试可用环境变量指向桩文件，缺省与部署口径一致）。
+const CHANGELOG_FILE = process.env.FLEET_CONSOLE_CHANGELOG || path.join(DIR, "changelog.json");
+// readChangelog：读 changelog.json 并归一为
+// {generatedAt, timezone, days, limit, count, entries}；文件缺失、坏 JSON
+// 或形状不对时返回空 entries 加 error 字段，绝不抛错（路由不回 500）。
+function readChangelog(file = CHANGELOG_FILE) {
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); }
+  catch { return { generatedAt: null, timezone: "Asia/Tokyo", days: 7,
+    limit: 150, count: 0, entries: [], error: "changelog.json missing" }; }
+  let data;
+  try { data = JSON.parse(text); }
+  catch { return { generatedAt: null, timezone: "Asia/Tokyo", days: 7,
+    limit: 150, count: 0, entries: [], error: "changelog.json invalid json" }; }
+  const raw = Array.isArray(data) ? data
+    : (data && Array.isArray(data.entries) ? data.entries : null);
+  if (!raw) return { generatedAt: null, timezone: "Asia/Tokyo", days: 7,
+    limit: 150, count: 0, entries: [], error: "changelog.json invalid shape" };
+  const entries = raw.filter((e) => e && typeof e === "object" && (e.hash || e.shortHash))
+    .map((e) => ({
+      hash: String(e.hash || ""),
+      shortHash: String(e.shortHash || String(e.hash || "").slice(0, 7)),
+      timeJst: String(e.timeJst || e.time || ""),
+      dateJst: String(e.dateJst || String(e.timeJst || e.time || "").slice(0, 10)),
+      title: String(e.title || ""),
+    }));
+  return {
+    generatedAt: !Array.isArray(data) && data.generatedAt ? String(data.generatedAt) : null,
+    timezone: !Array.isArray(data) && data.timezone ? String(data.timezone) : "Asia/Tokyo",
+    days: !Array.isArray(data) && Number(data.days) > 0 ? Number(data.days) : 7,
+    limit: !Array.isArray(data) && Number(data.limit) > 0 ? Number(data.limit) : 150,
+    count: entries.length,
+    entries,
+  };
+}
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
 // 都是 600 权限；读文件时 trim，只用于请求头/参数，绝不回传、不写进任何回报。
@@ -1350,10 +1402,16 @@ function updateAlertsHistory(alerts, now) {
       prev.lastSeen = now;
       prev.count = (prev.count || 0) + 1;
       prev.clearedAt = null;
+      // #1180：历史记录补 title/path——旧记录只有 kind/agent/count，
+      // scan.secret-hit 多条同貌无法区分文件；title 只含路径与特征名，
+      // 不含密钥值。旧记录下一轮采样即补齐。
+      if (a.title) prev.title = a.title;
+      if (a.path) prev.path = a.path;
     } else {
       const rec = { fingerprint: fp, level: a.level, kind: a.kind,
         agent: a.agent ?? null, taskId, firstSeen: now, lastSeen: now,
-        clearedAt: null, count: 1 };
+        clearedAt: null, count: 1, title: a.title || null,
+        ...(a.path ? { path: a.path } : {}) };
       history.push(rec);
       byFp.set(fp, rec);
     }
@@ -1824,6 +1882,19 @@ function readUsage() {
 const USAGE_FORECAST_WINDOW_MS = 24 * 3600 * 1000;
 const USAGE_FORECAST_WARN_PCT = 80;
 const USAGE_FORECAST_STOP_PCT = 95;
+// 任务 #936 问题1：台账 reset 常见格式「2026-12-14 00:46 JST」Date.parse
+// 解析不了（预测永远 no-reset）；与 parseUsageAsof 同口径解析 JST/裸墙钟，
+// UTC 后缀按 UTC，带时区 ISO 走 Date.parse。解析不了回 NaN。
+function parseUsageResetMs(value) {
+  if (typeof value !== "string" || !value.trim()) return NaN;
+  const v = value.trim();
+  const um = v.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*UTC$/);
+  if (um) return Date.parse(`${um[1]}T${um[2]}Z`);
+  const jm = v.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(?:JST)?$/);
+  if (jm) return parseUsageAsof(jm[1]);
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : NaN;
+}
 function usageForecastPointMs(h) {
   return Date.parse(h.recorded_at || h.asof || 0) || 0;
 }
@@ -1846,8 +1917,8 @@ function computeUsageForecast(usage, nowMs) {
       status: "no-data", note: "无当前用量" };
     if (base.current === null) { out.push(base); continue; }
     if (!base.reset) { base.status = "no-reset"; base.note = "无重置时间"; out.push(base); continue; }
-    const resetMs = Date.parse(base.reset);
-    if (!resetMs) { base.status = "no-reset"; base.note = "重置时间无法解析"; out.push(base); continue; }
+    const resetMs = parseUsageResetMs(base.reset);
+    if (!Number.isFinite(resetMs)) { base.status = "reset-unparseable"; base.note = "重置时间无法解析"; out.push(base); continue; }
     base.hoursToReset = Math.round(((resetMs - now) / 3600000) * 10) / 10;
     if (resetMs <= now) { base.status = "reset-passed"; base.note = "重置时间已过"; out.push(base); continue; }
     const points = history
@@ -2290,6 +2361,96 @@ function wsUsage() {
   return { totalBytes, totalFiles: files.length,
     dirs: [...dirs.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }
+
+// 任务 #999：文件管理删除/重命名服务端接口。
+// POST /api/ws/delete {path}、POST /api/ws/rename {path, newName}。
+// 两条都进 WRITE_ROUTES（W30/W31），写令牌鉴权（X-Console-Token，无/错
+// 401 不执行）与写尝试限速由既有中间件统一处理，顺序与形状不变。
+// 路径校验：safeWsRelPath 拒空/绝对/.. 段/反斜杠，resolveSafe 再查
+// 落在 WS_ROOT 内；另查父目录真实路径不经符号链接越出 WS_ROOT。
+// 删除只删单文件（目录拒绝），删前移入 WS_ROOT/trash/<时间戳>/<原相对
+// 路径> 可恢复（同名碰撞加序号后缀，不覆盖）；trash/ 与 .trash/ 内
+// 文件不许经本接口再删/改名，保护回收站。重命名目标已存在拒绝，
+// 新名含路径分隔符拒绝（safeVersionName）。审计 appendAudit 记
+// 时间（条目 at）/动作/路径，不记令牌。
+function wsFileTarget(rel) {
+  const clean = safeWsRelPath(rel);
+  if (!clean) return { error: 400, message: "bad path" };
+  const top = clean.split("/")[0];
+  if (top === "trash" || top === ".trash")
+    return { error: 400, message: "trash files cannot be deleted or renamed here" };
+  const full = resolveSafe(clean);
+  if (!full || full === WS_ROOT) return { error: 400, message: "bad path" };
+  let lst;
+  try { lst = fs.lstatSync(full); }
+  catch { return { error: 404, message: "not found" }; }
+  // 父目录真实路径须在 WS_ROOT 真实路径内，防符号链接目录穿越；
+  // 目标本身是符号链接时只移动链接本身，不跟随。
+  try {
+    const realRoot = fs.realpathSync(WS_ROOT);
+    const realParent = fs.realpathSync(path.dirname(full));
+    if (realParent !== realRoot && !realParent.startsWith(realRoot + path.sep))
+      return { error: 400, message: "bad path" };
+    if (!lst.isSymbolicLink()) {
+      const real = fs.realpathSync(full);
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep))
+        return { error: 400, message: "bad path" };
+    }
+  } catch { return { error: 400, message: "bad path" }; }
+  return { rel: clean, full, lst };
+}
+function wsDeleteFile(rel, actor) {
+  const t = wsFileTarget(rel);
+  if (t.error) return t;
+  if (t.lst.isDirectory())
+    return { error: 400, message: "cannot delete a directory" };
+  if (!t.lst.isFile() && !t.lst.isSymbolicLink())
+    return { error: 400, message: "only a single file can be deleted" };
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  let trashRel = `trash/${stamp}/${t.rel}`;
+  let dest = resolveSafe(trashRel);
+  for (let i = 2; dest && fs.existsSync(dest); i++) {
+    trashRel = `trash/${stamp}-${i}/${t.rel}`;
+    dest = resolveSafe(trashRel);
+  }
+  if (!dest) return { error: 400, message: "bad path" };
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.renameSync(t.full, dest);
+  } catch (e) {
+    console.error("ws delete failed:", e.message);
+    return { error: 500, message: "delete failed" };
+  }
+  appendAudit("ws.delete", `ws:${t.rel}`,
+    `删除 ${t.rel}，移入回收站 ${trashRel}`, actor);
+  return { ok: true, path: t.rel, trashPath: trashRel };
+}
+function wsRenameFile(rel, newName, actor) {
+  const name = safeVersionName(newName);
+  if (!name) return { error: 400, message: "bad new name" };
+  const t = wsFileTarget(rel);
+  if (t.error) return t;
+  if (t.lst.isDirectory())
+    return { error: 400, message: "cannot rename a directory" };
+  if (!t.lst.isFile() && !t.lst.isSymbolicLink())
+    return { error: 400, message: "only a single file can be renamed" };
+  const dir = t.rel.includes("/") ? t.rel.slice(0, t.rel.lastIndexOf("/")) : "";
+  const nextRel = dir ? `${dir}/${name}` : name;
+  if (nextRel === t.rel) return { error: 400, message: "name unchanged" };
+  const dest = resolveSafe(nextRel);
+  if (!dest) return { error: 400, message: "bad path" };
+  if (fs.existsSync(dest))
+    return { error: 409, message: "target already exists" };
+  try { fs.renameSync(t.full, dest); }
+  catch (e) {
+    console.error("ws rename failed:", e.message);
+    return { error: 500, message: "rename failed" };
+  }
+  appendAudit("ws.rename", `ws:${t.rel}`,
+    `重命名 ${t.rel} → ${nextRel}`, actor);
+  return { ok: true, path: t.rel, newPath: nextRel };
+}
+
 function wsCleanupTopDir(dir, days) {
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
   const files = wsWalk(dir) || [];
@@ -2733,9 +2894,35 @@ function writeProfiles(list) {
 function profileByName(list, name) {
   return list.find((p) => p.name === name) || null;
 }
+// 任务 #937：成员账号信息字段（账号名/助手名/Muse Mail 及开通状态/
+// 浏览器 profile·端口/加入日期）。已知值作种子默认值，profiles.json 里
+// 存过的值（含显式 null=未记录）优先；未确认的一律 null 显示未记录，不编造。
+// 禁止存登录密码/令牌：POST 见下方校验，字段表里没有这两项。
+const PROFILE_ACCOUNT_FIELDS = ["accountName", "assistantName", "museMail",
+  "museMailStatus", "browserProfile", "joinedDate"];
+const KNOWN_MEMBER_ACCOUNTS = {
+  "chovy": { accountName: null, assistantName: "Chovy",
+    museMail: "chovy@muse.ai", museMailStatus: null,
+    browserProfile: null, joinedDate: null },
+  "worker-01": { accountName: null, assistantName: "Muse",
+    museMail: "chovy-worker-01@muse.ai", museMailStatus: "已开通",
+    browserProfile: "9222/6081", joinedDate: null },
+  "worker-02": { accountName: null, assistantName: "Muse",
+    museMail: null, museMailStatus: "未开通",
+    browserProfile: "9223/6080", joinedDate: null },
+};
+function profileAccount(name, p) {
+  const seed = KNOWN_MEMBER_ACCOUNTS[name] || {};
+  const out = {};
+  for (const k of PROFILE_ACCOUNT_FIELDS)
+    out[k] = p && Object.prototype.hasOwnProperty.call(p, k) ? (p[k] ?? null)
+      : (seed[k] ?? null);
+  return out;
+}
 function profileView(name, list) {
   const p = profileByName(list || readProfiles(), name);
-  return { displayName: (p && p.displayName) || name, position: (p && p.position) || null };
+  return { displayName: (p && p.displayName) || name,
+    position: (p && p.position) || null, account: profileAccount(name, p) };
 }
 // 成员暂停派活（任务 #363）：停派状态只存控制台目录 dispatch-pause.json
 // （数组，每条 {name, pausedAt, by}；name 为系统名，唯一）。文件不存在或
@@ -2779,8 +2966,9 @@ function setDispatchPaused(name, paused, by) {
 // 时只自动恢复 by 为 AUTO_PAUSE_BY 的记录，手动停派永不自动恢复。
 // buildAlerts 每次计算时执行一次；返回本次发生的变更列表（供测试断言）。
 const AUTO_PAUSE_BY = "auto-usage";
-function applyUsageAutoPause() {
+function applyUsageAutoPause(nowMs) {
   const usage = readUsage();
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const pauseAt = typeof usage.pause_at_pct === "number" ? usage.pause_at_pct : 95;
   const changes = [];
   for (const m of usage.members || []) {
@@ -2788,7 +2976,10 @@ function applyUsageAutoPause() {
     if (m.name === "chovy" || m.role === "总管") continue;
     if (typeof m.week_pct !== "number") continue;
     const rec = dispatchPauseByName(readDispatchPause(), m.name);
-    if (m.week_pct >= pauseAt) {
+    // 任务 #1176（#1172 移植）：过期旧值不自动停派；已自动停派且
+    // 数据过期/已过重置的，视为回落自动恢复（手动停派永不自动
+    // 恢复，不变）。
+    if (!isUsageStale(m, now) && m.week_pct >= pauseAt) {
       if (!rec) {
         const r = setDispatchPaused(m.name, true, AUTO_PAUSE_BY);
         if (r.changed) {
@@ -2921,6 +3112,7 @@ function buildStateFromData(d, urgencyFilter) {
     // #362：成员墙也要头像——/api/state 的成员带上 avatarUrl（与 /api/member 同一约定，
     // 未设为空串），总览卡片才能渲染真实头像，不再只显示字母占位。
     return { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+             account: pv.account,
              avatarUrl: avatarUrlFor(a.name),
              dispatchPaused: isDispatchPaused(a.name, pauseList), // #363：停派中的成员照常显示，只加标记
              joinedAt: a.joinedAt, lastSeenAt: a.lastSeenAt,
@@ -3026,8 +3218,8 @@ const STALE_THREAD_HOURS = 24;
 // 只算不读），同步 computeAlerts() 保持原行为（读快照）；新增
 // computeAlertsLive()（await readDataLive()）供 /api/alerts 走实时分支。
 // 告警阈值、排序与指纹口径（见 alertFingerprint）一律不变。
-function computeAlertsFromData(d, usage) {
-  const now = Date.now();
+function computeAlertsFromData(d, usage, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const alertAt = usage.alert_at_pct || 80;
   const alerts = [];
   const claimAt = {};
@@ -3047,6 +3239,9 @@ function computeAlertsFromData(d, usage) {
   }
   for (const m of usage.members || []) {
     if (typeof m.week_pct !== "number") continue;
+    // 任务 #1176（#1172 移植）：过期数据（超 24 小时/已过重置/asof
+    // 解析不了）不触发用量到线与接近告警——旧周值不再报严重。
+    if (isUsageStale(m, now)) continue;
     // 任务 #482：到线告警带 weekPct 进指纹（见 alertFingerprint），用量
     // 变化后是新指纹、可重新出现；同一数值指纹不变。
     if (m.week_pct >= alertAt) {
@@ -3074,9 +3269,12 @@ function computeAlertsFromData(d, usage) {
   // 突增/增速带值口径）：清掉后预测值变化是新指纹、可重新出现，同一
   // 预测值指纹不变、不重复推。
   {
-    const fc = computeUsageForecast(usage);
+    const fc = computeUsageForecast(usage, now);
+    const staleNames = new Set((usage.members || [])
+      .filter((m) => m && isUsageStale(m, now)).map((m) => m.name));
     for (const f of fc.members) {
       if (!f || typeof f.forecast !== "number") continue;
+      if (staleNames.has(f.member)) continue; // #1176 过期不预测告警
       if (!(f.ratePerHour > 0)) continue;
       if (!f.willHit80 && !f.willHit95) continue;
       const is95 = f.willHit95;
@@ -3107,6 +3305,10 @@ function computeAlertsFromData(d, usage) {
   }
   for (const [name, points] of spikeByMember) {
     if (points.length < 2) continue;
+    // 任务 #1176（#1172 移植）：成员行已过期时突增不告警（旧周跳变
+    // 不再报）。
+    const spikeRow = (usage.members || []).find((m) => m && m.name === name);
+    if (spikeRow && isUsageStale(spikeRow, now)) continue;
     const ordered = [...points].sort((a, b) =>
       (Date.parse(a.recorded_at || 0) || 0) - (Date.parse(b.recorded_at || 0) || 0));
     const prev = ordered[ordered.length - 2];
@@ -3131,6 +3333,10 @@ function computeAlertsFromData(d, usage) {
   const GROWTH_WINDOW_MS = 24 * 3600 * 1000;
   for (const [name, points] of spikeByMember) {
     if (points.length < 2) continue;
+    // 任务 #1176：成员行已过期时增速不告警（与突增同口径；#1172
+    // v114 未守增速段，本次移植补齐，免旧周增速告警常驻）。
+    const growthRow = (usage.members || []).find((m) => m && m.name === name);
+    if (growthRow && isUsageStale(growthRow, now)) continue;
     const ordered = [...points].sort((a, b) =>
       (Date.parse(a.recorded_at || 0) || 0) - (Date.parse(b.recorded_at || 0) || 0));
     const latest = ordered[ordered.length - 1];
@@ -3197,12 +3403,26 @@ function computeAlertsFromData(d, usage) {
   const fileCount = Object.keys(d.files || {}).length;
   const filePct = QUOTA_MAX_FILES > 0 ? (fileCount / QUOTA_MAX_FILES) * 100 : 0;
   const filePct1 = Math.round(filePct * 10) / 10;
-  if (filePct >= QUOTA_CRIT_PCT)
+  if (filePct >= QUOTA_CRIT_PCT) {
+    // #1180：超上限（>100%）时旧文案自相矛盾——「139.8% 已达上限
+    // 95%」「再涨 -795 个即触顶」（#1173 高严重度）。超限改报
+    // 已超上限 X 个；恰达上限报已触顶；95%~100% 之间保留原口径，
+    // 再涨数恒为正。指纹口径不变（仍带 fileCount）。
+    const over = fileCount - QUOTA_MAX_FILES;
+    const quotaTitle = over > 0
+      ? `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）已超上限 ${over} 个`
+      : over === 0
+        ? `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）已达上限`
+        : `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）已达上限 ${QUOTA_CRIT_PCT}%`;
+    const quotaDetail = over > 0
+      ? `文件数达上限的 ${filePct1}%，已超上限 ${over} 个文件（上限 ${QUOTA_MAX_FILES}）；请归档或迁出冷文件，见任务 #637`
+      : over === 0
+        ? `文件数达上限的 ${filePct1}%，已触顶（上限 ${QUOTA_MAX_FILES}）；请归档或迁出冷文件，见任务 #637`
+        : `文件数达上限的 ${filePct1}%，再涨 ${QUOTA_MAX_FILES - fileCount} 个文件即触顶（上限 ${QUOTA_MAX_FILES}）；请归档或迁出冷文件，见任务 #637`;
     alerts.push({ level: "critical", kind: "workspace-quota", agent: "console",
       fileCount, fileMax: QUOTA_MAX_FILES, filePct: filePct1,
-      title: `共享区文件数 ${fileCount}/${QUOTA_MAX_FILES}（${filePct1}%）已达上限 ${QUOTA_CRIT_PCT}%`,
-      detail: `文件数达上限的 ${filePct1}%，再涨 ${QUOTA_MAX_FILES - fileCount} 个文件即触顶（上限 ${QUOTA_MAX_FILES}）；请归档或迁出冷文件，见任务 #637`,
-      at: null });
+      title: quotaTitle, detail: quotaDetail, at: null });
+  }
   else if (filePct >= QUOTA_WARN_PCT)
     alerts.push({ level: "warning", kind: "workspace-quota", agent: "console",
       fileCount, fileMax: QUOTA_MAX_FILES, filePct: filePct1,
@@ -3216,6 +3436,8 @@ function computeAlertsFromData(d, usage) {
   for (const h of readScanHits().slice(-MAX_SCAN_ALERTS)) {
     const features = h.features.join("、");
     alerts.push({ level: "warning", kind: "scan.secret-hit", agent: "fleet-ws",
+      // #1180：path 单独成字段供历史记录与界面显示文件名（不含密钥值）
+      path: h.path,
       fingerprint: `warning:scan.secret-hit:${h.path}:${h.at}`,
       title: `共享工作区文件 ${h.path} 疑似含密钥（${features}）`,
       detail: `写入于 ${h.at}，文件 ${typeof h.size === "number" ? h.size : "未知"} 字节，命中特征：${h.features.join(", ")}；写入未拦截，仅告警，请检查并轮换相关密钥。`,
@@ -3369,7 +3591,9 @@ function memberUsage(name) {
   const m = (u.members || []).find((x) => x.name === name) || null;
   const history = (Array.isArray(u.history) ? u.history : [])
     .filter((h) => h.member === name)
-    .map((h) => ({ asof: h.asof ?? null, week_pct: h.week_pct ?? null }));
+    .map((h) => ({ member: h.member, asof: h.asof ?? null,
+      recorded_at: h.recorded_at ?? null, week_pct: h.week_pct ?? null,
+      extra: h.extra ?? null }));
   return { week_pct: m ? (m.week_pct ?? null) : null,
     extra: m ? (m.extra ?? null) : null,
     reset: m ? (m.reset ?? null) : null,
@@ -3404,6 +3628,7 @@ async function memberDetail(name) {
   const hb = memberHeartbeatTimeline(name, now); // #472：心跳时间线与离线段
   const snapshots = await memberDiagnosisSnapshots(name); // #477：诊断快照（fleet-ws diagnosis/，最近 5 份）
   return { member: { name: a.name, role: a.role, displayName: pv.displayName, position: pv.position,
+      account: pv.account,
       avatarUrl: avatarUrlFor(name),
       dispatchPaused: isDispatchPaused(name), // #363：详情页开关读同一停派状态
       lastSeenAt: a.lastSeenAt, online: now - last <= ONLINE_MS, present: now - last <= PRESENT_MS }, // #376：详情页与总览页同一 10 分钟在岗口径（PRESENT_MS，与 /api/state 同一常量）；online 字段保留不动
@@ -4509,13 +4734,23 @@ async function runUsageAutoNudge(nowMs) {
         results.push({ member, skipped: "no-asof" });
         continue;
       }
-      if (now - asofMs <= USAGE_AUTO_NUDGE_STALE_MS) {
+      // 任务 #1176（#1172 移植）：已过重置且 asof 在重置前（或恰
+      // 等于重置时刻）即旧周值失效，须催新一周自报——不再被
+      // 「asof 未超 24 小时」挡住。此情形冷却缩为 6 小时，待催
+      // 任务守门仍防重复建任务。reset 解析用写回模块口径
+      // （parseUsageResetMsStale，只到日按东京零时）。
+      const resetMs = parseUsageResetMsStale(m.reset);
+      const resetPassed = Number.isFinite(resetMs) && resetMs <= now
+        && asofMs <= resetMs;
+      if (!resetPassed && now - asofMs <= USAGE_AUTO_NUDGE_STALE_MS) {
         results.push({ member, skipped: "fresh" });
         continue;
       }
+      const cooldownMs = resetPassed
+        ? 6 * 60 * 60 * 1000 : USAGE_AUTO_NUDGE_COOLDOWN_MS;
       const last = state.lastNudgedAt[member];
       if (last && Number.isFinite(Date.parse(last))
-        && now - Date.parse(last) < USAGE_AUTO_NUDGE_COOLDOWN_MS) {
+        && now - Date.parse(last) < cooldownMs) {
         results.push({ member, skipped: "cooldown" });
         continue;
       }
@@ -4708,6 +4943,91 @@ async function runClaimSilenceNudge(nowMs) {
 // 与证据两行；审计记 review.approved-cancelled。无证据回 400，驳回已取消
 // 任务仍按旧口径回 "task not done"；done 任务路径不变。
 const REVIEW_BULK_MAX_IDS = 50;
+
+// 任务 #932：用量自报评审过审后自动写回台账并追加 history 点。
+// 背景：#690 的定时写回只扫 console 建的、标题恰为「用量自报」的任务；
+// 总管派发或标题带后缀的自报任务（如「用量自报（…）」）过审后无人写回，
+// members 与 history 停在旧值，曲线画出来也是旧的。本函数在 applyReview
+// 过审落定后调用（见 finishReview），与 #690 共用同一台账形状：
+//   - 只认标题含「用量自报」、status=done 的任务，成员取 assignee；
+//   - 回报文本取 task.result，为空再取 comments 里该成员最新一条含
+//     百分比的留言；解析本周用量（必填），额外池/重置能解析才更新、
+//     解析不到保留台账原值（不因缺项整条丢弃）；
+//   - asof 取回报文中带时区/查标记的时间，解析不到用任务 updatedAt；
+//     asof 不新于台账现有 asof 时跳过（stale-asof），history 已有同
+//     成员+同 asof+同 week_pct 点时跳过（duplicate），与 #690 定时
+//     写回先后命中不重复追加；history 点带 source_task 溯源，上限 500。
+// 纯函数：只改传入的 usage 对象，落盘由调用处 writeUsageFile 做。
+function parseApprovedUsageReport(text) {
+  if (typeof text !== "string" || !text) return null;
+  const wm = text.match(/(?:本周(?:已用|用量)?|week_pct)[^%\d]{0,12}(\d+(?:\.\d+)?)\s*%/)
+    || text.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (!wm) return null;
+  const week_pct = Number(wm[1]);
+  if (!Number.isFinite(week_pct) || week_pct < 0 || week_pct > 100) return null;
+  let extra = null;
+  const em = text.match(/额外池[^。\n;；]*?(\d+(?:\.\d+)?)\s*%\s*已用[^。\n;；]*?剩(?:余)?\s*([0-9.]+\s*[KMGT]?B?)/)
+    || text.match(/额外池[^。\n;；]*?剩(?:余)?\s*([0-9.]+\s*[KMGT]?B?)/);
+  if (em && em.length > 2) extra = `${em[1]}% 已用，剩 ${em[2].replace(/\s+/g, "")}`;
+  else if (em) extra = `剩 ${em[1].replace(/\s+/g, "")}`;
+  let reset = null;
+  const rm = text.match(/重置(?:时间)?[：:\s]*([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(?:\s*(?:UTC|JST))?)/);
+  if (rm) reset = rm[1].trim();
+  return { week_pct, extra, reset };
+}
+function applyApprovedUsageReport(usage, task, nowMs) {
+  const base = { taskId: task?.id ?? null, member: task?.assignee ?? null };
+  if (!usage || !task || typeof task.title !== "string"
+      || !task.title.includes("用量自报") || task.status !== "done")
+    return { ...base, status: "skipped", skipped: "not-usage-report" };
+  const members = Array.isArray(usage.members) ? usage.members : [];
+  const m = members.find((x) => x && x.name === task.assignee);
+  if (!m) return { ...base, status: "skipped", skipped: "no-member" };
+  let text = typeof task.result === "string" && task.result.trim() ? task.result : "";
+  if (!text && Array.isArray(task.comments)) {
+    const cands = task.comments.filter((c) => c && typeof c.body === "string"
+      && c.body.includes("%") && (c.by === task.assignee || c.agent === task.assignee
+        || c.from === task.assignee));
+    if (cands.length) text = cands[cands.length - 1].body;
+  }
+  const parsed = parseApprovedUsageReport(text);
+  if (!parsed) return { ...base, status: "parse-failed" };
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  let asofMs = NaN;
+  const tm = text.match(/\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s*(?:UTC|JST|查|查询)/);
+  if (tm) {
+    const raw = tm[0];
+    if (/UTC/.test(raw)) asofMs = Date.parse(raw.replace(/\s*UTC$/, "Z").replace(" ", "T"));
+    else asofMs = parseUsageAsof(raw.replace(/\s*(JST|查|查询)$/, ""));
+  }
+  if (!Number.isFinite(asofMs)) asofMs = Date.parse(task.updatedAt || task.completedAt || "");
+  if (!Number.isFinite(asofMs)) asofMs = now;
+  const pad = (n) => String(n).padStart(2, "0");
+  const jt = new Date(asofMs + 9 * 3600 * 1000);
+  const asof = `${jt.getUTCFullYear()}-${pad(jt.getUTCMonth() + 1)}-${pad(jt.getUTCDate())} `
+    + `${pad(jt.getUTCHours())}:${pad(jt.getUTCMinutes())} 任务 ${task.id} 回报`;
+  const curAsof = parseUsageAsof(m.asof);
+  if (Number.isFinite(curAsof) && asofMs <= curAsof)
+    return { ...base, status: "skipped", skipped: "stale-asof", asof, currentAsof: m.asof };
+  if (!Array.isArray(usage.history)) usage.history = [];
+  if (usage.history.some((h) => h && h.member === task.assignee
+      && h.asof === asof && h.week_pct === parsed.week_pct))
+    return { ...base, status: "skipped", skipped: "duplicate", asof };
+  m.week_pct = parsed.week_pct;
+  if (parsed.extra) m.extra = parsed.extra;
+  if (parsed.reset) m.reset = parsed.reset;
+  m.asof = asof;
+  const rt = new Date(now + 9 * 3600 * 1000);
+  const recorded_at = `${rt.getUTCFullYear()}-${pad(rt.getUTCMonth() + 1)}-${pad(rt.getUTCDate())}`
+    + `T${pad(rt.getUTCHours())}:${pad(rt.getUTCMinutes())}:${pad(rt.getUTCSeconds())}+09:00`;
+  usage.history.push({ member: task.assignee, week_pct: parsed.week_pct,
+    extra: m.extra ?? null, asof, recorded_at, source_task: task.id ?? null });
+  if (usage.history.length > 500)
+    usage.history.splice(0, usage.history.length - 500);
+  usage.updated = `${jt.getUTCFullYear()}-${pad(jt.getUTCMonth() + 1)}-${pad(jt.getUTCDate())}`;
+  return { ...base, status: "updated", week_pct: parsed.week_pct, asof };
+}
+
 async function applyReview(id, decision, by, note, opts) {
   const numId = Number(id);
   const outId = Number.isFinite(numId) ? numId : id;
@@ -4762,6 +5082,19 @@ async function applyReview(id, decision, by, note, opts) {
       : (decision === "approved" ? "review.approved" : "review.rejected"),
       `task:${numId}`, isCancelled ? `评审过审（已取消任务，总管核对：${verifiedBy}）`
       : (decision === "approved" ? "评审过审" : `评审驳回：${note}`), by);
+    // 任务 #932：用量自报过审后自动写回台账并追加 history 点（失败只记
+    // 日志，不影响评审结果；去重/stale 判定在 applyApprovedUsageReport 内）。
+    if (decision === "approved" && !isCancelled) {
+      try {
+        const usage = readUsage();
+        const r = applyApprovedUsageReport(usage, t);
+        if (r.status === "updated") {
+          writeUsageFile(usage, USAGE_FILE);
+          appendAudit("usage.review-writeback", `member:${r.member}`,
+            `用量自报任务 #${numId} 过审写回台账：本周 ${r.week_pct}%，asof ${r.asof}`, by);
+        }
+      } catch (e) { console.error("usage review writeback failed:", e.message); }
+    }
     return { id: outId, ok: true, deduped: !!deduped, error: null, rec };
   };
   // 任务 #433：写回前先查中转任务是否已有相同 verdict 留言（见
@@ -5032,6 +5365,30 @@ async function replyChannelThread(name, thread, body, bus = busCall) {
   await bus("bus_send", p.send);
   return { ok: true };
 }
+
+// 任务 #945：主人经控制台直接给成员发直消息。身份为 console
+// （CHANNEL_SPEAKER_AGENT 同口径，中转按令牌绑定身份，不能冒充 chovy）；
+// 前端分组把 console 归入 chovy 对话串，成员回复到 console 后同串可见。
+// 入参 {to, body}：to 为成员名（非空、非广播 "*")，body 非空。
+function buildDirectMessageParams(input) {
+  const to = typeof input?.to === "string" ? input.to.trim() : "";
+  if (!to || to === "*") return { error: "need recipient" };
+  if (to.length > CHANNEL_NAME_MAX) return { error: "recipient too long" };
+  const body = typeof input?.body === "string" ? input.body : "";
+  if (!body.trim()) return { error: "need body" };
+  if (body.length > CHANNEL_BODY_MAX) return { error: "body too long" };
+  return { to, body, send: { agent: CHANNEL_SPEAKER_AGENT, to, body } };
+}
+// POST /api/message/send 编排：bus_send 发出后回 {ok, id, to}；
+// 中转未返回 id 时抛错（路由层回 502），不静默假成功。
+async function sendDirectMessage(input, bus = busCall) {
+  const p = buildDirectMessageParams(input);
+  if (p.error) return { error: p.error, status: 400 };
+  const sent = await bus("bus_send", p.send);
+  const id = extractSentMessageId(sent);
+  if (!id) throw new Error("bus_send returned no message id");
+  return { ok: true, id, to: p.to };
+}
 // 任务 #722：频道串列表服务端——纯函数与编排。
 //   中转没有“列频道消息”工具，串根只能从 bus_inbox 里找：频道根消息特征
 //   为 channel===频道名、threadId==null、to==="*"（频道广播）；直发消息
@@ -5154,6 +5511,10 @@ const WRITE_ROUTES = [
   ["POST", /^\/api\/tasks\/\d+\/reassign$/], // W26
   ["POST", /^\/api\/ws\/upload$/], // W27
   ["POST", /^\/api\/ws\/cleanup$/], // W28
+  ["POST", /^\/api\/message\/send$/], // W29（#945 主人直接发消息）
+  ["POST", /^\/api\/ws\/delete$/], // W30（#999 文件管理删除，移入 trash/）
+  ["POST", /^\/api\/ws\/rename$/], // W31（#999 文件管理重命名）
+  ["POST", /^\/api\/terminal\/run$/], // W30（#998 终端页签：执行命令，写令牌鉴权）
 ];
 function isConsoleWriteRoute(method, pathname) {
   return WRITE_ROUTES.some(([m, re]) => m === method && re.test(pathname));
@@ -5283,6 +5644,154 @@ function enforceWriteRateLimit(req, res, pathname, deps = {}) {
     retryAfterSec: r.retryAfterSec }));
   return false;
 }
+
+// 任务 #998：控制台终端页签服务端（POST /api/terminal/run）。
+// 鉴权复用写令牌机制：本路由已进 WRITE_ROUTES（W30），入口先过
+// requireWriteToken（X-Console-Token），无令牌/错令牌 401 且不执行；
+// 限速清单由 WRITE_ROUTES 展开，自动覆盖。命令以服务用户在 A7A 上
+// 经 /bin/sh -c 执行，超时 30 秒，单路输出上限 256KB 截断并标注；
+// cwd 必须在 /home/radxa 内（含其本身），越界拒绝；纯 cd 命令只更新
+// 并返回 cwd，不起子进程。危险命令直接拒绝并返回原因，不执行。
+// 命令与结果记审计（terminal.run / terminal.rejected：时间由审计
+// 条目自带，含命令、cwd、退出码/拒绝原因），绝不记令牌。
+const TERMINAL_HOME = process.env.FLEET_TERMINAL_HOME || "/home/radxa";
+const TERMINAL_TIMEOUT_MS = 30000;
+const TERMINAL_OUTPUT_LIMIT = 256 * 1024;
+// 危险命令清单：命中即拒绝。只拦毁灭性/停机类，不拦日常运维命令。
+const TERMINAL_DANGEROUS = [
+  [/\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(?:--\s+)?(?:\/\*?|\/\s*$|~(?:\/\*)?\s*$|\$HOME(?:\/\*)?\s*$)/, "rm 递归删除根目录/家目录"],
+  [/\brm\s+--(?:recursive|force)(?:\s+--(?:recursive|force))*\s+(?:\/\*?|~|\$HOME)(?:\s|$)/, "rm 递归删除根目录/家目录"],
+  [/\bmkfs(?:\.[a-z0-9]+)?\b/, "mkfs 格式化文件系统"],
+  [/\b(?:shutdown|reboot|poweroff|halt)\b/, "关机/重启命令"],
+  [/\binit\s+[06]\b/, "init 切换到关机/重启运行级"],
+  [/\bdd\b[^;|&]*\bof=\/dev\//, "dd 写入块设备"],
+  [/>\s*\/dev\/(?:sd|nvme|mmcblk|vd)/, "重定向写入块设备"],
+  [/:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, "fork 炸弹"],
+  [/\bchmod\s+(?:-R\s+)?0?777\s+\/(?:\s|$)/, "chmod 777 根目录"],
+  [/\bchown\s+-R\s+\S+\s+\/(?:\s|$)/, "chown 递归改根目录属主"],
+  [/\bwipefs\b/, "wipefs 擦除文件系统签名"],
+  [/\bblkdiscard\b/, "blkdiscard 擦除块设备"],
+];
+function terminalDangerReason(cmd) {
+  const text = String(cmd || "");
+  for (const [re, reason] of TERMINAL_DANGEROUS)
+    if (re.test(text)) return reason;
+  return null;
+}
+// cwd 解析与越界判定：空 = 家目录；相对路径按家目录解析；解析后必须
+// 等于家目录或在其之下。存在时再用 realpath 复核，防符号链接越界。
+// 返回 {ok:true, cwd} 或 {ok:false, error}。
+function resolveTerminalCwd(cwd, home = TERMINAL_HOME) {
+  const base = path.resolve(home);
+  const raw = typeof cwd === "string" && cwd.trim() ? cwd.trim() : base;
+  const expanded = raw === "~" ? base
+    : raw.startsWith("~/") ? path.join(base, raw.slice(2)) : raw;
+  const resolved = path.resolve(base, expanded);
+  if (resolved !== base && !resolved.startsWith(base + path.sep))
+    return { ok: false, error: `cwd 越界：只能在 ${base} 内（收到 ${raw}）` };
+  let real = resolved;
+  try { real = fs.realpathSync(resolved); } catch {
+    return { ok: false, error: `cwd 不存在：${resolved}` };
+  }
+  let realBase = base;
+  try { realBase = fs.realpathSync(base); } catch { /* 家目录不存在时用解析值 */ }
+  if (real !== realBase && !real.startsWith(realBase + path.sep))
+    return { ok: false, error: `cwd 越界：只能在 ${base} 内（收到 ${raw}）` };
+  try {
+    if (!fs.statSync(real).isDirectory())
+      return { ok: false, error: `cwd 不是目录：${resolved}` };
+  } catch { return { ok: false, error: `cwd 不存在：${resolved}` }; }
+  return { ok: true, cwd: real };
+}
+// 纯 cd 命令识别：cd / cd <dir>（可带引号）；带 ; && | 等复合命令不算，
+// 交 shell 执行且不更新 cwd。返回目标字符串（无参为 ""）或 null。
+function parseTerminalCd(cmd) {
+  const m = /^\s*cd(?:\s+("[^"]*"|'[^']*'|\S+))?\s*$/.exec(String(cmd || ""));
+  if (!m) return null;
+  let arg = m[1] || "";
+  if (arg.length >= 2 && ((arg[0] === '"' && arg.endsWith('"'))
+      || (arg[0] === "'" && arg.endsWith("'")))) arg = arg.slice(1, -1);
+  return arg;
+}
+function truncateTerminalOutput(buf, limit = TERMINAL_OUTPUT_LIMIT) {
+  if (buf.length <= limit) return { text: buf.toString("utf8"), truncated: false };
+  return { text: buf.subarray(0, limit).toString("utf8")
+    + `\n[输出已截断：超过 ${Math.round(limit / 1024)}KB 上限]`, truncated: true };
+}
+// 执行一条终端命令。opts 供测试注入 {home, timeoutMs, outputLimit}。
+// 返回 {ok, exitCode, stdout, stderr, cwd, truncated, timedOut?, error?}；
+// 拒绝类（危险命令/cwd 越界/空命令）ok=false 且带 error，不执行。
+function runTerminalCommand(cmd, cwd, opts = {}) {
+  const home = opts.home || TERMINAL_HOME;
+  const timeoutMs = opts.timeoutMs || TERMINAL_TIMEOUT_MS;
+  const limit = opts.outputLimit || TERMINAL_OUTPUT_LIMIT;
+  const text = typeof cmd === "string" ? cmd.trim() : "";
+  const cur = resolveTerminalCwd(cwd, home);
+  if (!text)
+    return Promise.resolve({ ok: false, exitCode: null, stdout: "", stderr: "",
+      cwd: cur.ok ? cur.cwd : path.resolve(home), truncated: false, rejected: true,
+      error: "命令为空" });
+  const danger = terminalDangerReason(text);
+  if (danger)
+    return Promise.resolve({ ok: false, exitCode: null, stdout: "", stderr: "",
+      cwd: cur.ok ? cur.cwd : path.resolve(home), truncated: false, rejected: true,
+      error: `危险命令已拒绝：${danger}` });
+  if (!cur.ok)
+    return Promise.resolve({ ok: false, exitCode: null, stdout: "", stderr: "",
+      cwd: path.resolve(home), truncated: false, rejected: true, error: cur.error });
+  const cdArg = parseTerminalCd(text);
+  if (cdArg !== null) {
+    const target = cdArg === "" ? home
+      : cdArg === "~" ? home
+      : cdArg.startsWith("~/") ? path.join(home, cdArg.slice(2))
+      : path.resolve(cur.cwd, cdArg);
+    const next = resolveTerminalCwd(target, home);
+    if (!next.ok)
+      return Promise.resolve({ ok: false, exitCode: 1, stdout: "",
+        stderr: next.error, cwd: cur.cwd, truncated: false, error: next.error });
+    return Promise.resolve({ ok: true, exitCode: 0, stdout: "", stderr: "",
+      cwd: next.cwd, truncated: false });
+  }
+  return new Promise((resolve) => {
+    const child = spawn("/bin/sh", ["-c", text], {
+      cwd: cur.cwd,
+      env: { ...process.env, HOME: home, TERM: "dumb" },
+    });
+    const outChunks = [], errChunks = [];
+    let outLen = 0, errLen = 0, timedOut = false, settled = false;
+    const collect = (chunks, len, chunk) => {
+      if (len < limit) chunks.push(chunk.subarray(0, limit - len));
+      return len + chunk.length;
+    };
+    child.stdout.on("data", (c) => { outLen = collect(outChunks, outLen, c); });
+    child.stderr.on("data", (c) => { errLen = collect(errChunks, errLen, c); });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* 已退出 */ } }, 2000).unref();
+    }, timeoutMs);
+    const done = (exitCode, spawnError) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const out = truncateTerminalOutput(Buffer.concat(outChunks), limit);
+      const err = truncateTerminalOutput(Buffer.concat(errChunks), limit);
+      const truncated = out.truncated || err.truncated
+        || outLen > limit || errLen > limit;
+      const mark = (t, over) => over && !t.truncated
+        ? { text: t.text + `\n[输出已截断：超过 ${Math.round(limit / 1024)}KB 上限]`, truncated: true } : t;
+      const o = mark(out, outLen > limit), e = mark(err, errLen > limit);
+      resolve({ ok: !timedOut && !spawnError && exitCode === 0,
+        exitCode: timedOut ? null : exitCode,
+        stdout: o.text, stderr: e.text, cwd: cur.cwd, truncated,
+        ...(timedOut ? { timedOut: true,
+          error: `命令超时（${Math.round(timeoutMs / 1000)} 秒），已终止` } : {}),
+        ...(spawnError ? { error: `命令启动失败：${spawnError.message}` } : {}) });
+    };
+    child.on("error", (e) => done(null, e));
+    child.on("close", (code) => done(code, null));
+  });
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   // 任务 #879：/api JSON 响应 gzip 包装须在写接口鉴权 401 之前安装，
@@ -5299,6 +5808,32 @@ const server = http.createServer((req, res) => {
   if (isRateLimitedWriteRoute(req.method, url.pathname)
     && !enforceWriteRateLimit(req, res, url.pathname)) return;
   if (isWrite && !requireWriteToken(req, res, url.pathname)) return;
+  // 任务 #998：终端执行（鉴权已在入口按 W30 完成，401 不进到这里）。
+  if (url.pathname === "/api/terminal/run" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
+    req.on("end", async () => {
+      let input = {};
+      try { input = JSON.parse(body || "{}"); } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        return res.end('{"error":"bad json"}');
+      }
+      const cmd = typeof input.cmd === "string" ? input.cmd : "";
+      const r = await runTerminalCommand(cmd, input.cwd);
+      if (r.rejected) {
+        appendAudit("terminal.rejected", "/api/terminal/run",
+          `终端命令被拒绝：${cmd.slice(0, 500)}；cwd=${r.cwd}；原因：${r.error}`, "总管");
+        res.writeHead(400, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify(r));
+      }
+      appendAudit("terminal.run", "/api/terminal/run",
+        `终端命令：${cmd.slice(0, 500)}；cwd=${r.cwd}；退出码=${r.exitCode}`
+        + (r.timedOut ? "；超时已终止" : "") + (r.truncated ? "；输出已截断" : ""), "总管");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    });
+    return;
+  }
   if (url.pathname === "/api/review" && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
@@ -5596,6 +6131,22 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // POST /api/message/send（#945）：主人直接给成员发直消息，console 身份
+  // 经 bus_send 发出；写鉴权走 WRITE_ROUTES W29（x-console-token）。
+  if (url.pathname === "/api/message/send" && req.method === "POST") {
+    readJsonBody(req, res, 100000, async (input) => {
+      try {
+        const r = await sendDirectMessage(input);
+        if (r.error) { res.writeHead(r.status || 400); return res.end(JSON.stringify({ error: r.error })); }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(r));
+      } catch (e) {
+        console.error("message send failed:", e.message);
+        res.writeHead(502); res.end(JSON.stringify({ error: "message send failed" }));
+      }
+    });
+    return;
+  }
   const channelReplyMatch = url.pathname.match(/^\/api\/channel\/([^/]+)\/thread\/([^/]+)\/reply$/);
   if (channelReplyMatch && req.method === "POST") {
     let name = "";
@@ -5672,6 +6223,12 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/diagnosis" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ snapshots: listDiagnosisSnapshots() }));
+  }
+  // 更新日志（任务 #930）：只读返回同目录 changelog.json 的条目；
+  // 文件缺失/坏 JSON 时 readChangelog 回空列表加 error，仍 200，不 500。
+  if (url.pathname === "/api/changelog" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(readChangelog()));
   }
   if (url.pathname === "/api/usage/history") {
     const u = readUsage();
@@ -5959,10 +6516,19 @@ const server = http.createServer((req, res) => {
       if (!(d.agents || []).some((a) => a.name === name)) {
         res.writeHead(400); return res.end('{"error":"no member"}');
       }
-      for (const k of ["displayName", "position", "duty"]) {
+      for (const k of ["password", "token", "secret", "credential"]) {
+        if (input[k] !== undefined) {
+          res.writeHead(400); return res.end(JSON.stringify({ error: "档案不存密码或令牌" }));
+        }
+      }
+      for (const k of ["displayName", "position", "duty", ...PROFILE_ACCOUNT_FIELDS]) {
         if (input[k] !== undefined && input[k] !== null && typeof input[k] !== "string") {
           res.writeHead(400); return res.end(JSON.stringify({ error: k + " must be a string" }));
         }
+      }
+      if (input.museMailStatus !== undefined && input.museMailStatus !== null
+          && !["已开通", "未开通"].includes(String(input.museMailStatus).trim())) {
+        res.writeHead(400); return res.end(JSON.stringify({ error: "museMailStatus 须为已开通或未开通" }));
       }
       const norm = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
       const list = readProfiles();
@@ -5972,6 +6538,10 @@ const server = http.createServer((req, res) => {
         position: input.position !== undefined ? norm(input.position) : (old ? old.position : null),
         duty: input.duty !== undefined ? norm(input.duty) : (old ? old.duty : null),
         updatedAt: new Date().toISOString() };
+      for (const k of PROFILE_ACCOUNT_FIELDS)
+        next[k] = input[k] !== undefined ? norm(input[k])
+          : (old && Object.prototype.hasOwnProperty.call(old, k) ? old[k] : undefined);
+      for (const k of PROFILE_ACCOUNT_FIELDS) if (next[k] === undefined) delete next[k];
       const changes = [];
       if ((old ? old.displayName : null) !== next.displayName)
         changes.push(`显示名：${(old && old.displayName) || name} → ${next.displayName || name}`);
@@ -6606,6 +7176,35 @@ async function cancelTaskOne(id, by) {
   // 二进制内容不再受限：解码后的原始字节直接 PUT 到 fleet-ws，不做 UTF-8 校验。
   // 成功返回 {ok, name, size, sha256}（size/sha256 按解码后原始字节算），
   // 并记一条审计 ws.upload；重名覆盖旧文件。
+
+  // 文件管理删除/重命名（任务 #999）：POST /api/ws/delete {path} 移入
+  // trash/ 回收站；POST /api/ws/rename {path, newName} 同目录改名。
+  // 鉴权/限速已由 WRITE_ROUTES 中间件前置处理；校验与审计见
+  // wsDeleteFile / wsRenameFile。成功刷新由前端负责。
+  if (url.pathname === "/api/ws/delete" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const r = wsDeleteFile(input.path, auditActor(input));
+      if (r.error) {
+        res.writeHead(r.error, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: r.message }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    });
+    return;
+  }
+  if (url.pathname === "/api/ws/rename" && req.method === "POST") {
+    readJsonBody(req, res, 10000, (input) => {
+      const r = wsRenameFile(input.path, input.newName, auditActor(input));
+      if (r.error) {
+        res.writeHead(r.error, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: r.message }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(r));
+    });
+    return;
+  }
   if (url.pathname === "/api/ws/upload" && req.method === "POST") {
     readJsonBody(req, res, WS_UPLOAD_MAX_BODY, async (input) => {
       if (!nonEmptyString(input.name) || !nonEmptyString(input.data)) {
@@ -6824,6 +7423,7 @@ export { buildState, buildStateFromData, buildStateLive, buildStateDelta, buildS
   relayFilesList, relayFilesSummary, relayFilesPage };
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
+export { isUsageStale }; // #1176 供测试断言过期口径（parseUsageResetMs 本地版已在下方导出）
 // 任务 #757：导出 runClaimSilenceNudge 与领取静默催报纯函数供
 // tests/test_server_claim_silence_nudge.mjs 导入断言。
 export { runClaimSilenceNudge, buildClaimSilenceNudgeMessage,
@@ -6837,6 +7437,10 @@ export { autoReassignInquiryGate, autoReassignProgressDeferral,
   INQUIRY_EVENT_PAGE, INQUIRY_EVENT_MAX };
 // 任务 #664：导出评审列表实时分支供 tests/test_console_review_live.mjs 断言。
 export { buildReview, buildReviewFromData, buildReviewLive };
+// 任务 #937：导出账号档案纯函数供 tests/test_console_member_account_937.mjs 断言。
+export { profileAccount, profileView, PROFILE_ACCOUNT_FIELDS, KNOWN_MEMBER_ACCOUNTS };
+// 任务 #932：导出用量自报过审写回纯函数供 tests/test_console_usage_history_932.mjs 断言。
+export { applyApprovedUsageReport, parseApprovedUsageReport, memberUsage };
 // 任务 #706：导出审批门标记判定、列表与放行留言判定供
 // tests/test_console_gate_release.mjs 导入断言。
 export { HIGH_RISK_MARK, isHighRiskTask, hasGateReleaseComment,
@@ -6859,8 +7463,10 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
 
 // 任务 #808：导出写接口鉴权判定与令牌比对供 tests/test_console_write_auth_808.mjs 断言。
 export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES };
+// 任务 #999：导出删除/重命名入口供 tests/test_console_ws_delete_rename_999.mjs 断言。
+export { wsDeleteFile, wsRenameFile, wsFileTarget };
 // 任务 #824：导出用量预测纯函数与阈值供 tests/test_console_usage_forecast_824.mjs 断言。
-export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT };
+export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT, parseUsageResetMs };
 // 任务 #826：导出缩略图纯函数与缓存入口供 tests/test_console_outputs_thumb_826.mjs 断言。
 export { THUMB_MAX_WIDTH, THUMB_CACHE_DIR, thumbKeyFor, decodePng, encodePng,
   pngThumbnail, getThumbnail, clearThumbCache, thumbCacheStats };
@@ -6879,6 +7485,14 @@ export { API_JSON_GZIP_MIN_BYTES, isApiJsonContentType, shouldGzipApiJson,
 export { parseWsFileRange, serveWsFile };
 // 任务 #904：导出写接口限速常量、清单与纯判定/入口供
 // tests/test_console_rate_limit_904.mjs 断言。
+// 任务 #930：导出更新日志读取函数与数据文件路径供
+// tests/test_console_changelog_930.mjs 断言（正常/缺失/坏 JSON 三态）。
+export { readChangelog, CHANGELOG_FILE };
+export { buildDirectMessageParams, sendDirectMessage };
+// 任务 #998：导出终端纯函数与执行入口供 tests/test_console_terminal_998.mjs 断言。
+export { TERMINAL_HOME, TERMINAL_TIMEOUT_MS, TERMINAL_OUTPUT_LIMIT,
+  terminalDangerReason, resolveTerminalCwd, parseTerminalCd,
+  truncateTerminalOutput, runTerminalCommand };
 export { RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_WRITE_ROUTES,
   isRateLimitedWriteRoute, normalizeRateLimitIp, resolveRateLimitConfig,
   checkWriteRateLimit, enforceWriteRateLimit };

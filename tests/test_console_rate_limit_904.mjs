@@ -24,6 +24,8 @@ const SERVER_FILE = process.env.CONSOLE_SERVER_FILE
 
 const STUB_WRITEBACK = `export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }
 export function writeUsageFile() {}
+export function isUsageStale(){return false}
+export function parseUsageResetMs(){return NaN}
 `;
 const NOW_ISO = new Date().toISOString();
 const FIXTURE_DATA = JSON.stringify({ agents: [{ name: "worker-01", role: "worker",

@@ -19,15 +19,16 @@ fs.copyFileSync(path.join(here, "..", "console", "server.mjs"), path.join(dir, "
 fs.copyFileSync(path.join(here, "..", "console", "server-usage-nudge-writeback.mjs"), path.join(dir, "server-usage-nudge-writeback.mjs"));
 const write = (f, v) => fs.writeFileSync(path.join(dir, f), JSON.stringify(v, null, 2));
 const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+const FRESH_ASOF = new Date().toISOString(); // #1176 过期守卫：无 asof 视为过期，夹具给新鲜 asof
 write("usage.json", { alert_at_pct: 80, pause_at_pct: 95, members: [
-  { name: "chovy", role: "总管", week_pct: 99 },
-  { name: "worker-a", role: "成员", week_pct: 96 },
-  { name: "worker-b", role: "成员", week_pct: 94 },
-  { name: "worker-c", role: "成员", week_pct: 96 },
-  { name: "worker-d", role: "成员", week_pct: 30 } ], history: [] });
+  { name: "chovy", asof: FRESH_ASOF, role: "总管", week_pct: 99 },
+  { name: "worker-a", asof: FRESH_ASOF, role: "成员", week_pct: 96 },
+  { name: "worker-b", asof: FRESH_ASOF, role: "成员", week_pct: 94 },
+  { name: "worker-c", asof: FRESH_ASOF, role: "成员", week_pct: 96 },
+  { name: "worker-d", asof: FRESH_ASOF, role: "成员", week_pct: 30 } ], history: [] });
 write("dispatch-pause.json", [
-  { name: "worker-c", pausedAt: "2026-12-01T00:00:00.000Z", by: "总管" },
-  { name: "worker-d", pausedAt: "2026-12-01T00:00:00.000Z", by: "auto-usage" } ]);
+  { name: "worker-c", asof: FRESH_ASOF, pausedAt: "2026-12-01T00:00:00.000Z", by: "总管" },
+  { name: "worker-d", asof: FRESH_ASOF, pausedAt: "2026-12-01T00:00:00.000Z", by: "auto-usage" } ]);
 
 const srv = await import(path.join(dir, "server.mjs"));
 let fails = 0;
@@ -45,7 +46,7 @@ let u = read("usage.json"); u.members.find(m => m.name === "worker-c").week_pct 
 srv.applyUsageAutoPause();
 eq("manual-survives", read("dispatch-pause.json").map(r => r.name).sort(), ["worker-a", "worker-c"]);
 u = read("usage.json"); u.members.find(m => m.name === "worker-a").week_pct = 50; write("usage.json", u);
-eq("auto-resume", srv.applyUsageAutoPause(), [{ name: "worker-a", paused: false, week_pct: 50 }]);
+eq("auto-resume", srv.applyUsageAutoPause().map(c => ({ name: c.name, paused: c.paused, week_pct: c.week_pct })), [{ name: "worker-a", paused: false, week_pct: 50 }]);
 eq("paused-set-final", read("dispatch-pause.json").map(r => r.name), ["worker-c"]);
 const audit = read("audit.json");
 eq("audit-has-pause", audit.some(x => x.action === "member.dispatch-paused" && x.target === "member:worker-a" && x.actor === "auto-usage"), true);

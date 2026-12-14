@@ -1334,6 +1334,54 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
   [data-pane="workspace"] .crumb{top:51px;display:flow-root}
 }
 
+/* #1169 总览诊断行收进卡片（控制台 v183 候选）：主人截图指出告警条与
+   「全部正常」卡片下方六行诊断文字裸露在页面背景上。根因：六行是
+   #910/#920/#972/#975/#1014/#978 历次增量各自在异常区 panel 之后
+   追加的裸 div.text-dim，从未有卡片容器。此处六行收进与总览其他
+   卡片同规格的 .panel（白底/边框/圆角/内边距全用既有 .panel 规则，
+   不另写背景色糊弄），标题「系统自检」，每行左标签右数值对齐；
+   窄屏标签与数值上下排、不溢出。只用既有令牌、无新色值。 */
+[data-pane="overview"] .panel.ov-diag{margin-bottom:14px}
+.ov-diag-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border-soft);line-height:1.52}
+.ov-diag-row:first-of-type{border-top:0;padding-top:0}
+.ov-diag-row:last-of-type{padding-bottom:0}
+.ov-diag-label{font-weight:600;color:var(--text-1);white-space:nowrap}
+.ov-diag-value{overflow-wrap:anywhere;text-align:right}
+@media (max-width:767px){
+  .ov-diag-row{grid-template-columns:minmax(0,1fr);gap:2px}
+  .ov-diag-value{text-align:left}
+}
+/* #1179 诊断卡片高度回归修复（v184 候选）：v183 六行竖排使 1600x900
+   总览 .content scrollHeight 实测 1250（上限 1080）。桌面端改为标题占
+   左列、六行四列两排（探针/归档两格跨两列），标签与数值同行流式换行，字号/行高/内边距收紧；
+   六行信息、过期徽章、读不到/超时文案全保留。窄屏（<1024px）不套用，
+   仍为 #1169 的标签上数值下堆叠，390 无横向溢出。诊断块整体移到
+   #1167 导航块之前，导航作用域测试从其注释读到样式表末尾时只见
+   .nav-list 选择器。只用既有令牌、无新色值。 */
+@media (min-width:1024px){
+  [data-pane="overview"] .panel.ov-diag{display:grid;grid-template-columns:84px repeat(4,minmax(0,1fr));column-gap:14px;row-gap:4px;align-items:start;padding:9px 16px;margin-bottom:12px}
+  [data-pane="overview"] .panel.ov-diag .panel-title{grid-row:1/span 2;align-self:center;margin:0;font-size:15px;line-height:1.4}
+  .ov-diag-row{display:block;padding:2px 0;border-top:0;font-size:12.5px;line-height:1.42}
+  .ov-diag-row:first-of-type,.ov-diag-row:last-of-type{padding:2px 0}
+  .ov-diag-row:nth-of-type(3),.ov-diag-row:nth-of-type(4){grid-column:span 2}
+  .ov-diag-label{margin-right:6px}
+  .ov-diag-value{text-align:left}
+}
+/* #1180 告警页高严重度 4 件（v185 候选，#1173 排查一）：1) 历史表
+   默认只显最近 50 条 + 展开/收起按钮（.alert-hist-more 复用
+   .show-more-row 居中排布）；2) 390 窄屏告警表横滚提示行
+   .alert-scroll-hint 只在 max-width:767px 显示（桌面隐藏），与既有
+   .table-scroll.is-scrollable 右缘渐隐叠加——渐隐类由
+   updateTableScrollHints 维护，切页/重渲染后补调（见 JS），不再
+   因告警页隐藏时渲染、clientWidth=0 而漏加；3) secret-hit 行内
+   文件名 .alert-file 允许换行（窄屏 td nowrap 规则下仍可断行，
+   选择器特异性高于 #1143/#1147 的 td 规则）。只用既有令牌、
+   无新色值；本块置于 #1167 导航块之前，导航作用域口径不变。 */
+.alert-scroll-hint{display:none}
+#alert-active table.data-table--alerts td .alert-file,#alert-history-list table.data-table--alerts td .alert-file{white-space:normal;overflow-wrap:anywhere;font-size:12px}
+@media (max-width:767px){
+  .alert-scroll-hint{display:block;margin:0 0 8px;font-size:12px}
+}
 /* #1167 窄屏顶部导航横滚边缘提示（控制台 v182 候选）：总管亲看
    #1163 改后 390 截图，顶部标签导航横滚、右缘标签硬截断、
    无可滚提示。量测 v181 同 stub 数据 390x844、共享工作区页：
@@ -1360,23 +1408,6 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
   .nav-list.is-scrollable:not(.is-at-start).is-at-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px);mask-image:linear-gradient(to right,transparent,#000 56px)}
 }
 
-/* #1169 总览诊断行收进卡片（控制台 v183 候选）：主人截图指出告警条与
-   「全部正常」卡片下方六行诊断文字裸露在页面背景上。根因：六行是
-   #910/#920/#972/#975/#1014/#978 历次增量各自在异常区 panel 之后
-   追加的裸 div.text-dim，从未有卡片容器。此处六行收进与总览其他
-   卡片同规格的 .panel（白底/边框/圆角/内边距全用既有 .panel 规则，
-   不另写背景色糊弄），标题「系统自检」，每行左标签右数值对齐；
-   窄屏标签与数值上下排、不溢出。只用既有令牌、无新色值。 */
-[data-pane="overview"] .panel.ov-diag{margin-bottom:14px}
-.ov-diag-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border-soft);line-height:1.52}
-.ov-diag-row:first-of-type{border-top:0;padding-top:0}
-.ov-diag-row:last-of-type{padding-bottom:0}
-.ov-diag-label{font-weight:600;color:var(--text-1);white-space:nowrap}
-.ov-diag-value{overflow-wrap:anywhere;text-align:right}
-@media (max-width:767px){
-  .ov-diag-row{grid-template-columns:minmax(0,1fr);gap:2px}
-  .ov-diag-value{text-align:left}
-}
 </style>
 </head>
 <body>
@@ -2315,7 +2346,8 @@ function svAlertMatch(h, filters){
   if (f.state === 'open' && h.clearedAt) return false;
   if (f.state === 'cleared' && !h.clearedAt) return false;
   if (f.q) {
-    const hay = [h.kind, h.agent, h.taskId != null ? '#' + h.taskId : '']
+    const hay = [h.kind, h.agent, h.taskId != null ? '#' + h.taskId : '',
+      h.title, h.path, h.fingerprint]
       .map(x => String(x || '')).join(' ').toLowerCase();
     if (!hay.includes(f.q.toLowerCase())) return false;
   }
@@ -2554,6 +2586,10 @@ function switchTab(name, opts){
   document.querySelector('.content').scrollTo(0, 0);
   if (typeof buildSectionAnchors === 'function') { buildSectionAnchors(); updateBackToTop(); }
   if (typeof scrollActiveNavIntoView === 'function') scrollActiveNavIntoView();
+  /* #1180：切页后补算表格横滚提示——告警表在页面隐藏时渲染，
+     clientWidth=0，MutationObserver 那轮算不出可滚，390 下右缘
+     渐隐一直不加、表格像被裁切；页面可见后再算一次。 */
+  if (typeof updateTableScrollHints === 'function') updateTableScrollHints();
 }
 document.querySelectorAll('.nav-item').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
 /* #1108 长页页内锚点与回到顶部：滚动容器是 .content。当前页已有
@@ -6657,8 +6693,35 @@ function alertKindLabel(kind){
   return zh ? `<strong>${esc(zh)}</strong><div class="text-dim" style="font-size:11px">${esc(kind)}</div>`
     : `<strong>${esc(kind || '')}</strong>`;
 }
+/* alerts-1180:start */
+/* #1180：告警历史默认只渲染最近 50 条（接口已按 lastSeen 倒序），
+   展开后全量、再点收起；549 条全量铺开时面板高 33522px（#1173）。
+   secret-hit 行内显示文件名区分同貌行：优先服务端新字段 path，
+   其次 title 里的路径，再次从旧历史 fingerprint
+   （warning:scan.secret-hit:<path>:<at>）解析——旧记录无 title/path
+   也能立刻区分；只显路径，永不显密钥值。 */
+const ALERT_HIST_PAGE = 50;
+let alertHistExpanded = false;
+function alertHistVisible(shown, expanded){
+  const list = Array.isArray(shown) ? shown : [];
+  return expanded ? list : list.slice(0, ALERT_HIST_PAGE);
+}
+function alertSecretPath(h){
+  if (!h || h.kind !== 'scan.secret-hit') return '';
+  if (h.path) return String(h.path);
+  const m = /^共享工作区文件 (.+) 疑似含密钥/.exec(String(h.title || ''));
+  if (m) return m[1];
+  const fp = String(h.fingerprint || '');
+  const prefix = 'warning:scan.secret-hit:';
+  if (!fp.startsWith(prefix)) return '';
+  return fp.slice(prefix.length)
+    .replace(/:\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?$/, '');
+}
+/* alerts-1180:end */
 function alertRowHtml(h, lastCell, extraCell){
-  return `<tr><td class="ident">${alertKindLabel(h.kind)}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${alertLevelHtml(h.level)}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${fmtTs(h.firstSeen)}</td><td class="text-dim">最后 ${fmtTs(h.lastSeen)}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
+  const file = alertSecretPath(h);
+  const fileHtml = file ? `<div class="alert-file text-dim">文件：${esc(file)}</div>` : '';
+  return `<tr><td class="ident">${alertKindLabel(h.kind)}${fileHtml}</td><td class="ident">${esc(h.agent || '')}</td><td class="nowrap">${alertLevelHtml(h.level)}</td><td class="ident">${h.taskId != null ? '任务 #' + esc(String(h.taskId)) : '—'}</td><td class="num">出现 ${h.count || 1} 次</td><td class="text-dim">首次 ${fmtTs(h.firstSeen)}</td><td class="text-dim">最后 ${fmtTs(h.lastSeen)}</td><td class="text-dim">${lastCell}</td>${extraCell || ''}</tr>`;
 }
 function renderAlertHistory(){
   const box = $('alert-history-list');
@@ -6672,9 +6735,16 @@ function renderAlertHistory(){
   const lcnt = $('alert-filter-count');
   if (lcnt) lcnt.textContent = '筛选出 ' + shownHist.length + ' / 共 ' + alertHistory.length + ' 条';
   if (!shownHist.length) { box.innerHTML = '<span class="text-dim">当前筛选下无告警历史</span>'; renderAlertExtras(); return; }
-  box.innerHTML = `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
-    shownHist.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + fmtTs(h.clearedAt) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>`;
+  const visibleHist = alertHistVisible(shownHist, alertHistExpanded);
+  const histMore = shownHist.length > ALERT_HIST_PAGE
+    ? `<div class="show-more-row alert-hist-more"><button class="btn" id="alert-hist-toggle" aria-expanded="${alertHistExpanded}">${alertHistExpanded ? '收起，只显示最近 ' + ALERT_HIST_PAGE + ' 条' : '展开全部 ' + shownHist.length + ' 条（当前显示最近 ' + visibleHist.length + ' 条）'}</button></div>`
+    : '';
+  box.innerHTML = `<div class="alert-scroll-hint text-dim">表格较宽，可左右滑动查看全部列 →</div><div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>清除</th></tr>` +
+    visibleHist.map(h => alertRowHtml(h, h.clearedAt ? '清除：' + fmtTs(h.clearedAt) + (h.clearedHow === 'manual' ? '（手动）' : '') : '进行中')).join('') + `</table></div>` + histMore;
+  const histToggle = $('alert-hist-toggle');
+  if (histToggle) histToggle.onclick = () => { alertHistExpanded = !alertHistExpanded; renderAlertHistory(); };
   renderAlertExtras();
+  if (typeof updateTableScrollHints === 'function') updateTableScrollHints();
 }
 function fmtDurMs(ms){
   if (ms == null || isNaN(ms) || ms < 0) return '—';
@@ -6690,7 +6760,7 @@ function renderAlertExtras(){
   const activeAll = alertHistory.filter(h => !h.clearedAt);
   const active = activeAll.filter(h => svAlertMatch(h, alertFilter));
   if (act) act.innerHTML = active.length
-    ? `<div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
+    ? `<div class="alert-scroll-hint text-dim">表格较宽，可左右滑动查看全部列 →</div><div class="table-scroll"><table class="data-table data-table--alerts"><tr><th>类型</th><th>成员</th><th>级别</th><th>任务</th><th>次数</th><th>首次</th><th>最后</th><th>已持续</th><th>操作</th></tr>` + active.map(h => alertRowHtml(h, '已持续 ' + esc(fmtDurMs(Date.now() - Date.parse(h.firstSeen))), `<td class="nowrap"><button class="btn btn--small" data-alert-clear="${esc(h.fingerprint || '')}" data-alert-label="${esc((h.kind || '') + ' / ' + (h.agent || ''))}">清除</button></td>`)).join('') + `</table></div>`
     : '<span class="text-dim">' + (activeAll.length ? '当前筛选下无未清除告警' : '当前没有未清除的告警') + '</span>';
   if (act) act.querySelectorAll('[data-alert-clear]').forEach(el => el.onclick = () => clearAlert(el.dataset.alertClear, el.dataset.alertLabel || ''));
   if (stats) {

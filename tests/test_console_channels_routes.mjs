@@ -14,7 +14,7 @@ fs.copyFileSync(path.join(DIR, "..", "server-v82.mjs"),
   path.join(WORK, "server-under-test.mjs"));
 fs.writeFileSync(path.join(WORK, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-  "export function writeUsageFile() {}\n");
+  "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 fs.writeFileSync(path.join(WORK, "relay-key.txt"), "smoke-key");
 fs.writeFileSync(path.join(WORK, "console-agent-token.txt"), "smoke-token");
 

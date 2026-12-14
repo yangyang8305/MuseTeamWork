@@ -98,7 +98,7 @@ async function bootServer(host, port) {
   if (fs.existsSync(realMod)) fs.copyFileSync(realMod, modFile);
   else fs.writeFileSync(modFile,
     "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-    "export function writeUsageFile() {}\n");
+    "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
   fs.writeFileSync(path.join(dir, "console.html"), "<!doctype html><title>stub</title>\n");
   const child = spawn(process.execPath, [serverFile], {
     cwd: dir,

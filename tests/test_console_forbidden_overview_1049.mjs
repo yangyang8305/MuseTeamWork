@@ -1,5 +1,5 @@
 // #978 越权尝试计数进控制台总览行测试（交付目录 task-1049）。
-// 跑法: node tests/test_console_forbidden_overview_1049.mjs [候选 html 路径]
+// 跑法: node tests/test_console_forbidden_overview_1049.mjs [path-to-console.html]
 // 候选路径口径仿既有控制台测试：参数或环境变量 CONSOLE_HTML_PATH 可覆盖，
 // 缺省优先 console/ 现行版，再退到同级候选 console.html。
 import fs from 'node:fs';
@@ -127,8 +127,9 @@ check('异常区联动：0 次不进异常且可全正常',
 
 // 接线与元素
 check('总览越权尝试行元素存在且可换行防 390 溢出',
-  html.includes('id="ov-forbidden-attempts"') &&
-  /id="ov-forbidden-attempts" style="[^"]*overflow-wrap:anywhere/.test(html));
+  html.includes('<span class="ov-diag-label">越权尝试</span>') &&
+  html.includes('class="ov-diag-value text-dim" id="ov-forbidden-attempts"') &&
+  /\.ov-diag-value\{overflow-wrap:anywhere/.test(html));
 check('异常区含越权尝试类（审计页、错误徽标）',
   html.includes("{ key: 'forbidden', label: '越权尝试', tab: 'audit', badge: 'badge--bad' }"));
 check('未知时越权尝试类不进异常区正常计数行',

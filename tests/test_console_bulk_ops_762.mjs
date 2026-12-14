@@ -123,7 +123,7 @@ before(async () => {
   // 与批量操作无关，测试只放同款桩（任务 #706 同法），不从共享区取原文件。
   fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
     "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n"
-    + "export function writeUsageFile() {}\n");
+    + "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
   child = spawn(process.execPath, [serverFile], {
     env: { ...process.env,
       GHOSTBUS_DATA: dataFile,

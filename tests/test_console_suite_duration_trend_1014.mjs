@@ -89,8 +89,9 @@ check('腿名 HTML 转义',
     return h.includes('&lt;b&gt;x&lt;/b&gt;') && !h.includes('<b>x</b>'); })());
 
 check('总览测试耗时行元素存在且可换行防 390 溢出',
-  html.includes('id="ov-suite-duration-trend"') &&
-  /id="ov-suite-duration-trend" style="[^"]*overflow-wrap:anywhere/.test(html));
+  html.includes('<span class="ov-diag-label">测试耗时趋势</span>') &&
+  html.includes('class="ov-diag-value text-dim" id="ov-suite-duration-trend"') &&
+  /\.ov-diag-value\{overflow-wrap:anywhere/.test(html));
 check('复用现有 /api/ws/file 读约定 JSON，不新开接口',
   !!api && api.SUITE_DURATION_TREND_PATH === 'suite-duration-trend-latest.json' &&
   html.includes("apiFetch('/api/ws/file?path=' + encodeURIComponent(SUITE_DURATION_TREND_PATH))") &&

@@ -291,7 +291,7 @@ before(async () => {
   // 临时目录里放同名空桩（沿 #819 口径），不产生写操作。
   fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
     "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-    "export function writeUsageFile() {}\n");
+    "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
   fs.copyFileSync(UI_FILE, path.join(tmp, "console.html"));
   child = spawn(process.execPath, [path.join(tmp, "server.mjs")], {
     env: { ...process.env,

@@ -33,6 +33,8 @@ const STUB_WRITEBACK = `// 任务 #819 本地测试桩（仅临时运行目录�
 // 环境下启动；定时器调用返回空结果，不产生任何写操作。
 export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }
 export function writeUsageFile() {}
+export function isUsageStale(){return false}
+export function parseUsageResetMs(){return NaN}
 `;
 const STUB_HTML = "<!doctype html><html><body>console stub</body></html>";
 

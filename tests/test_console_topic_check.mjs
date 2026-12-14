@@ -63,7 +63,7 @@ function isBaselineServer() {
 const TMP_PURE = fs.mkdtempSync(path.join(os.tmpdir(), "task-729-topic-pure-"));
 const PURE_DATA = path.join(TMP_PURE, "ghostbus-data.json");
 const PURE_SERVER = path.join(TMP_PURE, "server-under-test.mjs");
-const WRITEBACK_STUB = "export function runUsageNudgeWriteback() { return { ok: true, results: []}; }\nexport function writeUsageFile() {}\n";
+const WRITEBACK_STUB = "export function runUsageNudgeWriteback() { return { ok: true, results: []}; }\nexport function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n";
 fs.copyFileSync(resolveServerSource(), PURE_SERVER);
 fs.writeFileSync(path.join(TMP_PURE, "server-usage-nudge-writeback.mjs"), WRITEBACK_STUB);
 fs.writeFileSync(PURE_DATA, JSON.stringify({ agents: [], tasks: [], messages: [], events: [], files: {}, seq: 0 }));

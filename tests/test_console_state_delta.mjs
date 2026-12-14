@@ -76,7 +76,7 @@ const writebackSrc = writebackCandidates.find((p) => fs.existsSync(p));
 if (writebackSrc) fs.copyFileSync(writebackSrc, writebackDst);
 else fs.writeFileSync(writebackDst,
   "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-  "export function writeUsageFile() {}\n");
+  "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 const mod = await import(pathToFileURL(path.join(TMP, "server-under-test.mjs")).href);
 const { buildState, buildStateDelta, parseSinceSeq } = mod;
 

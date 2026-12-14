@@ -29,7 +29,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "console-thread-stale-741-"));
 fs.copyFileSync(fileURLToPath(MODULE_URL), path.join(TMP, "server-under-test.mjs"));
 fs.writeFileSync(path.join(TMP, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback() { return { ok: true, results: [] }; }\n" +
-  "export function writeUsageFile() {}\n");
+  "export function writeUsageFile() {}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 
 const {
   STALE_THREAD_HOURS,

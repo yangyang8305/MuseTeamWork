@@ -56,7 +56,7 @@ function extractConst(src, name) {
 // （#954 等级呈现）及 ALERT_KIND_ZH；抽取清单须随被测代码补齐，
 // 断言口径不变（仍查 thread-stale 文案与 warning「注意」）。
 const FN_NAMES = ["staleHoursSince", "staleThreadMark", "alertKindLabel",
-  "alertLevelHtml", "alertRowHtml", "renderChannelThreads"];
+  "alertLevelHtml", "alertSecretPath", "alertRowHtml", "renderChannelThreads"];
 const CONST_NAMES = ["esc"];
 function extractTimeHelpers(src) {
   const a = src.indexOf("const fmtTimeAbs = ");

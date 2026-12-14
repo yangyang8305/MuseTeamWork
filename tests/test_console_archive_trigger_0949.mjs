@@ -81,8 +81,9 @@ check('负数/非整数连续次数不采信',
   api.archiveTriggerModel({ ...trigger, consecutive_warn_or_above: '3' }).known === false);
 
 check('总览归档触发行元素存在且可换行防 390 溢出',
-  html.includes('id="ov-archive-trigger"') &&
-  /id="ov-archive-trigger" style="[^"]*overflow-wrap:anywhere/.test(html));
+  html.includes('<span class="ov-diag-label">归档触发判定</span>') &&
+  html.includes('class="ov-diag-value text-dim" id="ov-archive-trigger"') &&
+  /\.ov-diag-value\{overflow-wrap:anywhere/.test(html));
 check('复用现有 /api/ws/file 读 archive-trigger-latest.json，不新开接口',
   !!api && api.ARCHIVE_TRIGGER_PATH === 'archive-trigger-latest.json' &&
   html.includes("apiFetch('/api/ws/file?path=' + encodeURIComponent(ARCHIVE_TRIGGER_PATH))") &&
@@ -92,7 +93,7 @@ check('刷新接线含 loadArchiveTrigger 且渲染后刷新异常区',
   /async function loadArchiveTrigger\(\)\{[\s\S]*?renderArchiveTriggerLine\(\);\s*renderExceptionZone\(\);/.test(html));
 check('异常区含归档触发类并传入 archiveTriggerRaw',
   html.includes("{ key: 'archiveTrigger', label: '归档触发', tab: 'workspace', badge: 'badge--bad' }") &&
-  html.includes('probeSummaryRaw, archiveTriggerRaw, suiteDurationTrendRaw)')); // #1024 现行版 computeExceptionZone 新增 suiteDurationTrendRaw 参数
+  /computeExceptionZone\([^)]*probeSummaryRaw, archiveTriggerRaw/.test(html));
 check('未知时归档触发类不进异常区正常计数行',
   html.includes("!(c.key === 'archiveTrigger' && !z.archiveTrigger.known)"));
 

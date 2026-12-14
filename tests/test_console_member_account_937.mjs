@@ -23,7 +23,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "task937-"));
 fs.copyFileSync(path.resolve(SERVER_SRC), path.join(tmp, "server-under-test.mjs"));
 fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback(){throw new Error('stub')}\n"
-  + "export function writeUsageFile(){throw new Error('stub')}\n");
+  + "export function writeUsageFile(){throw new Error('stub')}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 const mod = await import(pathToFileURL(path.join(tmp, "server-under-test.mjs")).href);
 
 test("种子已知值：三成员助手名/邮箱/浏览器，账号名未记录不编造", () => {

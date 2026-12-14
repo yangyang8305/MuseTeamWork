@@ -31,7 +31,7 @@ for (let i = 1; i <= 7; i++)
 fs.copyFileSync(serverSrc, path.join(tmp, "server.mjs"));
 fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback(){return {ok:true,results:[]};}\n" +
-  "export function writeUsageFile(){}\n");
+  "export function writeUsageFile(){}\nexport function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 fs.writeFileSync(path.join(tmp, "console.html"), "<html></html>");
 
 const port = await new Promise((resolve) => {

@@ -92,7 +92,9 @@ check('负数/字符串数值不采信（该服务未知）',
     return api.probeSummaryLineText(api.probeSummaryModel(d, NOW)).includes('ghostbus 未知'); })());
 
 check('总览探针行元素存在且可换行防 390 溢出',
-  html.includes('id="ov-probe-summary"') && /id="ov-probe-summary" style="[^"]*overflow-wrap:anywhere/.test(html));
+  html.includes('<span class="ov-diag-label">探针 24h p95/抖动</span>') &&
+  html.includes('class="ov-diag-value text-dim" id="ov-probe-summary"') &&
+  /\.ov-diag-value\{overflow-wrap:anywhere/.test(html));
 check('复用现有 /api/ws/file 读 probe-summary.json，不新开接口',
   !!api && api.PROBE_SUMMARY_PATH === 'probe-summary.json' &&
   html.includes("apiFetch('/api/ws/file?path=' + encodeURIComponent(PROBE_SUMMARY_PATH))") &&
@@ -102,7 +104,7 @@ check('刷新接线含 loadProbeSummary 且渲染后刷新异常区',
   /async function loadProbeSummary\(\)\{[\s\S]*?renderProbeSummaryLine\(\);\s*renderExceptionZone\(\);/.test(html));
 check('异常区含探针延迟类并传入 probeSummaryRaw',
   html.includes("{ key: 'probeSummary', label: '探针延迟', tab: 'workspace', badge: 'badge--bad' }") &&
-  /bootTunnelRaw, probeSummaryRaw[,)]/.test(html));
+  /computeExceptionZone\([^)]*bootTunnelRaw, probeSummaryRaw/.test(html));
 check('未知时探针类不进异常区正常计数行',
   html.includes("!(c.key === 'probeSummary' && !z.probeSummary.known)"));
 

@@ -35,7 +35,7 @@ fs.copyFileSync(path.resolve(HERE, MODULE_SRC), moduleFile);
 // 使测试自包含、不依赖仓库布局。桩函数测试中不会被调用。
 fs.writeFileSync(path.join(tmp, "server-usage-nudge-writeback.mjs"),
   "export function runUsageNudgeWriteback() { throw new Error(\"stub: not used by this test\"); }\n" +
-  "export function writeUsageFile() { throw new Error(\"stub: not used by this test\"); }\n");
+  "export function writeUsageFile() { throw new Error(\"stub: not used by this test\"); }\n" + "export function isUsageStale(){return false}\nexport function parseUsageResetMs(){return NaN}\n");
 const mod = await import(pathToFileURL(moduleFile).href);
 
 const T0 = Date.parse("2026-12-09T00:00:00.000Z");
