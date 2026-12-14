@@ -102,14 +102,15 @@ test('散写错误提示收敛：showErrorState 多处接入，旧纯文本失�
 });
 
 test('接口非 200 也进错误态：主刷新与告警先查 r.ok 再解析', () => {
-  const refresh = html.slice(html.indexOf('async function refresh(){'), html.indexOf("document.querySelectorAll('[data-inbfilter]')"));
+  // #1227: refresh 签名已改为 refresh(force = false)（#1202 F-15 防轮询雪崩/切回前台强制刷新），规格不变：仍先查 r.ok 再解析。
+  const refresh = html.slice(html.indexOf('async function refresh('), html.indexOf("document.querySelectorAll('[data-inbfilter]')"));
   assert.match(refresh, /if \(!r\.ok\) throw new Error\('状态接口返回 ' \+ r\.status\)/);
   assert.ok(refresh.indexOf('!r.ok') < refresh.indexOf('state = await r.json()'));
   assert.match(html, /if \(!r\.ok\) throw new Error\('告警读取失败（' \+ r\.status \+ '）'\)/);
 });
 
 test('成功后清除错误态：主刷新成功清总览/看板错误槽', () => {
-  const refresh = html.slice(html.indexOf('async function refresh(){'));
+  const refresh = html.slice(html.indexOf('async function refresh(')); // #1227 同上：签名带 force 参数
   assert.match(refresh, /clearErrorState\('ov-error'\); clearErrorState\('board-error'\);/);
   const api = loadErrorFns();
   api.showErrorState('x', { title: 't', error: new Error('e') });
@@ -125,7 +126,8 @@ test('空状态与骨架屏不被误触发：模板互不串扰', () => {
   // 空状态仍走 #963 模板（看板空列/空目录），骨架仍由 finally 清除（#1033）
   assert.match(html, /emptyStateHtml\(\{ compact: true, icon: '◷', title: '暂无排队任务'/);
   assert.match(html, /function emptyStateHtml\(opts\)/);
-  assert.match(html, /finally \{ clearFirstPaintSkeleton\(\); \}/);
+  // #1227: finally 已扩为先复位 refreshInFlight 再清骨架（#1202 F-15），骨架仍在 finally 清除。
+  assert.match(html, /finally \{ refreshInFlight = false; clearFirstPaintSkeleton\(\); \}/);
   // 文件管理：错误走错误模板，空/无匹配仍走空状态
   assert.match(html, /errorStateHtml\(\{ compact: true, title: s\.title[^}]*retryKey: 'fm-list' \}\)/);
   assert.match(html, /fmStateText\('empty'\)[\s\S]{0,200}emptyStateHtml/);

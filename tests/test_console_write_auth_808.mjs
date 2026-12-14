@@ -56,8 +56,11 @@ function skip(name, why) { skips++; console.log(`SKIP ${name} — ${why}`); }
 
 function sha256(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
 
-// 31 个写接口探测表（#1024 现行版 WRITE_ROUTES W1–W31，新增 W29 #945 message/send、W30/W31 #999 ws/delete|rename）（#781 §5 P1–P24 的入参与文案；W7/W8/W10/W11 见 §5 未探测说明）。
-// expectValid：带正确令牌时的业务结果（24 个为业务校验 400/404，4 个走到业务 200）。
+// 34 个写接口探测表（WRITE_ROUTES W1–W34：W29 #945 message/send、W30/W31 #999 ws/delete|rename、
+// W32 #998 terminal/run、W33/W34 #1194 F-03 回收站 restore/彻底清除并入写鉴权）（#781 §5 入参与文案）。
+// #1227 改断言理由：规格变了（审计整改 Phase0）。W32 终端默认禁用（#1193 F-01：须 TERMINAL_ENABLED
+// 显式开启且鉴权 on，本测未开启）带正确令牌亦 403 terminal disabled；W33/W34 空 path 业务校验 400 bad path。
+// expectValid：带正确令牌时的业务结果（30 个为业务校验 400/403/404，4 个走到业务 200）。
 const WRITE_PROBES = [
   { id: "W1", method: "POST", path: "/api/review", body: {}, exp: [400, "need id and decision approved|rejected"] },
   { id: "W2", method: "POST", path: "/api/review/bulk", body: {}, exp: [400, "need ids (1-50) and decision approved|rejected"] },
@@ -90,7 +93,9 @@ const WRITE_PROBES = [
   { id: "W29", method: "POST", path: "/api/message/send", body: {}, exp: [400, "need recipient"] },
   { id: "W30", method: "POST", path: "/api/ws/delete", body: {}, exp: [400, "bad path"] },
   { id: "W31", method: "POST", path: "/api/ws/rename", body: {}, exp: [400, "bad new name"] },
-  { id: "W32", method: "POST", path: "/api/terminal/run", body: {}, exp: [400, "命令为空"] }, // #998 终端，现行 WRITE_ROUTES 第 32 条
+  { id: "W32", method: "POST", path: "/api/terminal/run", body: {}, exp: [403, "terminal disabled"] }, // #998 终端；#1193 F-01 默认禁用，未显式开启一律 403 不执行
+  { id: "W33", method: "POST", path: "/api/ws/trash/restore", body: {}, exp: [400, "bad path"] }, // #1194 F-03 并入写鉴权
+  { id: "W34", method: "DELETE", path: "/api/ws/trash", body: null, exp: [400, "bad path"] }, // #1194 F-03 并入写鉴权
 ];
 const READ_PATHS = ["/", "/api/state", "/api/review", "/api/gate", "/api/tasks", "/api/ws",
   "/api/audit", "/api/alerts", "/api/alerts/silence", "/api/member?name=worker-01", "/api/profiles",
@@ -128,7 +133,7 @@ function serverEnv(dir, port, mode) {
     CONSOLE_WRITE_TOKEN_FILE: path.join(dir, "console-write-token.sha256"),
     CONSOLE_WRITE_AUTH: mode,
     // #1024：现行版 #904 写尝试限速（60 秒 10 次）在鉴权前判定；本测连发
-    // 31+ 次只验鉴权，抬高上限（限速本身由 test_console_rate_limit_904 覆盖）。
+    // 34+ 次只验鉴权，抬高上限（限速本身由 test_console_rate_limit_904 覆盖）。
     CONSOLE_RATE_LIMIT_MAX: "100000" };
 }
 async function startServer(dir, port, mode) {
@@ -188,7 +193,7 @@ function snapshotDiff(a, b) {
 const serverSrc = fs.readFileSync(SERVER_FILE, "utf8");
 const runDir = makeRunDir(serverSrc, "0".repeat(64)); // 占位摘要，单元检查不依赖它
 const unit = await import(path.join(runDir, "server.mjs"));
-check("U1 isConsoleWriteRoute 覆盖全部 32 个写接口",
+check("U1 isConsoleWriteRoute 覆盖全部 34 个写接口（W1–W34，含 #1194 F-03 回收站两条）",
   WRITE_PROBES.every((p) => unit.isConsoleWriteRoute(p.method, p.path.split("?")[0]))
   && unit.WRITE_ROUTES.length === WRITE_PROBES.length,
   `WRITE_ROUTES=${unit.WRITE_ROUTES.length}`);
@@ -209,8 +214,13 @@ check("U2 isConsoleWriteRoute 排除读接口与非路由",
     && !unit.writeTokenMatches("unit-test-token", "zz")
     && !unit.writeTokenMatches("unit-test-token", null));
 }
-check("U4 写接口只一处 ACAO 设置（读接口保留 *，写接口与预检不带）",
-  (serverSrc.match(/setHeader\("Access-Control-Allow-Origin", "\*"\)/g) || []).length === 1);
+// #1227 改断言理由：规格变了。#1194 F-03 移除读接口无条件 ACAO:*（任意外站可跨域
+// 窃取全量读数据），改为 CONSOLE_CORS_ORIGIN 白名单精确命中 Origin 才回该值；
+// 写接口与写路径 OPTIONS 预检永不带。断言随之收紧：通配 * 一处不许有。
+check("U4 无通配 ACAO（读接口亦无 *，仅白名单精确命中才回，写接口与预检不带）",
+  (serverSrc.match(/setHeader\("Access-Control-Allow-Origin", "\*"\)/g) || []).length === 0
+  && serverSrc.includes('res.setHeader("Access-Control-Allow-Origin", allowedCorsOrigin)')
+  && serverSrc.includes("req.headers.origin === allowedCorsOrigin"));
 check("U5 临时运行目录 server.mjs 与交付物字节一致",
   sha256(fs.readFileSync(path.join(runDir, "server.mjs"))) === sha256(serverSrc));
 
@@ -221,7 +231,7 @@ const dirOn = makeRunDir(serverSrc, tokenDigest);
 let srv = await startServer(dirOn, 18381, "on");
 const base = srv.base;
 try {
-  // T1：31 个写接口无令牌均为 401，且无业务副作用
+  // T1：34 个写接口无令牌均为 401，且无业务副作用
   const auditBefore = readAudit(dirOn);
   const snapBefore = snapshotBusiness(dirOn);
   const noTokenRes = [];
@@ -230,19 +240,19 @@ try {
     noTokenRes.push({ id: p.id, status: r.status, text: r.text, acao: r.acao });
   }
   const all401 = noTokenRes.every((r) => r.status === 401 && r.text === '{"error":"unauthorized"}' && r.acao === null);
-  check("T1 31 个写接口无令牌均为 401 {\"error\":\"unauthorized\"} 且无 ACAO 头",
+  check("T1 34 个写接口无令牌均为 401 {\"error\":\"unauthorized\"} 且无 ACAO 头",
     all401, noTokenRes.filter((r) => !(r.status === 401 && r.text === '{"error":"unauthorized"}' && r.acao === null)).map((r) => r.id).join(","));
   const auditAfter = readAudit(dirOn);
   const snapAfter = snapshotBusiness(dirOn);
   const newNonAuth = auditAfter.slice(auditBefore.length).filter((e) => !String(e.action).startsWith("auth."));
-  check("T1 无写副作用：业务文件不变、审计无新增业务条目、31 条 auth.denied",
+  check("T1 无写副作用：业务文件不变、审计无新增业务条目、34 条 auth.denied",
     snapshotDiff(snapBefore, snapAfter).length === 0 && newNonAuth.length === 0
     && countAction(auditAfter, "auth.denied") - countAction(auditBefore, "auth.denied") === WRITE_PROBES.length,
     `diff=${snapshotDiff(snapBefore, snapAfter).join(",")} nonAuth=${newNonAuth.map((e) => e.action).join(",")} deniedDelta=${countAction(auditAfter, "auth.denied") - countAction(auditBefore, "auth.denied")}`);
   check("T1 审计 auth.denied 不含令牌值",
     auditAfter.slice(auditBefore.length).every((e) => !JSON.stringify(e).includes(token)));
 
-  // T2：带正确令牌走业务校验（24 个 400/404 文案与 #781 §5 一致；W7/W8/W10/W11 到业务 200）
+  // T2：带正确令牌走业务校验（30 个 400/403/404；W7/W8/W10/W11 到业务 200）
   const toggleBefore = (await req(base, "GET", "/api/auto-reassign")).text;
   const enabledBefore = JSON.parse(toggleBefore).enabled;
   const validRes = [];
@@ -259,7 +269,7 @@ try {
       if (r.status !== p.exp[0] || err !== p.exp[1]) { t2ok = false; t2bad.push(`${p.id}=${r.status}:${err}`); }
     }
   }
-  check("T2 带正确令牌 31 个写接口走到业务（27 个 400/404 文案与 #781 §5 一致，W7/W8/W10/W11 为 200）",
+  check("T2 带正确令牌 34 个写接口走到业务（30 个 400/403/404，W7/W8/W10/W11 为 200）",
     t2ok, t2bad.join(", "));
   const toggleAfter = JSON.parse((await req(base, "GET", "/api/auto-reassign")).text).enabled;
   check("T2 W7 空 body 翻转开关（鉴权通过后业务生效）", toggleAfter === !enabledBefore,
@@ -275,7 +285,7 @@ try {
     const r = await req(base, p.method, p.path, { token: "definitely-wrong-token", body: p.body ?? undefined });
     if (r.status !== noTokenRes[i].status || r.text !== noTokenRes[i].text) { t3ok = false; t3bad.push(p.id); }
   }
-  check("T3 错误令牌与无令牌返回完全一致（31 个状态码与正文相同）", t3ok, t3bad.join(", "));
+  check("T3 错误令牌与无令牌返回完全一致（34 个状态码与正文相同）", t3ok, t3bad.join(", "));
 
   // T4：读接口抽查 16 个无令牌均为 200
   const readRes = [];
@@ -283,13 +293,14 @@ try {
   check("T4 读接口抽查 16 个无令牌均为 200",
     readRes.every((r) => r.status === 200), readRes.filter((r) => r.status !== 200).map((r) => `${r.p}=${r.status}`).join(", "));
 
-  // T5：CORS——写接口响应无 ACAO:*，读接口保留 *
+  // T5：CORS——#1194 F-03 起写接口与读接口默认均无 ACAO（通配 * 已移除，
+  // 仅 CONSOLE_CORS_ORIGIN 白名单精确命中才回；本测未配白名单）。
   const write400 = await req(base, "POST", "/api/review", { token, body: {} });
   const opt = await fetch(base + "/api/review", { method: "OPTIONS", signal: AbortSignal.timeout(10000) });
-  check("T5 写接口响应无 Access-Control-Allow-Origin（401/400/OPTIONS 预检均无），读接口保留 *",
+  check("T5 写/读接口默认均无 Access-Control-Allow-Origin（401/400/OPTIONS/读均无通配 *）",
     write400.acao === null && opt.headers.get("access-control-allow-origin") === null
-    && readRes.every((r) => r.acao === "*"),
-    `write400=${write400.acao} options=${opt.headers.get("access-control-allow-origin")}`);
+    && readRes.every((r) => r.acao === null),
+    `write400=${write400.acao} options=${opt.headers.get("access-control-allow-origin")} readAcao=${readRes.map((r) => r.acao).join(",")}`);
 
   // T6：GET /api/alerts/silence 纯读（#788 已修，核对确认）
   const silFile = path.join(dirOn, "alerts-silence.json");
@@ -352,7 +363,7 @@ try {
         if (r.status !== p.exp[0] || err !== p.exp[1]) { ok = false; bad.push(`${p.id}=${r.status}:${err}`); }
       }
     }
-    check("T7 影子模式：31 个写接口无令牌均不拒绝、走到业务（0 个 401）", ok && shadowRes.every((r) => r.status !== 401), bad.join(", "));
+    check("T7 影子模式：34 个写接口无令牌均不拒绝、走到业务（0 个 401；W32 终端 shadow 下仍 403 禁用）", ok && shadowRes.every((r) => r.status !== 401), bad.join(", "));
     // 三种令牌状态各记一条 auth.shadow
     await req(srvShadow.base, "POST", "/api/review", { token, body: {} });
     await req(srvShadow.base, "POST", "/api/review", { token: "wrong-token", body: {} });
@@ -361,7 +372,7 @@ try {
     const added = auditAfter.slice(auditBefore.length);
     const shadowCount = countAction(added, "auth.shadow");
     const states = ["收到有效令牌", "收到错误令牌", "未收到令牌"].every((s) => added.some((e) => e.action === "auth.shadow" && String(e.detail).includes(s)));
-    check("T7 影子模式审计：31+3 条 auth.shadow，覆盖收到/缺失/错误三种状态",
+    check("T7 影子模式审计：34+3 条 auth.shadow，覆盖收到/缺失/错误三种状态",
       shadowCount === WRITE_PROBES.length + 3 && states, `shadowCount=${shadowCount} states=${states}`);
     check("T7 影子模式审计不含令牌值", added.every((e) => !JSON.stringify(e).includes(token)));
   } finally {

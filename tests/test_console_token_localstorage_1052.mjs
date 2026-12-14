@@ -1,6 +1,7 @@
 // Task #1052: console write token remembered by the browser (localStorage).
 // Spec-driven: store on entry, read back on load, manual clear via lock,
-// wrong token (401/403) cleared + re-prompt once, no retry loop.
+// wrong token (401 only, #1202 F-16) cleared + re-prompt once, no retry loop;
+// business 403 keeps the token, no prompt, no retry (#1227 spec update).
 // Run: node --test tests/test_console_token_localstorage_1052.mjs
 // CONSOLE_HTML env can point at another build (e.g. the v152 baseline,
 // which must FAIL these new-behaviour cases).
@@ -125,7 +126,7 @@ test('manual clear: lock button wipes localStorage, next write prompts again', a
   assert.equal(p.store.get(KEY), 'tok-again');
 });
 
-for (const status of [401, 403]) {
+for (const status of [401]) { // #1227: 403 不再按错令牌处理，见下方负面用例
   test(`wrong token ${status}: stored token cleared, re-prompt, new token retried once and kept`, async () => {
     const p = loadPage({ stored: 'tok-wrong', fetchPlan: [status, 200] });
     const pending = p.write();
@@ -152,6 +153,37 @@ for (const status of [401, 403]) {
     assert.equal(p.modalShown(), false, 'no prompt loop');
   });
 }
+
+// #1227 改断言理由：规格变了。#1202 F-16 起只有 401 是令牌错误（清令牌+弹框
+// 重输一次）；业务 403（如 terminal disabled / purge disabled / 跨站拒绝）
+// 不清令牌、不弹框、不重试。旧 403 两项按此新规格改写为负面用例，强度不降：
+// 令牌必须保留、不得弹框、单次写只发一发请求，后续写仍用同一令牌。
+test('business 403: stored token kept, no prompt, no retry, next write reuses token', async () => {
+  const p = loadPage({ stored: 'tok-good', fetchPlan: [403, 200] });
+  const r = await p.settle(p.write());
+  assert.ok(r, 'write settles without a prompt');
+  assert.equal(r.status, 403, 'original 403 response returned as-is');
+  assert.equal(p.calls.length, 1, 'no retry on 403');
+  assert.equal(p.store.get(KEY), 'tok-good', 'token kept in localStorage on 403');
+  assert.equal(p.api.isAuthed(), true, 'still authed after 403');
+  assert.equal(p.modalShown(), false, 'no prompt on 403');
+  const r2 = await p.settle(p.write());
+  assert.equal(r2 && r2.status, 200);
+  assert.deepEqual(p.calls.map(c => c.token), ['tok-good', 'tok-good'],
+    'next write reuses the same kept token');
+});
+
+test('business 403 twice: token still kept, one request per write, no prompt loop', async () => {
+  const p = loadPage({ stored: 'tok-good', fetchPlan: [403, 403] });
+  const r1 = await p.settle(p.write());
+  const r2 = await p.settle(p.write());
+  assert.equal(r1 && r1.status, 403);
+  assert.equal(r2 && r2.status, 403);
+  assert.equal(p.calls.length, 2, 'exactly one request per write, no retry loop');
+  assert.equal(p.store.get(KEY), 'tok-good', 'token kept after repeated 403');
+  assert.equal(p.api.isAuthed(), true);
+  assert.equal(p.modalShown(), false, 'no prompt loop');
+});
 
 test('cancel on re-prompt after 401: old token stays cleared, original response returned', async () => {
   const p = loadPage({ stored: 'tok-wrong', fetchPlan: [401] });

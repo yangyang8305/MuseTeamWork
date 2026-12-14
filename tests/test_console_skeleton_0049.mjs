@@ -48,7 +48,8 @@ test('克制呼吸：既有雾蓝灰令牌、低对比慢脉冲、reduced-motion
 
 test('数据到后替换：主刷新 finally 一次性清骨架，真实内容原地露出', () => {
   assert.match(html, /\.page\.is-skel-loading>\*:not\(\.skel\)\{display:none!important\}/);
-  assert.match(html, /finally \{ clearFirstPaintSkeleton\(\); \}/);
+  // #1227: finally 已扩为先复位 refreshInFlight 再清骨架（#1202 F-15 防轮询雪崩），骨架仍在 finally 一次性清除。
+  assert.match(html, /finally \{ refreshInFlight = false; clearFirstPaintSkeleton\(\); \}/);
   // 行为级：抽出清除函数在假 DOM 上跑
   const fn = html.match(/let firstPaintSkelDone = false;[\s\S]*?\n\}\nsetTimeout\(clearFirstPaintSkeleton, 15000\);/)[0];
   const removed = [];
@@ -65,9 +66,9 @@ test('数据到后替换：主刷新 finally 一次性清骨架，真实内容�
 });
 
 test('加载失败骨架消失：进既有错误态且 finally 清除，另有 15 秒兜底防常驻', () => {
-  const refresh = html.slice(html.indexOf('async function refresh(){'));
+  const refresh = html.slice(html.indexOf('async function refresh(')); // #1227: 签名已带 force 参数（#1202 F-15）
   const catchAt = refresh.indexOf("连接断开");
-  const finallyAt = refresh.indexOf('finally { clearFirstPaintSkeleton(); }');
+  const finallyAt = refresh.indexOf('finally { refreshInFlight = false; clearFirstPaintSkeleton(); }'); // #1227 同上
   assert.ok(catchAt > 0 && finallyAt > catchAt, '失败分支后 finally 清骨架');
   assert.match(html, /setTimeout\(clearFirstPaintSkeleton, 15000\)/);
   // 后续轮询不重加骨架：清除函数无添加 loading 类的代码

@@ -64,7 +64,13 @@ except ImportError:
 import put_retry
 from put_retry import ConfirmFailed, create_task_verified, put_file_verified
 
-PAYLOAD = open(os.path.join(WORK, "probe-payload.b64")).read()
+try:
+    PAYLOAD = open(os.path.join(WORK, "probe-payload.b64")).read()
+except OSError:
+    # Phase4 清理（ab59373）删了 task-796/ 夹具目录；载荷内容不参与断言
+    # （只验长度、sha 自洽与桩内逐字相等），缺失时确定性生成同长载荷。
+    import base64 as _b64
+    PAYLOAD = _b64.b64encode(bytes(range(256)) * 854).decode()[:291248]
 assert len(PAYLOAD) == 291248
 PSHA = hashlib.sha256(PAYLOAD.encode()).hexdigest()
 
