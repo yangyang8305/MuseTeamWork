@@ -69,6 +69,7 @@
 - `audit_sensitive_scan.py`：审计与日志文本的敏感值扫描，报告只含脱敏摘要。
 - `docs/audit-sensitive-scan.md`：敏感值扫描的类别、退出码与报告读法。
 - `key_perms_check.py`：本机凭证文件权限检查，确认权限收紧到位。
+- `docs/credential-perm-scan.md`：凭证权限巡检 credential/code 两类判定、退出码 0/2/3、--json 字段与真命中处置速查；与本索引互链。
 
 ## 故障速查表
 

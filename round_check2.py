@@ -28,8 +28,13 @@
 其后追加一行 p95 回归判定（复用同目录 probe_p95_regression 的判定口径：
 近 24h vs 前 24h；无 regression 写明三服务 ok/insufficient，有 regression
 指明服务与涨幅；判定模块缺失或历史不可读时写 unknown，--no-probe-history
-时写 skipped）。回归判定只报行，不改十项判定与退出码；--json 同步带
-probe_p95_regression 字段（含 status/regression/services/line）。
+时写 skipped）。其后另追加一行 jitter 回归判定（任务 #1157：同窗口
+近 24h vs 前 24h，jitter=p95-median 与 24h 汇总行同口径，涨幅严格超
+50% 且绝对涨幅严格超 100ms 判 regression 并指明服务与涨幅，样本不足
+insufficient，模块缺失/历史不可读 unknown，--no-probe-history skipped）。
+回归判定只报行，不改十项判定与退出码；--json 同步带
+probe_p95_regression 与 probe_jitter_regression 字段
+（含 status/regression/services/line）。
 落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
 供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
 $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
@@ -1145,6 +1150,150 @@ def probe_p95_regression_line(path=None, now=None, skipped=False,
         path=path, now=now, skipped=skipped, module=module)["line"]
 
 
+# ---------------------------------------------------------------------------
+# jitter 回归判定行（任务 #1157）：与 p95 回归判定同窗口（近 24h vs
+# 前 24h，窗口划分与样本下限复用 probe_p95_regression 的 load_history/
+# p95/MIN_SAMPLES 与阈值 REGRESSION_PCT/REGRESSION_DELTA_MS），
+# jitter = p95 - median（type-7 线性插值，与 24h 汇总行口径一致），
+# 仅 ok=true 样本计入。涨幅严格超 50% 且绝对涨幅严格超 100ms 判
+# regression（前窗 jitter 为 0 时绝对涨幅超 100ms 即判，pct 记 null）；
+# 任一窗口 ok 样本 <5 标 insufficient。只报行：不改十项判定与退出码，
+# 模块缺失/历史不可读写 unknown，--no-probe-history 写 skipped。
+# ---------------------------------------------------------------------------
+_JITTER_REGRESSION_PREFIX = "probe jitter regression 24h vs prev 24h"
+
+
+def _jitter_regression_unknown(reason):
+    return {"status": "unknown", "regression": None, "services": [],
+            "reason": reason,
+            "line": f"{_JITTER_REGRESSION_PREFIX}: unknown ({reason})"}
+
+
+def _percentile(values, pct):
+    """type-7 线性插值分位；values 非空。"""
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    rank = pct / 100.0 * (len(ordered) - 1)
+    lo, hi = math.floor(rank), math.ceil(rank)
+    if lo == hi:
+        return float(ordered[int(rank)])
+    frac = rank - lo
+    return ordered[lo] * (1 - frac) + ordered[hi] * frac
+
+
+def _jitter_window(rows, service, start, end, module, min_samples):
+    mine = [r for r in rows if r[1] == service and start < r[0] <= end]
+    ok_ms = [r[2] for r in mine if r[3]]
+    entry = {"count": len(mine), "ok_count": len(ok_ms),
+             "median_ms": None, "p95_ms": None, "jitter_ms": None}
+    raw = None
+    if len(ok_ms) >= min_samples:
+        median = _percentile(ok_ms, 50)
+        p95 = module.p95(ok_ms)
+        raw = p95 - median
+        entry.update(median_ms=round(median, 1), p95_ms=round(p95, 1),
+                     jitter_ms=round(raw, 1))
+    return entry, raw
+
+
+def probe_jitter_regression_status(path=None, now=None, skipped=False,
+                                   module=_MODULE_UNSET):
+    """返回 jitter 回归判定 dict：status/regression/services/line。
+
+    status 口径与 probe_p95_regression_status 一致：regression / ok /
+    insufficient（三服务均样本不足）/ unknown（模块缺失或历史不可读，
+    regression=None）/ skipped（--no-probe-history，regression=None）。
+    services 恒按 PROBE_SERVICES 顺序列三服务，每件含 recent/previous
+    窗口（count/ok_count/median_ms/p95_ms/jitter_ms）与
+    delta_ms/pct_change。永不抛异常。module 仅供测试注入。
+    """
+    if skipped:
+        return {"status": "skipped", "regression": None, "services": [],
+                "reason": "--no-probe-history",
+                "line": f"{_JITTER_REGRESSION_PREFIX}: "
+                        "skipped (--no-probe-history)"}
+    if module is _MODULE_UNSET:
+        module = _load_p95_regression_module()
+    if module is None:
+        return _jitter_regression_unknown(
+            "probe_p95_regression module unavailable")
+    path = path or probe_history_path()
+    now = now or datetime.now(timezone.utc)
+    try:
+        rows, _bad = module.load_history(path)
+    except OSError as e:
+        return _jitter_regression_unknown(
+            f"history unreadable: {type(e).__name__}")
+    except Exception as e:
+        return _jitter_regression_unknown(
+            f"regression check failed: {type(e).__name__}")
+    try:
+        min_samples = int(getattr(module, "MIN_SAMPLES", 5))
+        pct_threshold = float(getattr(module, "REGRESSION_PCT", 50.0))
+        delta_threshold = float(
+            getattr(module, "REGRESSION_DELTA_MS", 100.0))
+        recent_start = now - timedelta(hours=24)
+        previous_start = now - timedelta(hours=48)
+        services = []
+        for name in PROBE_SERVICES:
+            recent, recent_jitter = _jitter_window(
+                rows, name, recent_start, now, module, min_samples)
+            previous, previous_jitter = _jitter_window(
+                rows, name, previous_start, recent_start,
+                module, min_samples)
+            entry = {"service": name, "status": "insufficient",
+                     "recent": recent, "previous": previous,
+                     "delta_ms": None, "pct_change": None}
+            if recent_jitter is not None and previous_jitter is not None:
+                delta = recent_jitter - previous_jitter
+                entry["delta_ms"] = round(delta, 1)
+                if previous_jitter > 0:
+                    pct = delta / previous_jitter * 100.0
+                    entry["pct_change"] = round(pct, 1)
+                    over_pct = pct > pct_threshold
+                else:
+                    over_pct = delta > 0
+                entry["status"] = (
+                    "regression"
+                    if over_pct and delta > delta_threshold else "ok")
+            services.append(entry)
+    except Exception as e:
+        return _jitter_regression_unknown(
+            f"regression check failed: {type(e).__name__}")
+    regressed = [s for s in services if s["status"] == "regression"]
+    if regressed:
+        status = "regression"
+    elif all(s["status"] == "insufficient" for s in services):
+        status = "insufficient"
+    else:
+        status = "ok"
+    parts = []
+    for s in services:
+        if s["status"] == "regression":
+            pct = (f"{s['pct_change']:+.1f}%"
+                   if s["pct_change"] is not None else "pct=n/a")
+            delta = (f"{s['delta_ms']:+.1f}ms"
+                     if s["delta_ms"] is not None else "delta=n/a")
+            parts.append(
+                f"{s['service']}=regression {pct} ({delta}, jitter "
+                f"{s['previous']['jitter_ms']:.1f}->"
+                f"{s['recent']['jitter_ms']:.1f}ms)")
+        else:
+            parts.append(f"{s['service']}={s['status']}")
+    return {"status": status, "regression": bool(regressed),
+            "services": services,
+            "line": f"{_JITTER_REGRESSION_PREFIX}: {status} "
+                    + " ".join(parts)}
+
+
+def probe_jitter_regression_line(path=None, now=None, skipped=False,
+                                 module=_MODULE_UNSET):
+    """一行 jitter 回归判定文本（probe_jitter_regression_status 的 line）。"""
+    return probe_jitter_regression_status(
+        path=path, now=now, skipped=skipped, module=module)["line"]
+
+
 def record_probe_history(results, path=None, now=None):
     """落账并生成汇总行。返回 (落账成功, 汇总行)；永不抛异常。"""
     path = path or probe_history_path()
@@ -1350,6 +1499,7 @@ def main(argv):
     if args.no_probe_history:
         probe_summary_line = "probe-summary: skipped (--no-probe-history)"
         p95_regression = probe_p95_regression_status(skipped=True)
+        jitter_regression = probe_jitter_regression_status(skipped=True)
     else:
         probe_now = datetime.now(timezone.utc)
         probe_appended, probe_line = record_probe_history(
@@ -1357,6 +1507,7 @@ def main(argv):
         # 回归判定在落账后读同一历史文件（与汇总行同一时刻口径）；
         # 只报行，不参与 passed/退出码计算。
         p95_regression = probe_p95_regression_status(now=probe_now)
+        jitter_regression = probe_jitter_regression_status(now=probe_now)
         if args.no_probe_summary:
             probe_summary_line = "probe-summary: skipped (--no-probe-summary)"
         elif not probe_appended:
@@ -1374,6 +1525,7 @@ def main(argv):
               "probe_history_appended": probe_appended,
               "probe_history_summary": probe_line,
               "probe_p95_regression": p95_regression,
+              "probe_jitter_regression": jitter_regression,
               "probe_summary": probe_summary_line}
 
     if args.json:
@@ -1389,6 +1541,7 @@ def main(argv):
         if probe_line:
             print(probe_line)
         print(p95_regression["line"])
+        print(jitter_regression["line"])
         if probe_summary_line:
             print(probe_summary_line)
     return EXIT_PASS if passed == len(results) else EXIT_FAIL

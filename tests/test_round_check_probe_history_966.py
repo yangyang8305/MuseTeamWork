@@ -143,9 +143,10 @@ class ProbeHistory966(unittest.TestCase):
         rows, bad = phs.load_history(self.path)
         self.assertEqual((len(rows), bad), (3, 0))
         lines = out.strip().splitlines()
-        # #1141 起汇总行后追加 p95 回归判定行，汇总行在末三行内
-        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-3:]), lines[-3:])
-        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-3:]), lines[-3:])
+        # #1141/#1157 起汇总行后追加 p95 与 jitter 回归判定行，汇总行在末四行内
+        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-4:]), lines[-4:])
+        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-4:]), lines[-4:])
+        self.assertTrue(any("probe jitter regression" in ln for ln in lines[-4:]), lines[-4:])
 
     def test_07_append_failure_keeps_exit_code(self):
         # 路径指向目录 -> append 必失败，退出码仍为十项结果（0）
