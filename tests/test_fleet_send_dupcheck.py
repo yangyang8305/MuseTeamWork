@@ -9,6 +9,9 @@ bus_create_task（经 mcp）与三道守门；另加三项回归：用量守门 
 任务 #556：用量守门改线（80% 只告警，95% 才停派）——TestUsageGuard
 直接测真的 usage_guard：79%/80%/94% 放行、95%/96% 拦截、pause_at_pct
 缺失缺省 95、用量文件缺失/无记录时跳过守门。
+任务 #1218：守门改读现网台账、本地仅回落后，TestUsageGuard 经
+fetch_live 注入台账来源（默认注入“现网不可达”走本地夹具），不再依赖
+现网真实用量；另加现网不可达回落拦截与注入台账恰 95 边界两件。
 任务 #598：v590 的 main() 在 --deliverables 时做主题查重（#571），
 经 list_recent_tasks 调 bus_list_tasks——两处 _fake_mcp 补该桩；
 main() 层测试把 FLEET_TRANSCRIPT_FILE 指到临时文件，打桩派发
@@ -283,8 +286,14 @@ class TestMainDupCheck(unittest.TestCase):
 
 
 class TestUsageGuard(unittest.TestCase):
-    """真的 usage_guard（任务 #556 改线后）：读临时 usage.json，
-    停派线取 pause_at_pct（缺省 95），80% 只告警、不拦派活。"""
+    """真的 usage_guard（任务 #556 改线后）：经 fetch_live 注入台账来源，
+    默认注入“现网不可达”后读临时 usage.json 回落夹具（任务 #1218，
+    不依赖现网真实用量），停派线取 pause_at_pct（缺省 95），
+    80% 只告警、不拦派活。"""
+
+    @staticmethod
+    def _live_unreachable():
+        raise OSError("FAKE live ledger unreachable")
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -308,7 +317,8 @@ class TestUsageGuard(unittest.TestCase):
 
     def _guard(self, pct, **kw):
         self._write_usage([("worker-01", pct)], **kw)
-        return fleet_send.usage_guard("worker-01")
+        return fleet_send.usage_guard(
+            "worker-01", fetch_live=self._live_unreachable)
 
     def test_79_pct_allowed(self):
         blocked, info = self._guard(79)
@@ -348,15 +358,52 @@ class TestUsageGuard(unittest.TestCase):
 
     def test_missing_file_skips_guard(self):
         fleet_send.USAGE_FILE = str(self.root / "no-such-usage.json")
-        blocked, info = fleet_send.usage_guard("worker-01")
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=self._live_unreachable)
         self.assertFalse(blocked, info)
         self.assertIn("warning", info)
 
     def test_no_record_skips_guard(self):
         self._write_usage([("worker-02", 99)])
-        blocked, info = fleet_send.usage_guard("worker-01")
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=self._live_unreachable)
         self.assertFalse(blocked, info)
         self.assertIn("warning", info)
+
+    def test_live_unreachable_falls_back_to_local_95_blocked(self):
+        # 任务 #1218 新增：现网不可达时回落本地台账，本地 95% 必须拦截；
+        # 同一回落路径下 94% 放行，证明不是“不可达就一律拦”。
+        self._write_usage([("worker-01", 95)])
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=self._live_unreachable)
+        self.assertTrue(blocked, info)
+        self.assertEqual(info["week_pct"], 95)
+        self.assertEqual(info["pause_at_pct"], 95)
+        self._write_usage([("worker-01", 94)])
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=self._live_unreachable)
+        self.assertFalse(blocked, info)
+        self.assertEqual(info["week_pct"], 94)
+
+    def test_injected_live_ledger_exactly_95_blocked(self):
+        # 任务 #1218 新增：注入台账恰等于 95 边界必须拦截（>= 停派线），
+        # 且注入值盖过本地夹具的 8%；注入 94 时放行，边界两侧都钉住。
+        self._write_usage([("worker-01", 8)])
+        history = [
+            {"member": "worker-01", "week_pct": 8, "asof": "FAKE-old"},
+            {"member": "worker-01", "week_pct": 95, "asof": "FAKE-new"},
+        ]
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=lambda: history)
+        self.assertTrue(blocked, info)
+        self.assertEqual(info["week_pct"], 95)
+        self.assertEqual(info["pause_at_pct"], 95)
+        history[-1] = {"member": "worker-01", "week_pct": 94,
+                       "asof": "FAKE-new"}
+        blocked, info = fleet_send.usage_guard(
+            "worker-01", fetch_live=lambda: history)
+        self.assertFalse(blocked, info)
+        self.assertEqual(info["week_pct"], 94)
 
 
 class TestMainTitleStillWorks(unittest.TestCase):

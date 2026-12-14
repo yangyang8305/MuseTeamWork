@@ -262,17 +262,25 @@ USAGE_FILE = os.environ.get("FLEET_USAGE_FILE",
 CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
 
 
-def usage_guard(assignee):
+def _fetch_live_usage_history():
+    """现网台账原始 history 列表。单独抽出供 usage_guard 注入替换，
+    测试注入假来源后不再依赖现网真实用量（任务 #1218）。"""
+    with OPENER.open(CONSOLE + "/api/usage/history", timeout=10) as r:
+        return json.load(r)
+
+
+def usage_guard(assignee, fetch_live=None):
     """用量强制：成员本周用量到停派线就停派。返回 (blocked, info)。
     任务 #556：停派线取 usage.json 的 pause_at_pct（缺省 95）；80% 的
-    alert_at_pct 只告警（告警逻辑不在此），不再拦派活。"""
+    alert_at_pct 只告警（告警逻辑不在此），不再拦派活。
+    fetch_live 可注入台账来源（返回 history 列表，抛异常视为现网不可达）；
+    默认 None 走现网，生产调用不传、行为与注入前一致（任务 #1218）。"""
     # 一份数据一个家：守门读现网台账（/api/usage/history 最新自报），
     # 本地 console/usage.json 只是离线兜底，不再当真源（2026-12-14 修）。
     u = None
     try:
-        opener = OPENER
-        with opener.open(CONSOLE + "/api/usage/history", timeout=10) as r:
-            hist = json.load(r)
+        hist = (fetch_live if fetch_live is not None
+                else _fetch_live_usage_history)()
         latest = {}
         for h in hist:
             if isinstance(h, dict) and h.get("member"):
