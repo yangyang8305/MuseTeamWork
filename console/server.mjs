@@ -7362,10 +7362,18 @@ const handleConsoleRequest = (req, res) => {
     return;
   }
   if (url.pathname === "/api/tasks") {
-    const d = readData();
-    res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(searchTasks(d,
-      url.searchParams.get("agent") || "", url.searchParams.get("q") || "")));
+    // 任务 #1268：与 /api/state、/api/review 同走 readDataLive 实时分支，
+    // 原 readData() 只读压实快照导致看板计数滞后（#1265 实测差 2 不收敛）。
+    const agent = url.searchParams.get("agent") || "";
+    const q = url.searchParams.get("q") || "";
+    readDataLive().then((d) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(searchTasks(d, agent, q)));
+    }).catch(() => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(searchTasks(readData(), agent, q)));
+    });
+    return;
   }
 // 任务 #762：单任务改派核心（原 POST /api/tasks/:id/reassign 内联流程抽出，
 // 行为不变，供单任务接口与批量改派共用）。auditAction 区分单任务
