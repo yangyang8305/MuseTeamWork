@@ -143,11 +143,12 @@ class ProbeHistory966(unittest.TestCase):
         rows, bad = phs.load_history(self.path)
         self.assertEqual((len(rows), bad), (3, 0))
         lines = out.strip().splitlines()
-        # #1141/#1157/#1160 起汇总行后追加 p95、jitter 判定行与 timing 行，汇总行在末五行内
-        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-5:]), lines[-5:])
-        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-5:]), lines[-5:])
-        self.assertTrue(any("probe jitter regression" in ln for ln in lines[-5:]), lines[-5:])
-        self.assertTrue(any("round_check2 timing:" in ln for ln in lines[-5:]), lines[-5:])
+        # #1141/#1157/#1160/#1164 起汇总行后追加 p95、jitter、smoke freshness 判定行与 timing 行，汇总行在末六行内
+        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-6:]), lines[-6:])
+        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-6:]), lines[-6:])
+        self.assertTrue(any("probe jitter regression" in ln for ln in lines[-6:]), lines[-6:])
+        self.assertTrue(any("smoke freshness:" in ln for ln in lines[-6:]), lines[-6:])
+        self.assertTrue(any("round_check2 timing:" in ln for ln in lines[-6:]), lines[-6:])
 
     def test_07_append_failure_keeps_exit_code(self):
         # 路径指向目录 -> append 必失败，退出码仍为十项结果（0）

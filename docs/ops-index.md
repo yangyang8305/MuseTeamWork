@@ -6,6 +6,7 @@
 ## 1. 日常巡检 round_check2
 
 - `round_check2.py`：每轮巡检入口，先看它汇总的成员、任务、用量与告警状态。
+- `docs/round-check-ops.md`：单项耗时与冒烟新鲜度运维速查，timing 行读法（total/最慢三项）、哪项慢的成因与处置、smoke freshness 判定与退出码 0/2/3、stale/unknown 处置；与本索引互链。
 - `probe_history_stats.py`：探针历史统计，判断失败是偶发还是持续。
 - `docs/probe-history-stats.md`：探针历史统计的口径与读法。
 - `history_retention_check.py`：历史数据保留期核查，防止该留的被清、该清的积压。

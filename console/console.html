@@ -1309,6 +1309,30 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
   .back-to-top__anchors{gap:4px}
   .back-to-top__chip,.back-to-top__btn{padding:2px 8px;font-size:11px;line-height:16px;max-width:min(46vw,180px)}
 }
+
+/* #1163 共享工作区页文件表头行遮挡修复（控制台 v181 候选）：#1159 改后
+   1600 截图亲看，搜索卡下方文件表头行（根目录/共0项/上一页/下一页/
+   刷新）上半被搜索卡压住。量测 v180 同 stub 数据滚到底：1600x900
+   内容 maxScroll 仅 152px，.toolbar.filter-bar 吸顶（top:-20px、
+   z-index:6、高 73.3px）底边 133.3，表头行 .crumb 顶 124.6，
+   纵向重叠 8.7px、面积约 4509px2，三枚分页钮上沿同被压 8.7px；
+   390x844 滚到底表头行已滚出视口上方（顶 -376.1），与吸顶条
+   （高 63.3px）无重叠，但滚动途中同样会钻到吸顶条下。成因是
+   搜索条吸顶而表头行 static：滚动后表头行继续上移钻入吸顶条
+   下方，1600 时又因可滚动距离短停在半遮挡位置。此处作用域限定
+   共享工作区页、追加在样式表末尾（#1159 块之后）：表头行改为
+   sticky，top 按吸顶条高度定（桌面条高 73.3、内容上内边距 20，
+   top:55px 使表头行顶落在条底下方约 1.7px；窄屏条高 63.3、
+   上内边距 14，top:51px 同口径），z-index:5 低于搜索条 6、
+   背景用面板同色令牌 --surface-1，文件列表滚动时从表头行下
+   穿过不透字；原 margin-bottom:8px 改 padding-bottom:8px，
+   自然态总高不变、版式不跳。窄屏分页钮浮动换到第二行，
+   display:flow-root 使表头行盒高包住分页钮，背景完整覆盖。
+   只用既有令牌、无新色值，不改 JS/接口/其他页样式。 */
+[data-pane="workspace"] .crumb{position:sticky;top:55px;z-index:5;background:var(--surface-1);margin-bottom:0;padding-bottom:8px}
+@media (max-width:720px){
+  [data-pane="workspace"] .crumb{top:51px;display:flow-root}
+}
 </style>
 </head>
 <body>

@@ -40,6 +40,15 @@ round_check2 timing: total=<秒>s slowest=<项名>:<秒>s,...（最慢三项降�
 秒数三位小数；total 为十项耗时之和）；--json 同步带 timing 字段
 （total_seconds、per_check 十项 num/name/seconds、slowest 最慢三项）。
 计时只报行，不改十项判定口径、p95/jitter 行位置与退出码。
+冒烟新鲜度判定行（任务 #1164）：文本输出在 timing 行之前加一行
+smoke freshness: <ok|stale|fail|unknown> name=<name> age_hours=<小时>
+（复用 smoke_latest_freshness_check 口径：读脚本同目录 smoke-latest.json，
+--smoke-latest-file / $SMOKE_LATEST_FILE 可覆盖路径；年龄严格超
+--smoke-max-age-hours（默认 3）判 stale，verdict 非 pass 判 fail，
+文件缺失/字段坏判 unknown；--smoke-now 可注入时刻供测试）。
+只报行：unknown/stale/fail 均不改十项判定与退出码；--json 同步带
+smoke_freshness 字段（status/name/at/age_hours/verdict/max_age_hours/line，
+unknown 时另带 error）。
 落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
 供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
 $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
@@ -52,6 +61,8 @@ $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）�
                     [--bus-url http://100.126.115.63:8377]
                     [--console-url http://100.126.115.63:8380]
                     [--fleet-ws-url http://100.126.115.63:8378]
+                    [--smoke-latest-file smoke-latest.json]
+                    [--smoke-max-age-hours 3] [--smoke-now ISO8601]
 
 退出码：0 = 十项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
@@ -131,7 +142,6 @@ def read_secret(env_name, file_env, default_file):
             return f.read().strip()
     except OSError as e:
         raise CannotRun(f"读凭证失败 {path}: {e}")
-
 
 # ---------------------------------------------------------------------------
 # 传输层：真实实现用 urllib + 组网代理；测试用 FakeTransport 替换。
@@ -1415,6 +1425,141 @@ def publish_probe_summary(history_path=None, summary_path=None, now=None,
                   f"local={summary_path}"), summary
 
 
+
+# ---------------------------------------------------------------------------
+# 冒烟新鲜度判定行（任务 #1164）：复用 smoke_latest_freshness_check 口径。
+# 读 smoke-latest.json 的 at/name/verdict：年龄严格超 max_age_hours
+# （默认 3）判 stale，verdict 非 pass 判 fail（stale 优先，与原脚本
+# 一致），新鲜且 pass 判 ok；文件缺失/JSON 坏/字段缺失或坏判 unknown。
+# 只报行，永不抛异常，不改十项判定与退出码。at/now 无时区按 UTC，
+# 年龄为负（at 在未来）视为新鲜。
+# ---------------------------------------------------------------------------
+SMOKE_LATEST_DEFAULT_NAME = "smoke-latest.json"
+SMOKE_LATEST_ENV = "SMOKE_LATEST_FILE"
+SMOKE_MAX_AGE_HOURS = 3.0
+
+
+def smoke_latest_path(path=None, env=None):
+    """smoke-latest.json 路径：显式参数 > $SMOKE_LATEST_FILE > 脚本同目录。"""
+    if path:
+        return path
+    env = os.environ if env is None else env
+    override = env.get(SMOKE_LATEST_ENV)
+    if override:
+        return override
+    return os.path.join(HERE, SMOKE_LATEST_DEFAULT_NAME)
+
+
+def _parse_smoke_time(value):
+    """ISO 8601 -> aware datetime；失败返回 None（无时区按 UTC）。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _smoke_freshness_unknown(reason, name=None, at=None, verdict=None,
+                             max_age_hours=SMOKE_MAX_AGE_HOURS):
+    line = ("smoke freshness: unknown name=%s age_hours=unknown "
+            "verdict=%s max_age_hours=%s error=%s"
+            % (name or "unknown", verdict or "unknown",
+               "%g" % max_age_hours, reason))
+    return {"status": "unknown", "name": name, "at": at,
+            "age_hours": None, "verdict": verdict,
+            "max_age_hours": max_age_hours, "error": reason,
+            "line": line}
+
+
+def smoke_freshness_status(path=None, now=None,
+                           max_age_hours=SMOKE_MAX_AGE_HOURS):
+    """返回冒烟新鲜度判定 dict：status/name/at/age_hours/verdict/
+    max_age_hours/line（unknown 时另带 error）。永不抛异常。"""
+    try:
+        max_age = float(max_age_hours)
+    except (TypeError, ValueError):
+        max_age = SMOKE_MAX_AGE_HOURS
+    if now is None:
+        now_dt = datetime.now(timezone.utc)
+    elif isinstance(now, datetime):
+        now_dt = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = _parse_smoke_time(now)
+        if now_dt is None:
+            return _smoke_freshness_unknown(
+                "now is not a parseable timestamp: %r" % (now,),
+                max_age_hours=max_age)
+    file_path = smoke_latest_path(path)
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return _smoke_freshness_unknown(
+            "file not found: %s" % file_path, max_age_hours=max_age)
+    except (OSError, ValueError) as e:
+        return _smoke_freshness_unknown(
+            "cannot read/parse %s: %s" % (file_path, e),
+            max_age_hours=max_age)
+    if not isinstance(data, dict):
+        return _smoke_freshness_unknown(
+            "%s: top level is not a JSON object" % file_path,
+            max_age_hours=max_age)
+    name = data.get("name")
+    at = data.get("at")
+    verdict = data.get("verdict")
+    missing = [k for k in ("at", "name", "verdict")
+               if data.get(k) is None or data.get(k) == ""]
+    if missing:
+        return _smoke_freshness_unknown(
+            "missing field(s): %s" % ", ".join(missing),
+            name=name if isinstance(name, str) else None,
+            at=at if isinstance(at, str) else None,
+            verdict=verdict if isinstance(verdict, str) else None,
+            max_age_hours=max_age)
+    if not all(isinstance(v, str) for v in (name, at, verdict)):
+        return _smoke_freshness_unknown(
+            "field(s) not string: %s" % ", ".join(
+                k for k, v in (("name", name), ("at", at),
+                               ("verdict", verdict))
+                if not isinstance(v, str)),
+            name=name if isinstance(name, str) else None,
+            at=at if isinstance(at, str) else None,
+            verdict=verdict if isinstance(verdict, str) else None,
+            max_age_hours=max_age)
+    at_dt = _parse_smoke_time(at)
+    if at_dt is None:
+        return _smoke_freshness_unknown(
+            "at is not a parseable timestamp: %r" % (at,),
+            name=name, at=at, verdict=verdict, max_age_hours=max_age)
+    age_hours = (now_dt - at_dt).total_seconds() / 3600.0
+    if age_hours > max_age:
+        status = "stale"
+    elif verdict != "pass":
+        status = "fail"
+    else:
+        status = "ok"
+    line = ("smoke freshness: %s name=%s age_hours=%.3f at=%s "
+            "verdict=%s max_age_hours=%s"
+            % (status, name, age_hours, at, verdict, "%g" % max_age))
+    return {"status": status, "name": name, "at": at,
+            "age_hours": round(age_hours, 3), "verdict": verdict,
+            "max_age_hours": max_age, "line": line}
+
+
+def smoke_freshness_line(path=None, now=None,
+                         max_age_hours=SMOKE_MAX_AGE_HOURS):
+    """一行冒烟新鲜度判定文本（smoke_freshness_status 的 line）。"""
+    return smoke_freshness_status(
+        path=path, now=now, max_age_hours=max_age_hours)["line"]
+
+
 CHECKS = [
     ("①", "中转 headSeq 与事件", "check_bus"),
     ("②", "中转任务计数", "check_tasks"),
@@ -1501,6 +1646,14 @@ def main(argv):
                          "（缺省落账到脚本同目录 probe-history.jsonl，"
                          "或 $PROBE_HISTORY_FILE 指定路径；同时不生成"
                          "也不上传 probe-summary.json）")
+    ap.add_argument("--smoke-latest-file", default=None,
+                    help="smoke-latest.json 路径（缺省脚本同目录，"
+                         "或 $SMOKE_LATEST_FILE）")
+    ap.add_argument("--smoke-max-age-hours", type=float,
+                    default=SMOKE_MAX_AGE_HOURS,
+                    help="冒烟新鲜度阈值小时（默认 3，严格超判 stale）")
+    ap.add_argument("--smoke-now", default=None,
+                    help="注入冒烟新鲜度判定时刻（ISO 8601，供测试）")
     ap.add_argument("--no-probe-summary", action="store_true",
                     help="关闭汇总写共享工作区 probe-summary.json"
                          "（本机副本与历史文件同目录，"
@@ -1548,6 +1701,11 @@ def main(argv):
                     timeout=args.timeout)
     passed = sum(1 for r in results if r["ok"])
     timing = build_timing(results)
+    # 冒烟新鲜度只报行（任务 #1164）：在 timing 行之前打印，
+    # unknown/stale/fail 均不参与 passed/退出码计算。
+    smoke_freshness = smoke_freshness_status(
+        path=args.smoke_latest_file, now=args.smoke_now,
+        max_age_hours=args.smoke_max_age_hours)
     report = {"tool": "round_check2.py", "passed": passed,
               "total": len(results),
               "ok": passed == len(results), "checks": results,
@@ -1556,6 +1714,7 @@ def main(argv):
               "probe_p95_regression": p95_regression,
               "probe_jitter_regression": jitter_regression,
               "probe_summary": probe_summary_line,
+              "smoke_freshness": smoke_freshness,
               "timing": timing}
 
     if args.json:
@@ -1574,6 +1733,7 @@ def main(argv):
         print(jitter_regression["line"])
         if probe_summary_line:
             print(probe_summary_line)
+        print(smoke_freshness["line"])
         print(timing_line(timing))
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
 
