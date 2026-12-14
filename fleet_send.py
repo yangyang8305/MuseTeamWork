@@ -266,10 +266,27 @@ def usage_guard(assignee):
     """用量强制：成员本周用量到停派线就停派。返回 (blocked, info)。
     任务 #556：停派线取 usage.json 的 pause_at_pct（缺省 95）；80% 的
     alert_at_pct 只告警（告警逻辑不在此），不再拦派活。"""
+    # 一份数据一个家：守门读现网台账（/api/usage/history 最新自报），
+    # 本地 console/usage.json 只是离线兜底，不再当真源（2026-12-14 修）。
+    u = None
     try:
-        u = json.load(open(USAGE_FILE))
-    except Exception as ex:
-        return False, {"warning": f"usage data unreadable ({ex}), guard skipped"}
+        opener = OPENER
+        with opener.open(CONSOLE + "/api/usage/history", timeout=10) as r:
+            hist = json.load(r)
+        latest = {}
+        for h in hist:
+            if isinstance(h, dict) and h.get("member"):
+                latest[h["member"]] = h
+        u = {"pause_at_pct": 95, "members": [
+            {"name": k, "week_pct": v.get("week_pct"), "asof": v.get("asof")}
+            for k, v in latest.items()]}
+    except Exception:
+        u = None
+    if not u or not u.get("members"):
+        try:
+            u = json.load(open(USAGE_FILE))
+        except Exception as ex:
+            return False, {"warning": f"usage data unreadable ({ex}), guard skipped"}
     limit = u.get("pause_at_pct", 95)
     for m in u.get("members", []):
         if m.get("name") == assignee and isinstance(m.get("week_pct"), (int, float)):
