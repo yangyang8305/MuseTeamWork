@@ -1289,6 +1289,26 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
   #ws-cleanup-plan table.data-table,#ws-usage table.data-table{width:max-content;min-width:100%;max-width:none;table-layout:auto}
   #ws-cleanup-plan table.data-table th,#ws-cleanup-plan table.data-table td,#ws-usage table.data-table th,#ws-usage table.data-table td{width:auto;padding:8px 8px;font-size:12px;max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
 }
+
+/* #1159 窄屏浮动钮遮挡内容处理（控制台 v180 候选）：#1155 改后
+   390 截图亲看，右下浮动目录/回顶钮压在表格右缘与正文上；量测
+   v179 共享工作区页滚到底：回顶钮 64.7x30、right:16/bottom:56，
+   与最后一行重叠约 1016px2，用量页锚点芯片最多 5 枚时浮动栈
+   更高。此处作用域限定 max-width:767px、追加在样式表末尾（#1155
+   块之后）：1) 内容区留底部安全距 208px+safe-area（含总览页
+   :has 覆写同口径），滚到底最后一行完整落在浮动栈上方；
+   2) 浮动栈收敛：right:10px/bottom:48px（仍错开 bottom:16 的
+   刷新轻提示）、gap:4px，芯片与回顶钮 padding:2px 8px、
+   font-size:11px/line-height:16px、max-width:min(46vw,180px)
+   单行省略，5 芯片满栈高约 152px，栈顶距视口底约 200px，
+   安全距 208px 留 8px 余量。只用既有令牌、无新色值，不改
+   JS/接口/其他页；1600 桌面规则一字不动。 */
+@media (max-width:767px){
+  .content,.content:has(> .page[data-pane="overview"].is-active){padding-bottom:calc(208px + env(safe-area-inset-bottom))}
+  .back-to-top{right:10px;bottom:calc(48px + env(safe-area-inset-bottom));gap:4px;max-width:calc(100vw - 20px)}
+  .back-to-top__anchors{gap:4px}
+  .back-to-top__chip,.back-to-top__btn{padding:2px 8px;font-size:11px;line-height:16px;max-width:min(46vw,180px)}
+}
 </style>
 </head>
 <body>

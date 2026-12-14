@@ -1,0 +1,10 @@
+{
+  "member": "worker-02",
+  "at": "2026-12-14T09:49:00+09:00",
+  "name": "20261214i",
+  "sourceBytes": 59,
+  "sourceSha256": "18a4977842d7ce2f08733ad6eb82f617714f3a7a65964dd013758831a75f369e",
+  "replyBytes": 110,
+  "replySha256": "3bd1dd110e03ad789ff24c8534b7df8c2c7e0fe8d40c748b2b3be1ca08e333f5",
+  "verdict": "pass"
+}

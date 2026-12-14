@@ -35,6 +35,11 @@ insufficient，模块缺失/历史不可读 unknown，--no-probe-history skipped
 回归判定只报行，不改十项判定与退出码；--json 同步带
 probe_p95_regression 与 probe_jitter_regression 字段
 （含 status/regression/services/line）。
+十项检查逐项计时（任务 #1160，time.perf_counter）：文本输出末尾加一行
+round_check2 timing: total=<秒>s slowest=<项名>:<秒>s,...（最慢三项降序，
+秒数三位小数；total 为十项耗时之和）；--json 同步带 timing 字段
+（total_seconds、per_check 十项 num/name/seconds、slowest 最慢三项）。
+计时只报行，不改十项判定口径、p95/jitter 行位置与退出码。
 落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
 供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
 $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
@@ -77,6 +82,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1426,15 +1432,37 @@ CHECKS = [
 def run_all(checker):
     results = []
     for num, name, method in CHECKS:
+        started = time.perf_counter()
         try:
             ok, detail = getattr(checker, method)()
         except CannotRun as e:
             ok, detail = False, {"error": str(e)}
         except Exception as e:  # 单项异常不炸掉整轮
             ok, detail = False, {"error": f"{type(e).__name__}: {e}"}
+        # 逐项计时（任务 #1160）：异常项同样计入；seconds 三位小数，
+        # total 由各项 seconds 求和（见 build_timing），可复算。
+        seconds = round(time.perf_counter() - started, 3)
         results.append({"num": num, "name": name, "ok": bool(ok),
-                        "detail": detail})
+                        "detail": detail, "seconds": seconds})
     return results
+
+
+def build_timing(results):
+    """十项耗时汇总：total_seconds 为各项 seconds 之和，slowest 最慢三项降序。"""
+    per_check = [{"num": r["num"], "name": r["name"],
+                  "seconds": r.get("seconds", 0.0)} for r in results]
+    slowest = sorted(per_check, key=lambda e: e["seconds"],
+                     reverse=True)[:3]
+    return {"total_seconds": round(sum(e["seconds"] for e in per_check), 3),
+            "per_check": per_check, "slowest": slowest}
+
+
+def timing_line(timing):
+    """一行耗时报告：round_check2 timing: total=<秒>s slowest=<项名>:<秒>s,..."""
+    slowest = ",".join(f"{e['name']}:{e['seconds']:.3f}s"
+                       for e in timing["slowest"])
+    return (f"round_check2 timing: total={timing['total_seconds']:.3f}s "
+            f"slowest={slowest}")
 
 
 def fmt_detail(detail):
@@ -1519,6 +1547,7 @@ def main(argv):
                     fleet_ws_url=args.fleet_ws_url, ws_token=ws_token,
                     timeout=args.timeout)
     passed = sum(1 for r in results if r["ok"])
+    timing = build_timing(results)
     report = {"tool": "round_check2.py", "passed": passed,
               "total": len(results),
               "ok": passed == len(results), "checks": results,
@@ -1526,7 +1555,8 @@ def main(argv):
               "probe_history_summary": probe_line,
               "probe_p95_regression": p95_regression,
               "probe_jitter_regression": jitter_regression,
-              "probe_summary": probe_summary_line}
+              "probe_summary": probe_summary_line,
+              "timing": timing}
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -1544,6 +1574,7 @@ def main(argv):
         print(jitter_regression["line"])
         if probe_summary_line:
             print(probe_summary_line)
+        print(timing_line(timing))
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
 
 
