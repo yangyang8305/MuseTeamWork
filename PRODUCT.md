@@ -224,6 +224,7 @@
 - 成员在旧副本树上跑全树核查、报告数字与当前树不符（2026-12-10 16:49 轮 #833 验收发现，已订正）：成员报告 37 项（通过 5、不通过 32），总管在当前树实跑只有 10 项（通过 5、不通过 5），报告所列 task-654/repo 等 6 处路径在当前树不存在、bus-key.txt 与 worker-token.txt 也不存在，系成员侧旧副本树的结果。总管已按实跑写订正报告 task-833/key-perms-report-833-correction.md 并把 5 项 660 副本 chmod 600，修复后重跑 10/10 通过。教训：全树类核查须先对当前树取数（或由总管在当前树上复核），报告须附取数时的树版本/快照时间。
 - 全套测试 probe 腿在 VM 重启后首次跑 0/0（2026-12-10 16:49 轮现网发现，瞬时）：run_tests.py 重跑时 probe-console-live 0/0、exit 2（headless Chrome 15 秒内未加载完成、playwright 导航被 Local Network Access 检查拦掉）；控制台本身 curl 200、2.1 秒、seq 实时。独立重跑 probe 腿 PASS（首页 200、1600×900 十页均为 900、390 无横向溢出）。结论：VM 重启后冷启动的浏览器探针偶发失败，非产品问题；重跑可过。教训：probe 腿 0/0 时先看控制台 curl 与 seq、独立重跑一次再判。
 
+- workspace-quota 告警文件数停更（2026-12-14 16:49 轮现网发现，修复 #1192 已派 worker-01）：#1190 清理实删 116 件后中转实查现存 1789 件，控制台 /api/alerts 仍报 critical 1904/2000。根因：ghostbus-data.json 快照 mtime 在删除前、journal 已更新，控制台 readDataLive 实时覆盖 agents/tasks/messages/events/seq 但 files 仍用快照，quota 计数与 relayFiles 摘要取 d.files 键数，文件增删在快照刷新前不反映。修法：readDataLive 新增 workspace_list_files 一路覆盖 live.files，失败回落快照并记日志，journal 未新时不新增往返；候选 server-v124，验收后总管部署。
 ## 已知边界（写进说明，不藏着）
 - 成员本地进程全停时远程拉不起来，系统靠改派保任务
 - 接收方系统检查会不稳定拦截中转任务，靠长期规矩和短任务压概率

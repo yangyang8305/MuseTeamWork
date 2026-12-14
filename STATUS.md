@@ -5610,3 +5610,15 @@
 - 中转与 A7A 三服务 active，控制台现网 v187/server v123。
 - 遗留：#1189/#1190 验收与 quota 复核、全套复跑转绿确认、清理三至五步 12-15 执行、v106 审查补派（历史遗留）。工作区另有主对话未提交改动，本轮未动（只提交本轮文件）。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-14 16:49 轮（建造轮，收尾期：只验收/缺陷修复/测试/清理，不派新功能不派 UI 微修）
+- 轮初 ensure_tunnel PASS（隧道文件恢复、ssh ok），round_check2 9/10（⑤critical 1：workspace-quota 1904）；任务 1190、open 0、待审 2。用量新鲜（chovy 29%/worker-01 4%/worker-02 2%，低于 95% 停派线）。交付清单审计：v235 未勾 #1189/#1190 验收、全套复跑、清理三至五步，本轮接手前两项，写 v236。
+- 轮初验收两件并全部批准过审（评审 200×2），待审清零：
+  - #1189 冒烟 20261214p：smoke_dual_check 四格一致退出 0（源 41B 2bcbb349…、回写 165B 63e6f8c6…）；smoke-latest.json 更新为 20261214p。
+  - #1190 清理一二步：报告双路取回 9372 字节 sha e33dfdad… 一致；中转 workspace_list_files 实查现存 1789 件，保留 3 件 smoke（latest/p 源/p 回写）在位、已删样本（o 源、fleet_send-v673）不在，1904−116=1788（报告放置前）对账成立，实删 A 87 + B 29 = 116、失败 0。
+- 新缺陷（数据停更）：清理后 /api/alerts 仍报 workspace-quota critical 1904/2000，与实查 1789 不符。根因：ghostbus-data.json 快照 mtime 07:20:45Z 在删除前、journal 已更新，readDataLive 实时覆盖 agents/tasks/messages/events/seq 但 files 仍用快照，quota 计数与 relayFiles 摘要取 d.files 键数。已记 PRODUCT.md 缺陷清单，派 #1192 给 worker-01 修（基线 server-v123.mjs.b64 核 sha 一致并重放，候选 server-v124：readDataLive 新增 workspace_list_files 覆盖 live.files、失败回落快照、测试不少于 8 项含负面），验收部署交下一轮。
+- 全套测试全绿（work/suite-20261214-1649.log，SUITE_EXIT=0）：Python 2067/2067、node-verify 408/408、tests-stubs 1280/1281（1 跳过）、probe-console-live 10/10 PASS。上轮 1 红 numfmt 断言直修后本轮转绿确认。
+- 本轮新派：#1191 冒烟 20261214q（worker-02，源 41 字节 sha b9a4029f… 双路放置、smoke_source_gate 退出 0）、#1192 quota 告警停更修复（worker-01）。验收交下一轮。
+- 中转与 A7A 三服务 active，控制台现网 v187/server v123，seq 与中转一致（12734）。
+- 遗留：#1191/#1192 验收（#1192 部署后复核 quota 告警消失与 round_check2 转 10/10）、清理三至五步 12-15 执行、v106 审查补派（历史遗留）。工作区另有主对话未提交改动，本轮未动（只提交本轮文件）。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
