@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """watch2.py - continuous bus watcher with script-side auto-claim.
 
+Task #1198 audit Phase2 F-10: auto_claim room no longer double-counts
+claimed ids already reflected in held; mcp_call raises on MCP isError
+(a failed claim is never recorded as claimed); seq.txt/last-event.json
+are written atomically (tmp + os.replace); BASE honours GHOSTBUS_URL
+and AGENT is URL-quoted in the wait request.
+
 Replaces the inner loop of watch.sh. Behaviour:
 - Long-polls GET /api/wait (timeout=55) with sinceSeq stored in seq.txt.
 - On new events: BEFORE exiting, lists tasks over MCP and claims every
@@ -28,10 +34,12 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 
-BASE = "http://100.126.115.63:8377"
+BASE = os.environ.get("GHOSTBUS_URL",
+                      "http://100.126.115.63:8377").rstrip("/")
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.environ.get("FLEET_BUS_AGENT") or os.environ.get("BUS_AGENT", "")
 SEQ_FILE = os.path.join(HERE, "seq.txt")
@@ -97,7 +105,16 @@ def mcp_call(name, args, timeout=20):
     )
     with OPENER.open(req, timeout=timeout) as r:
         d = json.loads(r.read().decode())
-    return json.loads(d["result"]["content"][0]["text"])
+    res = d.get("result") or {}
+    try:
+        text = res["content"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError(f"MCP {name} unexpected response")
+    # #1198 F-10: an MCP-level error must raise, never be mistaken
+    # for success (auto_claim would record a failed claim as claimed).
+    if res.get("isError"):
+        raise RuntimeError(f"MCP {name} error: {text[:300]}")
+    return json.loads(text)
 
 
 MAX_HELD = 3  # never hold more claimed-but-unfinished tasks than this
@@ -116,9 +133,13 @@ def auto_claim():
             tasks = mcp_call("bus_list_tasks", {"agent": AGENT, "token": TOKEN}).get("tasks", [])
         except Exception:
             continue
-        held = sum(1 for t in tasks
-                   if t.get("status") == "claimed" and t.get("claimedBy") == AGENT)
-        room = MAX_HELD - held - len(claimed)
+        # #1198 F-10: later passes already see earlier claims in
+        # `held`; union with `claimed` instead of subtracting both
+        # (double-count made room go negative and skipped tasks).
+        held_ids = {t["id"] for t in tasks
+                    if t.get("status") == "claimed"
+                    and t.get("claimedBy") == AGENT}
+        room = MAX_HELD - len(held_ids | set(claimed))
         if room <= 0:
             break
         for t in tasks:
@@ -256,6 +277,24 @@ def acquire_single_instance_lock(path=None):
     return fd
 
 
+def _write_atomic(path, text):
+    """Write text to path atomically (tmp file + os.replace), so a
+    crash mid-write never leaves a torn seq.txt / last-event.json.
+    Tmp name carries the pid; the single-instance lock means no
+    concurrent watcher writes the same file."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def main():
     if not AGENT:
         print("BUS_AGENT not set", file=sys.stderr)
@@ -268,7 +307,8 @@ def main():
               file=sys.stderr)
         return 0
     try:
-        seq = int(open(SEQ_FILE).read().strip())
+        with open(SEQ_FILE, encoding="utf-8") as f:
+            seq = int(f.read().strip())
     except Exception:
         seq = 0
     deadline = time.time() + HOLD_SECONDS
@@ -280,20 +320,22 @@ def main():
             send_heartbeat()  # failure inside is swallowed, never fatal
             last_beat = time.time()
         try:
-            resp = http_get(f"{BASE}/api/wait?agent={AGENT}&timeout=55&sinceSeq={seq}", timeout=70)
+            q_agent = urllib.parse.quote(AGENT, safe="")
+            resp = http_get(
+                f"{BASE}/api/wait?agent={q_agent}&timeout=55&sinceSeq={seq}",
+                timeout=70)
         except Exception:
             time.sleep(5)
             continue
         head = resp.get("headSeq", seq)
         events = resp.get("events") or []
         if head != seq:
-            with open(SEQ_FILE, "w") as f:
-                f.write(str(head))
+            _write_atomic(SEQ_FILE, str(head))
             seq = head
         if events:
             resp["autoClaimed"] = auto_claim()
-            with open(EVENT_FILE, "w") as f:
-                json.dump(resp, f, ensure_ascii=False)
+            _write_atomic(EVENT_FILE,
+                          json.dumps(resp, ensure_ascii=False))
             return 10
     return 0
 

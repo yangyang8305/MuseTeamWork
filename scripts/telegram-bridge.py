@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """telegram-bridge.py - Telegram Bot API bridge adapter pilot skeleton.
 
+Task #1198 audit Phase2 F-11: bus failures raise BusError instead of
+SystemExit (a transient GhostBus outage no longer kills the resident
+bridge); poll offset only advances past the contiguous successful
+prefix (failed updates are retried, never lost); sendMessage chunks
+long text at 4000 chars; cancelled tasks are delivered-as-cancelled
+and leave pending; URLError text is token-redacted; self-test temp
+dir is cleaned up in finally.
+
 Receives Telegram messages by long-polling getUpdates, converts each
 message into a GhostBus task (following the transfer shape of
 scripts/bridge-adapter.py), and sends the task result back to the
@@ -61,6 +69,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -98,6 +107,12 @@ class ConflictError(TelegramError):
 
 class AlreadyRunningError(Exception):
     """The local single-instance lock is already held."""
+
+
+class BusError(RuntimeError):
+    """GhostBus MCP failure. Raised instead of SystemExit (#1198
+    F-11) so poll/deliver rounds record the error and the resident
+    bridge survives a transient bus outage."""
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +160,14 @@ class TelegramClient:
             raise TelegramError(f"Telegram HTTP {e.code} on {method}",
                                 error_code=e.code)
         except urllib.error.URLError as e:
-            raise TelegramError(f"Telegram request {method} failed: {e}")
+            # #1198 F-11: URLError text may embed the request URL
+            # (/bot<TOKEN>/...); redact before it reaches any log.
+            safe_reason = re.sub(r"/bot[^/\s]+/", "/bot<REDACTED>/",
+                                 str(getattr(e, "reason", e)))
+            if self._token:
+                safe_reason = safe_reason.replace(self._token, "<REDACTED>")
+            raise TelegramError(
+                f"Telegram request {method} failed: {safe_reason}")
         if not isinstance(payload, dict) or not payload.get("ok"):
             self._raise_from_payload(
                 payload if isinstance(payload, dict) else {}, None)
@@ -177,15 +199,25 @@ class TelegramClient:
         return result
 
     def send_message(self, chat_id, text):
-        if self._last_sent is not None:
-            wait = self.min_send_interval - (self._clock() - self._last_sent)
-            if wait > 0:
-                self._sleep(wait)
-        result = self._post("sendMessage",
-                            {"chat_id": chat_id, "text": text})
-        self._last_sent = self._clock()
-        if not isinstance(result, dict):
-            raise TelegramError("sendMessage returned a non-object result")
+        # #1198 F-11: Telegram caps one message at 4096 chars; chunk
+        # at 4000 so a long task result is delivered in parts instead
+        # of failing 400 forever and retrying from pending endlessly.
+        text = str(text or "")
+        chunks = [text[i:i + 4000]
+                  for i in range(0, len(text), 4000)] or [""]
+        result = None
+        for chunk in chunks:
+            if self._last_sent is not None:
+                wait = self.min_send_interval - \
+                    (self._clock() - self._last_sent)
+                if wait > 0:
+                    self._sleep(wait)
+            result = self._post("sendMessage",
+                                {"chat_id": chat_id, "text": chunk})
+            self._last_sent = self._clock()
+            if not isinstance(result, dict):
+                raise TelegramError(
+                    "sendMessage returned a non-object result")
         return result
 
 
@@ -291,13 +323,20 @@ class BusClient:
             with self.opener.open(req, timeout=30) as r:
                 resp = json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
-            fail(f"MCP {name} HTTP {e.code}: {e.read()[:300]!r}")
+            try:
+                detail = e.read()[:300]
+            except Exception:
+                detail = b""
+            raise BusError(f"MCP {name} HTTP {e.code}: {detail!r}")
         except Exception as e:
-            fail(f"MCP {name} failed: {e}")
+            raise BusError(f"MCP {name} failed: {e}")
+        result = resp.get("result") or {}
         try:
-            text = resp["result"]["content"][0]["text"]
+            text = result["content"][0]["text"]
         except (KeyError, IndexError, TypeError):
-            fail(f"MCP {name} unexpected response: {resp!r}")
+            raise BusError(f"MCP {name} unexpected response: {resp!r}")
+        if result.get("isError"):
+            raise BusError(f"MCP {name} error: {text[:300]}")
         try:
             return json.loads(text)
         except json.JSONDecodeError:
@@ -379,80 +418,102 @@ class TelegramBridge:
         return {"title": title, "body": body, "chat_id": chat_id}
 
     def poll_once(self):
-        """One getUpdates round: create a bus task per text message."""
+        """One getUpdates round: create a bus task per text message.
+
+        #1198 F-11: the offset only advances past the contiguous
+        successful prefix. The first create failure (or missing task
+        id) stops the round without confirming that update, so it is
+        redelivered and retried next round instead of being lost.
+        """
         offset = self.offsets.load()
         updates = self.telegram.get_updates(offset=offset,
                                             timeout=self.poll_timeout)
         summary = {"updates": len(updates), "created": [], "skipped": 0,
                    "offset": offset, "errors": []}
-        new_offset = OffsetStore.advance(offset, updates)
+        def _uid(u):
+            try:
+                return int(u.get("update_id", 0))
+            except (TypeError, ValueError):
+                return 0
+        updates = sorted(updates, key=_uid)
+        last_ok_id = None
         for update in updates:
-            if offset is not None and update.get("update_id", 0) < offset:
+            uid = _uid(update)
+            if offset is not None and uid < offset:
                 # Stale redelivery (already confirmed): skip, do not
-                # create a duplicate task; offset still advances below.
+                # create a duplicate task.
                 summary["skipped"] += 1
+                last_ok_id = uid
                 continue
             converted = self.message_to_task(update)
             if converted is None:
                 summary["skipped"] += 1
+                last_ok_id = uid
                 continue
             try:
                 created = self.bus.create_task(
                     converted["title"], converted["body"], self.assignee)
-            except SystemExit:
-                raise
             except Exception as e:
                 summary["errors"].append(
-                    f"create task for update "
-                    f"{update.get('update_id')} failed: {e}")
-                continue
+                    f"create task for update {uid} failed: {e}")
+                break  # do not confirm this or later updates
             task_id = created.get("id") or (created.get("task") or {}).get("id")
             if task_id is None:
                 summary["errors"].append(
-                    f"create task for update "
-                    f"{update.get('update_id')} returned no id: "
+                    f"create task for update {uid} returned no id: "
                     f"{created!r}")
-                continue
+                break
             self.pending[str(task_id)] = {
                 "chat_id": converted["chat_id"],
                 "update_id": update.get("update_id")}
             summary["created"].append(task_id)
-        if updates:
+            last_ok_id = uid
+        if last_ok_id is not None:
+            new_offset = max(offset or 0, last_ok_id + 1)
             self.offsets.save(new_offset)
             summary["offset"] = new_offset
         self._save_pending()
         return summary
 
     def deliver_once(self):
-        """Send results back for pending tasks that are done on the bus."""
-        summary = {"delivered": [], "errors": []}
+        """Send results back for pending tasks finished on the bus.
+
+        #1198 F-11: cancelled tasks are notified as cancelled and
+        removed from pending (previously only done was queried, so
+        cancelled tasks leaked in pending.json forever). One
+        unfiltered list call covers both terminal states.
+        """
+        summary = {"delivered": [], "cancelled": [], "errors": []}
         if not self.pending:
             return summary
         try:
-            done = self.bus.list_tasks(assignee=self.assignee,
-                                       status="done").get("tasks", [])
-        except SystemExit:
-            raise
+            tasks = self.bus.list_tasks(
+                assignee=self.assignee).get("tasks", [])
         except Exception as e:
-            summary["errors"].append(f"list done tasks failed: {e}")
+            summary["errors"].append(f"list tasks failed: {e}")
             return summary
-        done_by_id = {t.get("id"): t for t in done if isinstance(t, dict)}
+        by_id = {t.get("id"): t for t in tasks if isinstance(t, dict)}
         for task_id, info in list(self.pending.items()):
-            task = done_by_id.get(int(task_id))
+            task = by_id.get(int(task_id))
             if task is None:
                 continue
-            result = task.get("result") or "已完成"
+            status = task.get("status")
+            if status == "done":
+                text = f"任务 #{task_id} 已完成：{task.get('result') or '已完成'}"
+                bucket = "delivered"
+            elif status == "cancelled":
+                text = f"任务 #{task_id} 已取消。"
+                bucket = "cancelled"
+            else:
+                continue
             try:
-                self.telegram.send_message(
-                    info["chat_id"], f"任务 #{task_id} 已完成：{result}")
-            except SystemExit:
-                raise
+                self.telegram.send_message(info["chat_id"], text)
             except Exception as e:
                 summary["errors"].append(
                     f"sendMessage for task #{task_id} failed: {e}")
                 continue
             del self.pending[task_id]
-            summary["delivered"].append(int(task_id))
+            summary[bucket].append(int(task_id))
         self._save_pending()
         return summary
 
@@ -463,15 +524,11 @@ class TelegramBridge:
             summary["polled"] = self.poll_once()
         except ConflictError:
             raise
-        except SystemExit:
-            raise
         except Exception as e:
             summary["errors"].append(f"poll failed: {e}")
             return summary
         try:
             summary["delivered"] = self.deliver_once()
-        except SystemExit:
-            raise
         except Exception as e:
             summary["errors"].append(f"deliver failed: {e}")
         summary["errors"].extend(
@@ -645,6 +702,7 @@ def self_test(agent="telegram-bridge"):
                                      fake_bus.handler_class())
     threading.Thread(target=tg_server.serve_forever, daemon=True).start()
     threading.Thread(target=bus_server.serve_forever, daemon=True).start()
+    tmp = None
     try:
         tmp = tempfile.mkdtemp(prefix="telegram-bridge-selftest-")
         token_file = os.path.join(tmp, "telegram-bot.token")
@@ -714,6 +772,8 @@ def self_test(agent="telegram-bridge"):
         tg_server.server_close()
         bus_server.shutdown()
         bus_server.server_close()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
     print(f"self-test PASSED ({agent}): " + " -> ".join(steps))
     return True
 
