@@ -80,7 +80,7 @@ test('调用点一 总览计数：KPI 卡与成员用量百分比走共用函数
   for (const frag of ['fmtNum(online)', 'fmtNum(c.queued)', 'fmtNum(c.claimed)',
                       'fmtNum(pend)', 'fmtNum(c.done)', 'fmtNum(c.cancelled)'])
     assert.ok(kpis.includes(frag), frag);
-  assert.ok(html.includes('本周用量 ${fmtPct(usage.week_pct)}（警戒 ${fmtPct(state.usage.alert_at_pct)}）'));
+  assert.ok(html.includes('本周用量 ${fmtPct(usage.week_pct)}（警戒 ${fmtPct(state.usage && state.usage.alert_at_pct)}）'));
   assert.ok(!html.includes('${usage.week_pct}%'), '旧散写百分比清除');
 });
 

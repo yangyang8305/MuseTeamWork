@@ -2920,6 +2920,7 @@ async function uploadAvatar(name){
 
 /* ---------- 总览 ---------- */
 function renderKpis(){
+  if (!state) return; /* #1186 state 未加载（/api/state 失败）时不读 counts/agents */
   const c = state.counts;
   const online = state.agents.filter(a => a.present).length;
   const pend = reviewData ? reviewData.counts.pending : null;
@@ -2942,6 +2943,7 @@ function usageCardAsof(usage){
   return ` · 数据时间 ${esc(shown)}${mark}`;
 }
 function renderAgents(){
+  if (!state) return; /* #1186 state 为空时不读 agents/usage */
   /* #1073 在岗率显示：在岗判定与 KPI/成员徽标同口径（a.present），只加
      显示不改判定；无成员时数字显示 —、条宽 0，不报错。 */
   const presenceTotal = state.agents.length;
@@ -2952,7 +2954,7 @@ function renderAgents(){
     : '在岗率 —';
   $('presence-bar-fill').style.width = (presencePct == null ? 0 : presencePct) + '%';
   $('agents').innerHTML = state.agents.map(a => {
-    const usage = (state.usage.members || []).find(m => m.name === a.name);
+    const usage = ((state.usage && state.usage.members) || []).find(m => m.name === a.name);
     const tasks = a.currentTasks.length ? a.currentTasks.map(t => `#${t.id} ${esc(t.title)}`).join('<br>') : '<span class="text-dim">空闲</span>';
     const disp = a.displayName || a.name;
     const sysTag = disp !== a.name ? ` <span class="member-card__sys">${esc(a.name)}</span>` : '';
@@ -2962,7 +2964,7 @@ function renderAgents(){
       <div class="text-dim" style="margin-top:8px;font-size:12px">账号：${esc((a.account && a.account.accountName) || '未记录')} · 助手：${esc((a.account && a.account.assistantName) || '未记录')}</div>
       <div class="member-card__seen" style="margin-top:8px">最近出现 ${jst(a.lastSeenAt)}</div>
       <div class="member-card__tasks">${tasks}</div>
-      ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${fmtPct(usage.week_pct)}（警戒 ${fmtPct(state.usage.alert_at_pct)}）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Number.isFinite(Number(usage.week_pct)) ? Math.min(100, Math.max(0, Number(usage.week_pct))) : 0}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
+      ${usage ? `<div class="member-card__usage" style="margin-top:8px">本周用量 ${fmtPct(usage.week_pct)}（警戒 ${fmtPct(state.usage && state.usage.alert_at_pct)}）· 额外池 ${esc(usage.extra)} · 重置 ${esc(usage.reset)}${usageCardAsof(usage)}</div><div class="meter"><i style="width:${Number.isFinite(Number(usage.week_pct)) ? Math.min(100, Math.max(0, Number(usage.week_pct))) : 0}%"></i><span class="meter__tick meter__tick--warn" title="80% 告警线"></span><span class="meter__tick meter__tick--stop" title="95% 停派线"></span></div><div class="meter-scale" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div>` : ''}</div>`;
   }).join('');
   $('agents').querySelectorAll('[data-member]').forEach(el => el.onclick = () => openMemberDetail(el.dataset.member));
 }
@@ -2998,7 +3000,7 @@ function renderEventsPager(total, pages){
   $('events-next').onclick = () => { if (eventsPage < pages - 1) { eventsPage++; renderEvents(); } };
 }
 function renderEvents(){
-  const all = state.events.slice().reverse();
+  const all = (state && Array.isArray(state.events) ? state.events : []).slice().reverse(); /* #1186 翻页控件在 state 为空时不抛错 */
   const ov = $('ov-events');
   if (ov) ov.innerHTML = all.slice(0, 80).map(eventLine).join('') || '<span class="text-dim">无</span>';
   const cnt = $('ov-events-count');
@@ -3337,7 +3339,7 @@ function taskLine(t, meta, res, reassign, hlQ){
   return `<div class="task-card" data-task="${t.id}" title="点开看轨迹"><div class="task-card__title">${bulkBox}<span class="t" title="#${t.id} ${esc(t.title)}">#${t.id} ${hl(t.title, hlQ)}</span>${ar}${btn}</div><div class="task-card__meta">${av}${av ? ' ' : ''}<span>${meta}</span></div>${res ? `<div class="task-card__result">${res}</div>` : ''}</div>`;
 }
 function reassignTargets(current){
-  const fromState = (state.agents || []).map(a => a.name).filter(n => n && n !== current && n !== 'console');
+  const fromState = ((state && state.agents) || []).map(a => a.name).filter(n => n && n !== current && n !== 'console'); /* #1186 */
   if (fromState.length) return fromState;
   return TPL_MEMBERS.filter(n => n !== current);
 }
@@ -3535,6 +3537,17 @@ function renderBoard(){
     }
     renderBoardMore(inc);
     $('board-counts').textContent = `筛选出 ${fmtNum(boardResults.length)} 条`;
+  } else if (!state) {
+    /* #1186 /api/state 失败（502 等）时 state 为 null：用户操作 board-agent/board-q
+       清空筛选或点 board-more 都会走到这里。显示加载/错误占位，不读 state.counts。 */
+    setBoardHeader('h-q', '排队', 0);
+    setBoardHeader('h-c', '进行中', 0);
+    setBoardHeader('h-d', '已完成', 0, '最近 20');
+    $('col-q').innerHTML = emptyStateHtml({ compact: true, icon: '◷', title: '看板数据还没加载出来', text: '状态接口未返回，恢复后会自动刷新；也可以先用上方筛选搜索。' });
+    $('col-c').innerHTML = '';
+    $('col-d').innerHTML = '';
+    $('board-counts').textContent = '';
+    renderBoardMore(boardIncrementalModel([0, 0, 0], boardVisibleLimit));
   } else {
     setBoardHeader('h-q', '排队', state.counts.queued);
     setBoardHeader('h-c', '进行中', state.counts.claimed);
@@ -5140,6 +5153,7 @@ function usageFreshnessBadge(asof){
     : '<span class="badge badge--warn">未知</span>';
 }
 function renderUsage(){
+  if (!state || !state.usage) return; /* #1186 state 为空时不读 usage */
   const u = state.usage;
   $('usage').innerHTML = `<div class="table-scroll"><table class="data-table data-table--usage"><colgroup><col style="width:20%"><col style="width:18%"><col style="width:22%"><col style="width:26%"><col style="width:14%"></colgroup><tr><th>成员</th><th class="num">本周用量</th><th>额外池</th><th>重置 / 数据时间</th><th>催报</th></tr>` +
     (u.members || []).map(m => `<tr><td class="ident">${esc(m.name)}</td><td class="num">${fmtPct(m.week_pct)}<div class="meter"><i style="width:${Number.isFinite(Number(m.week_pct)) ? Math.min(100, Math.max(0, Number(m.week_pct))) : 0}%${m.week_pct >= (u.alert_at_pct || 80) ? ';background:var(--warn)' : ''}"></i></div></td><td>${esc(m.extra)}</td><td><div>重置 <span class="ts-full">${esc(m.reset)}</span><span class="ts-short">${esc(shortTs(m.reset))}</span></div><div class="text-dim">数据 <span class="ts-full">${esc(m.asof)}</span><span class="ts-short">${esc(shortTs(m.asof))}</span>${usageFreshnessBadge(m.asof)}</div></td>${usageNudgeCell(m)}</tr>`).join('') + `</table></div><div class="text-dim" style="margin-top:8px">警戒线 ${fmtPct(u.alert_at_pct)}：任一账号到线总管主动报主人。</div><div id="usage-forecast" class="text-dim" style="margin-top:8px">${esc(usageForecastText)}</div>`;
@@ -5153,7 +5167,7 @@ function renderUsage(){
 let usageNudgeMsg = {};
 let usageNudgeBusy = {};
 function usageNudgeCell(m){
-  const a = (state.agents || []).find(x => x.name === m.name);
+  const a = ((state && state.agents) || []).find(x => x.name === m.name); /* #1186 */
   const why = !a ? '' : a.dispatchPaused ? '停派中' : !a.present ? '离线' : '';
   const busy = !!usageNudgeBusy[m.name];
   const dis = (why || busy) ? ' disabled' : '';
