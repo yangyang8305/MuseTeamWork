@@ -211,3 +211,15 @@
 {"ts": "2026-12-14T00:50:38.084979+00:00", "service": "ghostbus", "ms": 297.0, "ok": true}
 {"ts": "2026-12-14T00:50:38.084979+00:00", "service": "fleet-ws", "ms": 374.0, "ok": true}
 {"ts": "2026-12-14T00:50:38.084979+00:00", "service": "fleet-console", "ms": 379.0, "ok": true}
+{"ts": "2026-12-14T01:50:53.733493+00:00", "service": "ghostbus", "ms": 352.0, "ok": true}
+{"ts": "2026-12-14T01:50:53.733493+00:00", "service": "fleet-ws", "ms": 397.0, "ok": true}
+{"ts": "2026-12-14T01:50:53.733493+00:00", "service": "fleet-console", "ms": 398.0, "ok": true}
+{"ts": "2026-12-14T02:52:09.661603+00:00", "service": "ghostbus", "ms": 222.0, "ok": true}
+{"ts": "2026-12-14T02:52:09.661603+00:00", "service": "fleet-ws", "ms": 219.0, "ok": true}
+{"ts": "2026-12-14T02:52:09.661603+00:00", "service": "fleet-console", "ms": 222.0, "ok": true}
+{"ts": "2026-12-14T03:50:23.565165+00:00", "service": "ghostbus", "ms": 223.0, "ok": true}
+{"ts": "2026-12-14T03:50:23.565165+00:00", "service": "fleet-ws", "ms": 279.0, "ok": true}
+{"ts": "2026-12-14T03:50:23.565165+00:00", "service": "fleet-console", "ms": 220.0, "ok": true}
+{"ts": "2026-12-14T05:20:59.810236+00:00", "service": "ghostbus", "ms": 311.0, "ok": true}
+{"ts": "2026-12-14T05:20:59.810236+00:00", "service": "fleet-ws", "ms": 370.0, "ok": true}
+{"ts": "2026-12-14T05:20:59.810236+00:00", "service": "fleet-console", "ms": 369.0, "ok": true}

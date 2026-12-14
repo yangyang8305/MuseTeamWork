@@ -1367,7 +1367,9 @@ function readTrashCleanup() {
   } catch { return []; }
 }
 function listAudit(limit) {
-  const n = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
+  // 任务 #1184：审计默认每页口径 50 条（原缺省 100 全量渲染撑高页面）；
+  // 显式 limit 仍认，上限 500 防一次拉爆；非法/非正回落 50。
+  const n = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 500) : 50;
   // 任务 #716：审计除 audit.json 外，并入扫描命中（action scan.secret-hit，
   // actor fleet-ws）；按时间倒序，取前 n 条。
   const merged = readAudit().map((e) => ({ ...e }));
@@ -2541,8 +2543,16 @@ function projectDetail(name) {
 // 产出库：全工作区按类型汇总（默认图片+视频+文档）
 // 任务 #826：图片项多返回 thumb（/api/ws/thumb?path=…），列表页用它
 // 取图，原图只在点开放大（/api/ws/file）时取；视频/文档项形状不变。
+// 任务 #1184：产出库过滤点文件/点目录——路径任一段以 . 开头
+// （.trash 回收站、.versions 副本、.scan-secret-hits.json 扫描件）
+// 不进产出库；空路径同样排除。普通文件名含点（a.b/c.txt）不受影响。
+function isHiddenOutputPath(p) {
+  const s = String(p || "");
+  if (!s) return true;
+  return s.split("/").some((seg) => seg.startsWith("."));
+}
 function listOutputs(kind) {
-  const files = wsWalk("") || [];
+  const files = (wsWalk("") || []).filter((f) => f && !isHiddenOutputPath(f.path));
   const withThumb = (f) => (f.kind === "image"
     ? { ...f, thumb: "/api/ws/thumb?path=" + encodeURIComponent(f.path) } : f);
   if (kind === "image" || kind === "video" || kind === "doc")
@@ -7424,6 +7434,7 @@ export { buildState, buildStateFromData, buildStateLive, buildStateDelta, buildS
 // 任务 #580：导出 runUsageAutoNudge 供 tests/test_console_usage_auto_nudge.mjs 导入断言。
 export { runUsageAutoNudge };
 export { isUsageStale }; // #1176 供测试断言过期口径（parseUsageResetMs 本地版已在下方导出）
+export { listOutputs, isHiddenOutputPath, listAudit }; // #1184 供测试断言产出过滤与审计默认 50
 // 任务 #757：导出 runClaimSilenceNudge 与领取静默催报纯函数供
 // tests/test_server_claim_silence_nudge.mjs 导入断言。
 export { runClaimSilenceNudge, buildClaimSilenceNudgeMessage,

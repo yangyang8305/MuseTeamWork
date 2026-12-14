@@ -1382,6 +1382,28 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 @media (max-width:767px){
   .alert-scroll-hint{display:block;margin:0 0 8px;font-size:12px}
 }
+/* #1184 排查二高严重度修复（v186 候选）：审计表桌面端表宽适配——
+   此前 .table-scroll table.data-table width:max-content 使审计表
+   1600 宽实测 1598.6px、右缘 1883.6px 溢出裁切。桌面端
+   (min-width:768px) 审计表改 width:100%+table-layout:fixed，
+   六列按比例分宽，单元格 overflow-wrap:anywhere 换行不撑表；
+   390 窄屏仍走 #1124 横滚规则（max-width:767px，不受影响）。
+   分页条 .audit-pager 与用量折叠行只用既有令牌/按钮类，
+   不引入新色值、不改 UI 版式。 */
+@media (min-width:768px){
+  #audit-list .table-scroll{overflow-x:hidden;max-width:100%}
+  #audit-list table.data-table{width:100%;min-width:0;max-width:100%;table-layout:fixed}
+  #audit-list table.data-table th:nth-child(1),#audit-list table.data-table td:nth-child(1){width:8%}
+  #audit-list table.data-table th:nth-child(2),#audit-list table.data-table td:nth-child(2){width:10%;min-width:0;max-width:none}
+  #audit-list table.data-table th:nth-child(3),#audit-list table.data-table td:nth-child(3){width:16%}
+  #audit-list table.data-table th:nth-child(4),#audit-list table.data-table td:nth-child(4){width:18%}
+  #audit-list table.data-table th:nth-child(5),#audit-list table.data-table td:nth-child(5){width:13%;min-width:0;max-width:none}
+  #audit-list table.data-table th:nth-child(6),#audit-list table.data-table td:nth-child(6){width:35%}
+  #audit-list table.data-table th,#audit-list table.data-table td{white-space:normal;overflow-wrap:anywhere}
+  #audit-list table.data-table td:nth-child(1),#audit-list table.data-table td:nth-child(2),#audit-list table.data-table td:nth-child(3),#audit-list table.data-table td:nth-child(4),#audit-list table.data-table td:nth-child(5){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+.audit-pager{display:flex;align-items:center;justify-content:center;gap:12px;padding-top:12px}
+.ws-usage-fold{padding-top:12px;text-align:center}
 /* #1167 窄屏顶部导航横滚边缘提示（控制台 v182 候选）：总管亲看
    #1163 改后 390 截图，顶部标签导航横滚、右缘标签硬截断、
    无可滚提示。量测 v181 同 stub 数据 390x844、共享工作区页：
@@ -2482,8 +2504,8 @@ function initSavedViewsRecent(){
   for (const page of SAVED_VIEW_PAGES) renderSavedViews(page);
   renderRecent();
   const ak = $('audit-kind-filter'), aq = $('audit-q');
-  if (ak) ak.onchange = e => { auditFilter.kind = e.target.value; renderAuditLog(); updateSavedCurrent('audit'); };
-  if (aq) aq.addEventListener('input', e => { auditFilter.q = e.target.value.trim(); renderAuditLog(); updateSavedCurrent('audit'); });
+  if (ak) ak.onchange = e => { auditFilter.kind = e.target.value; auditPage = 0; renderAuditLog(); updateSavedCurrent('audit'); };
+  if (aq) aq.addEventListener('input', e => { auditFilter.q = e.target.value.trim(); auditPage = 0; renderAuditLog(); updateSavedCurrent('audit'); });
   const al = $('alert-level-filter'), as = $('alert-state-filter'), lq = $('alert-q');
   const onAlert = () => { renderAlertHistory(); updateSavedCurrent('alerts'); };
   if (al) al.onchange = e => { alertFilter.level = e.target.value; onAlert(); };
@@ -4134,7 +4156,9 @@ function renderInbox(){
     } else {
       /* 重复折叠保留：对时间倒序副本折叠后翻回正序展示（组内正序）。 */
       const groups = foldInboxMessages([...sel.messages].reverse()).reverse();
-      const msgs = groups.map((g, i) => {
+      /* #1184：此处原为 const msgs，遮蔽外层 let msgs，模板 ${msgs}
+         取到未赋值外层，两人对话详情整片 undefined；改赋值外层。 */
+      msgs = groups.map((g, i) => {
         const latest = g.messages[0];
         const n = g.messages.length;
         const u = urgencyOf(latest), isUnread = g.messages.some(m => !read.has(Number(m.id)));
@@ -5152,6 +5176,8 @@ async function nudgeUsage(name){
 }
 const WS_CLEAN_DAYS = 30;
 let wsUsageData = null;
+const WS_USAGE_FOLD = 20; /* #1184 用量页折叠：顶层目录默认只渲染前 20 */
+let wsUsageExpanded = false;
 let wsUsageReq = 0;
 let wsCleanupDir = '';
 let wsCleanupList = null;
@@ -5164,9 +5190,14 @@ function renderWsUsage(){
   if (!box) return;
   if (!wsUsageData) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
   const d = wsUsageData;
-  box.innerHTML = `<div class="text-dim" style="margin-bottom:8px">总计 ${fmtBytes(d.totalBytes)} · ${fmtNum(d.totalFiles)} 个文件</div>` +
+  const allDirs = d.dirs || [];
+  const shownDirs = wsUsageExpanded ? allDirs : allDirs.slice(0, WS_USAGE_FOLD);
+  box.innerHTML = `<div class="text-dim" style="margin-bottom:8px">总计 ${fmtBytes(d.totalBytes)} · ${fmtNum(d.totalFiles)} 个文件 · 顶层目录已显示 ${shownDirs.length} / 共 ${allDirs.length} 个</div>` +
     `<div class="table-scroll"><table class="data-table"><tr><th>顶层目录</th><th class="num">占用</th><th class="num">文件数</th></tr>` +
-    ((d.dirs || []).map(x => `<tr><td class="ident">${esc(x.name)}</td><td class="num">${fmtBytes(x.bytes)}</td><td class="num">${fmtNum(x.files)}</td></tr>`).join('') || '<tr><td colspan="3"><span class="text-dim">暂无目录</span></td></tr>') + `</table></div>`;
+    (shownDirs.map(x => `<tr><td class="ident">${esc(x.name)}</td><td class="num">${fmtBytes(x.bytes)}</td><td class="num">${fmtNum(x.files)}</td></tr>`).join('') || '<tr><td colspan="3"><span class="text-dim">暂无目录</span></td></tr>') + `</table></div>` +
+    (allDirs.length > WS_USAGE_FOLD ? `<div class="ws-usage-fold"><button class="btn" id="ws-usage-toggle" aria-expanded="${wsUsageExpanded}">${wsUsageExpanded ? '收起，只显示前 ' + WS_USAGE_FOLD + ' 个目录' : '展开全部 ' + allDirs.length + ' 个目录（当前显示前 ' + shownDirs.length + ' 个）'}</button></div>` : '');
+  const wsToggle = $('ws-usage-toggle');
+  if (wsToggle) wsToggle.onclick = () => { wsUsageExpanded = !wsUsageExpanded; renderWsUsage(); };
   renderWsCleanDir();
   const cs = $('ws-clean-summary');
   if (cs) cs.textContent = `工作区 ${fmtBytes(d.totalBytes)} · ${fmtNum(d.totalFiles)} 个文件；选目录列出超期文件。`;
@@ -5613,6 +5644,14 @@ function outputVideoBadge(f){
     ? `<span class="output-card__badge">${parts.join(' · ')}</span>` : '';
 }
 let outputsShown = OUTPUT_SHOW_STEP;
+/* #1184 产出库过滤：路径任一段以 . 开头（.trash 回收站、.versions
+   副本、.scan-secret-hits.json 等点文件）不进产出库；服务端
+   listOutputs 同口径过滤，此处再兜一层防旧服务端。 */
+function isHiddenOutputPath(p){
+  const s = String(p || '');
+  if (!s) return true;
+  return s.split('/').some(seg => seg.startsWith('.'));
+}
 function renderOutputs(){
   const box = $('outputs');
   if (!outputsList) { box.innerHTML = '<span class="text-dim">读取中…</span>'; return; }
@@ -5635,7 +5674,8 @@ function renderOutputs(){
 async function loadOutputs(){
   try {
     const r = await apiFetch('/api/outputs?kind=' + encodeURIComponent(outKind));
-    outputsList = await r.json();
+    const rawOutputs = await r.json();
+    outputsList = (Array.isArray(rawOutputs) ? rawOutputs : []).filter(f => f && !isHiddenOutputPath(f.path));
     outputsShown = OUTPUT_SHOW_STEP;
     renderOutputs();
   } catch (e) { showErrorState('outputs', { title: '产出库没加载出来', error: e, retry: () => loadOutputs(), retryKey: 'outputs' }); }
@@ -6875,6 +6915,8 @@ $('sil-create').onclick = () => createSilence();
 
 /* ---------- 审计 ---------- */
 let auditLog = null;
+const AUDIT_PAGE_SIZE = 50; /* #1184 审计分页：默认每页 50 条 */
+let auditPage = 0;
 let auditLoading = null;
 const AUDIT_KIND = { template: '模板派发', review: '评审决定', silence: '告警静默' };
 function auditKind(action){
@@ -6890,8 +6932,16 @@ function renderAuditLog(){
   const acnt = $('audit-filter-count');
   if (acnt) acnt.textContent = '筛选出 ' + shownAudit.length + ' / 共 ' + auditLog.length + ' 条';
   if (!shownAudit.length) { box.innerHTML = '<span class="text-dim">当前筛选下无审计记录</span>'; return; }
+  const auditPages = Math.max(1, Math.ceil(shownAudit.length / AUDIT_PAGE_SIZE));
+  if (auditPage >= auditPages) auditPage = auditPages - 1;
+  if (auditPage < 0) auditPage = 0;
+  const pageAudit = shownAudit.slice(auditPage * AUDIT_PAGE_SIZE, (auditPage + 1) * AUDIT_PAGE_SIZE);
   box.innerHTML = `<div class="table-scroll"><table class="data-table"><tr><th>类别</th><th>操作者</th><th>动作</th><th>对象</th><th>时间</th><th>详情</th></tr>` +
-    shownAudit.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident">${esc(e.actor || '')}</td><td class="ident">${esc(e.action || '')}</td><td class="ident">${esc(e.target || '')}</td><td class="nowrap text-dim">${timeHtml(e.at, {absolute:true})}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>`;
+    pageAudit.map(e => `<tr><td class="nowrap"><strong>${esc(auditKind(e.action))}</strong></td><td class="ident" title="${esc(e.actor || '')}">${esc(e.actor || '')}</td><td class="ident" title="${esc(e.action || '')}">${esc(e.action || '')}</td><td class="ident" title="${esc(e.target || '')}">${esc(e.target || '')}</td><td class="nowrap text-dim">${timeHtml(e.at, {absolute:true})}</td><td>${esc(e.detail || '')}</td></tr>`).join('') + `</table></div>` +
+    (auditPages > 1 ? `<div class="audit-pager"><button class="btn" data-audit-page="prev"${auditPage === 0 ? ' disabled' : ''}>上一页</button><span class="text-dim">第 ${auditPage + 1} / ${auditPages} 页 · 每页 ${AUDIT_PAGE_SIZE} 条 · 本页 ${pageAudit.length} 条</span><button class="btn" data-audit-page="next"${auditPage >= auditPages - 1 ? ' disabled' : ''}>下一页</button></div>` : '');
+  box.querySelectorAll('[data-audit-page]').forEach(b => {
+    b.onclick = () => { auditPage += b.dataset.auditPage === 'next' ? 1 : -1; renderAuditLog(); };
+  });
 }
 // 任务 #398：审计加载单次飞行——刷新每 10 秒调一次，旧实现每次调用都
 // 递增 auditReq 并丢弃非最新一次调用的响应；/api/audit 一旦慢于 10 秒，
@@ -6901,7 +6951,7 @@ async function loadAuditLog(){
   if (auditLoading) return auditLoading;
   auditLoading = (async () => {
     try {
-      const r = await apiFetch('/api/audit');
+      const r = await apiFetch('/api/audit?limit=200'); /* #1184 取 200 条供前端按 50/页分页 */
       if (!r.ok) throw new Error('操作审计读取失败（' + r.status + '）');
       const d = await r.json();
       auditLog = Array.isArray(d.audit) ? d.audit : [];
