@@ -5671,3 +5671,12 @@
 - 在途：open 1 件 #1219（worker-01 用量证明，催办后待完成）；ownerDecision 1 件 #460（历史，主人决定项）。中转与 A7A 三服务 active，seq 与中转一致。
 - 遗留：#1219 验收、#1215 部署与否主对话定、用量过期半天口径待主人回复（19:43 记录）、清理三至五步 12-15 执行、v106 审查补派（历史遗留）。工作区另有未提交改动，本轮只提交本轮文件。
 - 无需主人决定的事：半天口径已在等主人回复；轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-14 22:21 轮（建造轮，收尾期+Phase4 集成推进，主人令缩短间隔）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 13623、seq 差 0、critical 0、待审 0、open 1）；唯一 FAIL ⑧ #1219 alert-only（worker-01 用量证明 20:44 JST 领取未完成，21:53 已催办）。用量新鲜低于 95% 停派线。交付清单审计：v241 未勾 #1219、清理三至五步、v106 补派，本轮写 v242。
+- Phase4 基线同步（总管亲手，编码纪律已读卡）：现网 console.html 526787B sha d8960e68…56bbf、server.mjs 460792B sha d11b1269…b208 从 A7A 取回核 sha 一致，同步进仓库 console/，node --check 通过，密钥扫描无赋值痕迹；console/fleet-console.service 同步 CONSOLE_WRITE_AUTH=on、CONSOLE_TERMINAL_ENABLED=0（原 shadow 与现网不一致）。主对话并发派 #1223 脏改动分类（worker-02，实测 401 项）、#1224 基线同步方案（worker-01），并处置提交 ab59373（Phase4 cleanup：同步 v191/v132、删探针/截图/旧版，备份在仓库外），工作树 401 项降到个位数。本轮同步与 ab59373 同内容，未重复提交。
+- 本轮冒烟 #1225（worker-02）20261214v 完成并批准（评审 200）：源 41B sha cfc0bcc6…双路守门退出 0，smoke_dual_check 四格一致退出 0（回写 154B sha 11ef66d6…），smoke-latest.json 更新为 20261214v。
+- 全套测试：首跑 work/suite-20261214-2221.log 与 ab59373 清理并发，中途删文件致 tests-stubs 86 红，不作数；清理后复跑 node-verify+tests-stubs（work/suite-20261214-2221b.log）：node-verify 408/408，tests-stubs 1272/1281（8 红 1 跳过）。加首跑 Python 2069/2069、probe 10/10。8 红为同步 v191 后断言过期类：error_state_1036 3 项、skeleton_0049 2 项、token_localstorage_1052 2 项（403 不清令牌是 #1202 F-16 有意改动）、write_auth_808 整文件 20 过 5 失败。未全绿如实记，不报完成。已派 #1227 给 worker-01 逐项判定断言过期/真回归并修复（输入 inputs-20261214-2245/ 四件双路、基线 console-v191.html.b64 双路，正文写明编码纪律与杀伤力验证），验收交下一轮。
+- 在途：#1219 用量证明（worker-01，queued）、#1226 Phase4 处置（worker-02 claimed，其回报无仓库工作树阻塞、处置包已交付，主对话已处置）、#1227 修 8 红（worker-01）。成员手里均不超 3 件。
+- 遗留：#1227 验收后全套复跑转绿、#1219 验收、#1226 关闭或取消、清理备份垃圾（12-15）、v106 审查补派（历史遗留）。工作区探针截图与 shot-*.png 未入库。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
