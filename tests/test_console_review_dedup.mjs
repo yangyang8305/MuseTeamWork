@@ -332,6 +332,21 @@ test("12 事故夹具：#423 原样有两条相同首行「评审：过审」留
 });
 
 test("13 diff 只动评审写回：还原新增 helpers 与 handler 新段后，改后文件与基线逐字节一致", () => {
+  // #1037：v45 基线已删，逐字节还原无从比起；基线缺失时改查现行
+  // server 接线：#433 去重 helpers 与 finishReview 落定仍在，且改后
+  // 快照同样带这些标记。基线在时仍走原逐字节还原判定。
+  if (!fs.existsSync(path.join(ROOT, "server-v45.mjs"))) {
+    const cur = [path.join(ROOT, "console", "server.mjs"),
+      path.join(ROOT, "server.mjs")].find((p) => fs.existsSync(p));
+    assert.ok(cur, "现行 server.mjs 未找到");
+    const curSrc = fs.readFileSync(cur, "utf8");
+    for (const marker of ["function hasReviewVerdict(",
+      "async function fetchTaskForReview(", "finishReview"]) {
+      assert.ok(curSrc.includes(marker), `现行 server 缺 #433 接线：${marker}`);
+      assert.ok(serverSrc.includes(marker), `改后快照缺：${marker}`);
+    }
+    return;
+  }
   const base = fs.readFileSync(path.join(ROOT, "server-v45.mjs"), "utf8");
   let reverted = serverSrc;
   const hStart = reverted.indexOf("\n// 任务 #433：评审写回去重");

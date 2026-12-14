@@ -11,7 +11,8 @@ ExecStart=/usr/bin/node /home/radxa/fleet-console/server.mjs
 Restart=always
 RestartSec=5
 Environment=FLEET_CONSOLE_PORT=8380
-Environment=CONSOLE_WRITE_AUTH=shadow
+Environment=CONSOLE_WRITE_AUTH=on
+Environment=CONSOLE_TERMINAL_ENABLED=0
 
 [Install]
 WantedBy=multi-user.target

@@ -1,14 +1,85 @@
+// 任务 #1215：usage-forecast 校正跳变误报修复候选 server v132
+//   （未部署，总管部署）。基线 #1210 双监听候选 v131（457869 字节，
+//   sha256 9c1a4fb4...）叠加，不回退双监听。#1214 判定：chovy 台账
+//   29%→55% 校正跳变被两点增速外推报 critical 100。修法（最小修正案
+//   A+B）：相邻段涨 >10 点（与用量突增同一阈值）且段增速 >2%/h 视为
+//   疑似校正跳变，该段不参与增速，落点作新基线，基线后同口径点不足
+//   两点报 insufficient-history 不出预测；增速时间改优先 asof 数据
+//   时刻，缺失/不可解析才回落 recorded_at。突增/增速 warning 与真实
+//   高速 critical 不动，不关闭告警。
+// 任务 #1210：控制台双监听候选 server v131（未部署，总管部署）。
+//   基线现网 server v130（454226 字节，sha256
+//   f5083636288cfed591bc9aa8b5c2825ebbe8e9fdb2ad127d62401a2537cf8640）。
+//   根因：v130 只 listen 组网 IP，review_task.py 走 127.0.0.1 被拒
+//   连接；走组网 IP 来源非 loopback，中转头鉴权按设计回 401。
+//   修法：同一请求处理函数起两个 server 实例，分别绑组网 IP
+//   （HOST，环境可覆盖）与 127.0.0.1，不绑 0.0.0.0/:: 通配；
+//   HOST 被设成通配时回落组网 IP 并记日志。鉴权逻辑零改动：
+//   本机中转头仍须 loopback 来源 + 密钥恒定时间比对命中，
+//   组网侧带中转头仍 401。一侧绑失败只记日志、另一侧照常服务，
+//   两侧全失败进程以非零码退出（供 systemd 重启，不假活）。
+// 任务 #1204：审计整改 Phase3 集成候选 server v130（未部署）。
+//   基线现网 server v128（共享区 server-v128.mjs.b64，451523 字节）
+//   + #1202 F-15（/api/inbox 缓存与 limit 封顶、wsWalkCached 15 秒
+//   TTL）+ #1203 F-19（组网地址环境变量化）。F-19 默认值保留现网
+//   组网 IP：A7A 未设 EnvironmentFile 时绑定/连接行为与 v128 一致，
+//   设 FLEET_HOST/GHOSTBUS_URL/FLEET_WS_URL/FLEET_VNC_MAP_JSON 才覆盖。
+// 任务 #1195：审计整改 Phase1 F-05+F-06（候选，未部署，基于
+//   现网 console v188/server v126 叠加，不回退 Phase0）。
+// F-05 回收站双轨统一收口 fleet-ws（方案 A）：POST /api/ws/delete
+//   在能读到 fleet-ws 令牌时透传 DELETE /files/<path> 进 .trash/
+//   （控制台回收站可见、可恢复、7 天清理）；无令牌的离线单测才
+//   回落 wsDeleteFile 纯函数。DELETE /api/ws/trash 按 #855 直接
+//   403 purge disabled，不再死代理到 fleet-ws 管理接口。
+// F-06 用量过期守卫补齐四处派活/催报门：readUsageGate 跳过过期行
+//   （自动改派/模板派发/手动改派共用）、memberWeekPct 支持
+//   ignoreStale 且手动催报启用、fleet_send.py usage_guard 同口径。
+// 另加本机中转头写鉴权：来源为 loopback 且 x-bus-key 与
+//   relay-key.txt 或 x-agent-token 与 console-agent-token.txt
+//   恒定时间比对命中时放行写接口（总管 review_task.py 用）；
+//   外部来源仍强制 x-console-token 写令牌。
+// 任务 #1197：审计整改 Phase1 F-08+F-09 防崩与原子写（候选，未部署，
+//   基于 #1194 的 server v126 叠加，不回退 F-01~F-04）。
+// F-08：readJsonBody 按字节限流（超限 413）并捕获处理函数同步/异步
+//   异常回 500；terminal/review/review-bulk/owner-decision 四处手写
+//   body 路由改走 readJsonBody；new URL 包 try 畸形回 400；4 分钟
+//   定时器抽 runPeriodicTick 防重入、每步 catch、写回先于改派/催报。
+// F-09：全部 13 处状态 JSON 写改 writeJsonAtomic（临时文件+rename），
+//   写回模块 server-usage-nudge-writeback.mjs 两处同改（另文件交付）。
+// 任务 #1194：审计整改 Phase0 F-03+F-04 安全止血（候选，未部署，
+//   基于 #1193 的 server v125 叠加，不回退 F-01/F-02）。
+// F-03：WRITE_ROUTES 补 POST /api/ws/trash/restore 与
+//   DELETE /api/ws/trash 共 34 条（W33/W34，终端改 W32），
+//   RATE_LIMIT_WRITE_ROUTES 同步为 [...WRITE_ROUTES]；移除读接口
+//   无条件 Access-Control-Allow-Origin: *，改 CONSOLE_CORS_ORIGIN
+//   白名单精确命中 Origin 才回该值并带 Vary: Origin。
+// F-04：wsFileTarget 拦任意层级 .versions；POST /api/ws/cleanup
+//   拒 .trash/trash/.versions；wsCleanupTopDir 跳过受保护目录段。
+// 任务 #1193：审计整改 Phase0 F-01+F-02 安全止血（候选，未部署）。
+// F-01：终端须 TERMINAL_ENABLED 显式开启且写鉴权为 on 才可用，
+//   shadow/off/未开启时 POST /api/terminal/run 一律 403 不执行；
+//   子进程环境走 sanitizedTerminalEnv 白名单，不继承服务密钥类变量；
+//   写接口加 Origin/Sec-Fetch-Site 同源校验，跨站 403。
+// F-02：/api/ws/file 的 .html/.htm 改 text/plain + nosniff + CSP
+//   sandbox + attachment，防共享区 HTML 在控制台源下执行脚本。
+// 任务 #1192：workspace-quota 告警文件数停更修复（见 readDataLive）。
+//   实时分支新增一路 workspace_list_files（console 号 busCall，与
+//   agents/tasks/sync 同批并行），成功且形状正确时把 files 数组转成
+//   d.files 同形状对象覆盖 live.files，使 quota 计数与 relayFiles
+//   摘要都用实时文件表；该路失败或形状不对时只回落快照 files 并记
+//   一条可见日志，不整体回落、不抛错。journal 未比快照新时行为
+//   不变（不新增中转往返）；沿用 _liveCache journal mtime/size
+//   键控缓存，journal 未变不重复调。同步版与告警指纹/文案/阈值不变。
 // 任务 #930：控制台更新日志只读接口（见 GET /api/changelog 与
 //   readChangelog）。读同目录 changelog.json（gen_changelog.py 从
 //   git log 生成：最近 7 天、最多 150 条，JST），原样返回条目并附
 //   count；文件缺失或坏 JSON 时返回空列表加 error 字段，不回 500。
 //   只读接口，不进写接口鉴权与限速清单；不部署。
 // 任务 #904：控制台写接口尝试限速（见 RATE_LIMIT_MAX、checkWriteRateLimit、
-//   enforceWriteRateLimit）。全部 30 个写接口（WRITE_ROUTES 的 W1–W28，
-//   外加 POST /api/ws/trash/restore 与 DELETE /api/ws/trash）按来源地址
-//   滑动窗口限速：60 秒内超过 10 次写尝试，第 11 次起回 429 并记审计
+//   enforceWriteRateLimit）。全部写接口按来源地址滑动窗口限速：
+//   60 秒内超过 10 次写尝试，第 11 次起回 429 并记审计
 //   write.rate-limit；限速在令牌鉴权之前判定（尝试频率与有没有令牌是
-//   两件事，本任务不改令牌鉴权口径，WRITE_ROUTES 清单不变）。读接口
+//   两件事；#1194 起限速清单与 WRITE_ROUTES 34 条同步）。读接口
 //   不计数、不受限；正常频率下写接口行为与响应形状不变。不部署。
 // 任务 #895：控制台 /api/ws/file 文件读取 If-Range 条件分段（见
 //   serveWsFile）。200 与 206 响应带强 ETag "<size>-<mtimeMs>"（与
@@ -395,7 +466,23 @@ import { runUsageNudgeWriteback, writeUsageFile, isUsageStale,
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.FLEET_CONSOLE_PORT || 8380);
-const HOST = process.env.FLEET_CONSOLE_HOST || "100.126.115.63"; // #786：只绑组网 IP，默认 100.126.115.63
+const HOST = process.env.FLEET_CONSOLE_HOST || process.env.FLEET_HOST || "100.126.115.63"; // #786/#1204 F-19：只绑组网 IP，默认现网 IP，环境可覆盖
+// 任务 #1210：双监听。HOST 为组网侧绑定地址（默认现网组网 IP，
+// FLEET_CONSOLE_HOST/FLEET_HOST 覆盖口径不变）；另恒绑 127.0.0.1
+// 供本机 review_task.py 走 loopback 中转头鉴权。通配地址
+// （0.0.0.0/::/*）一律不绑：回落组网 IP，避免把控制台暴露到
+// 组网之外的网卡。resolveListenHosts 为纯函数，供测试断言。
+const LOOPBACK_HOST = "127.0.0.1";
+const DEFAULT_CONSOLE_HOST = "100.126.115.63";
+const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]", "*"]);
+function resolveListenHosts(host, fallback) {
+  const fbRaw = typeof fallback === "string" ? fallback.trim() : "";
+  const fb = fbRaw && !WILDCARD_HOSTS.has(fbRaw) ? fbRaw : DEFAULT_CONSOLE_HOST;
+  const h = typeof host === "string" ? host.trim() : "";
+  const primary = !h || WILDCARD_HOSTS.has(h) ? fb : h;
+  return primary === LOOPBACK_HOST ? [LOOPBACK_HOST] : [primary, LOOPBACK_HOST];
+}
+const LISTEN_HOSTS = resolveListenHosts(HOST, process.env.FLEET_HOST);
 const DATA_FILE = process.env.GHOSTBUS_DATA || "/home/radxa/ghostbus/ghostbus-data.json";
 const WS_ROOT = process.env.FLEET_WS_ROOT || "/home/radxa/fleet-workspace";
 const USAGE_FILE = path.join(DIR, "usage.json");
@@ -436,10 +523,20 @@ const BROWSER_STATUS_FILE = path.join(DIR, "browser-status.json");
 // worker-01 用 6081 端口，worker-02 用 6080 端口；未列出的成员无浏览器，
 // memberBrowser 返回的 vncUrl 为 null。映射与 browser-status.json 的试点
 // 状态无关：即使状态文件缺失，有浏览器的成员仍返回 vncUrl。
-const BROWSER_VNC_URLS = {
-  "worker-01": "http://100.126.115.63:6081/vnc.html",
-  "worker-02": "http://100.126.115.63:6080/vnc.html",
-};
+// #1204 F-19：FLEET_VNC_MAP_JSON 设了才覆盖；未设保留现网默认映射
+// （worker-01 6081 / worker-02 6080），坏 JSON/非对象按空映射不崩。
+const BROWSER_VNC_URLS = (() => {
+  const raw = process.env.FLEET_VNC_MAP_JSON;
+  if (raw === undefined) return {
+    "worker-01": "http://100.126.115.63:6081/vnc.html",
+    "worker-02": "http://100.126.115.63:6080/vnc.html",
+  };
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed : {};
+  } catch { return {}; }
+})();
 function memberVncUrl(name) {
   return Object.prototype.hasOwnProperty.call(BROWSER_VNC_URLS, name)
     ? BROWSER_VNC_URLS[name]
@@ -449,6 +546,21 @@ const HTML_FILE = path.join(DIR, "console.html");
 // 任务 #930：更新日志数据文件（gen_changelog.py 生成，与 server 同目录；
 // 测试可用环境变量指向桩文件，缺省与部署口径一致）。
 const CHANGELOG_FILE = process.env.FLEET_CONSOLE_CHANGELOG || path.join(DIR, "changelog.json");
+// 任务 #1197 F-09：状态 JSON 原子写。先写同目录临时文件（名带
+// pid+时间+随机后缀，并发写不互踩）再 rename 覆盖，断电/重启中断
+// 不会留下截断半成品；落盘形状与旧裸写一致（2 空格缩进）。
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 临时文件清理失败不掩盖原错 */ }
+    throw e;
+  }
+}
 // readChangelog：读 changelog.json 并归一为
 // {generatedAt, timezone, days, limit, count, entries}；文件缺失、坏 JSON
 // 或形状不对时返回空 entries 加 error 字段，绝不抛错（路由不回 500）。
@@ -485,7 +597,12 @@ function readChangelog(file = CHANGELOG_FILE) {
 // 中转写回：评审 verdict 与心跳走 GhostBus MCP。密钥与令牌在控制台目录下，
 // relay-key.txt（中转密钥）与 console-agent-token.txt（console 号令牌），
 // 都是 600 权限；读文件时 trim，只用于请求头/参数，绝不回传、不写进任何回报。
-const BUS_URL = process.env.GHOSTBUS_MCP_URL || "http://100.126.115.63:8377/mcp";
+const BUS_URL = (() => { // #1204 F-19：GHOSTBUS_URL/GHOSTBUS_MCP_URL/FLEET_HOST 覆盖，默认现网
+  const base = (process.env.GHOSTBUS_URL || process.env.GHOSTBUS_MCP_URL
+    || `http://${process.env.FLEET_HOST || "100.126.115.63"}:8377`)
+    .replace(/\/+$/, "");
+  return base.endsWith("/mcp") ? base : base + "/mcp";
+})();
 const BUS_KEY_FILE = process.env.RELAY_KEY_FILE || path.join(DIR, "relay-key.txt");
 const BUS_TOKEN_FILE = process.env.CONSOLE_AGENT_TOKEN_FILE || path.join(DIR, "console-agent-token.txt");
 const CONSOLE_AGENT = "console";
@@ -526,12 +643,12 @@ async function sendHeartbeat() {
 // 密钥约定与基线一致（relay-key.txt / console-agent-token.txt 的同款做法）：
 // fleet-ws token 取环境变量 FLEET_WS_TOKEN（有值时优先），否则读密钥文件
 // FLEET_WS_TOKEN_FILE（默认与本文件同目录的 fleet-ws-token.txt，600 权限）；
-// 地址取环境变量 FLEET_WS_URL，默认 http://100.126.115.63:8378。
+// 地址取环境变量 FLEET_WS_URL（或 FLEET_HOST 拼），默认 http://100.126.115.63:8378（#1204 F-19，未设环境与现网一致）。
 // 测试时把 FLEET_WS_URL 指向假 fleet-ws 即可替换写入目标，无需改代码。
 // path 为工作区相对路径（调用方已清洗，任务 #398 起可带子目录），写同名文件会覆盖旧内容。
 // 任务 #337：name 可带一层相对子目录（如 diagnosis/<快照文件名>），按段编码
 // 后 PUT，fleet-ws 按相对路径落盘；只传 basename 时行为与原来完全一致。
-const FLEET_WS_URL = (process.env.FLEET_WS_URL || "http://100.126.115.63:8378").replace(/\/+$/, "");
+const FLEET_WS_URL = (process.env.FLEET_WS_URL || `http://${process.env.FLEET_HOST || "100.126.115.63"}:8378`).replace(/\/+$/, "");
 const FLEET_WS_TOKEN_FILE = process.env.FLEET_WS_TOKEN_FILE || path.join(DIR, "fleet-ws-token.txt");
 function fleetWsToken() {
   const envToken = (process.env.FLEET_WS_TOKEN || "").trim();
@@ -632,7 +749,7 @@ function readReviews() {
   catch { return {}; }
 }
 function writeReviews(r) {
-  fs.writeFileSync(REVIEWS_FILE, JSON.stringify(r, null, 2));
+  writeJsonAtomic(REVIEWS_FILE, r);
 }
 
 // 任务 #706：高风险任务执行前审批门——标记判定与放行状态读写。
@@ -656,7 +773,7 @@ function readGateReleases() {
   } catch { return {}; }
 }
 function writeGateReleases(r) {
-  fs.writeFileSync(GATE_RELEASES_FILE, JSON.stringify(r, null, 2));
+  writeJsonAtomic(GATE_RELEASES_FILE, r);
 }
 function gateReleaseOf(releases, id) {
   return releases[String(id)] || null;
@@ -1110,7 +1227,7 @@ function readTemplates() {
   } catch { return []; }
 }
 function writeTemplates(list) {
-  fs.writeFileSync(TEMPLATES_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(TEMPLATES_FILE, list);
 }
 function templateById(list, id) {
   return list.find((t) => t.id === id) || null;
@@ -1228,7 +1345,7 @@ function readAlertsHistory() {
   } catch { return []; }
 }
 function writeAlertsHistory(list) {
-  fs.writeFileSync(ALERTS_HISTORY_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(ALERTS_HISTORY_FILE, list);
 }
 function readSilences() {
   try {
@@ -1237,7 +1354,7 @@ function readSilences() {
   } catch { return []; }
 }
 function writeSilences(list) {
-  fs.writeFileSync(ALERTS_SILENCE_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(ALERTS_SILENCE_FILE, list);
 }
 // 任务 #406：手动清除记录的读写（文件不存在或内容无效时视为空数组）。
 function readClears() {
@@ -1247,7 +1364,7 @@ function readClears() {
   } catch { return []; }
 }
 function writeClears(list) {
-  fs.writeFileSync(ALERTS_CLEARED_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(ALERTS_CLEARED_FILE, list);
 }
 // 任务 #406：手动清除一台当前告警。标识沿用现有指纹
 // level:kind:agent[:taskId]（与历史、alert_push 去重同一规则；
@@ -1323,7 +1440,7 @@ function readAudit() {
   } catch { return []; }
 }
 function writeAudit(list) {
-  fs.writeFileSync(AUDIT_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(AUDIT_FILE, list);
 }
 function auditActor(input) {
   return input && typeof input.by === "string" && input.by.trim()
@@ -1527,14 +1644,60 @@ function listSilences(nowMs) {
 function nonEmptyString(v) {
   return typeof v === "string" && v.trim().length > 0;
 }
+// 任务 #1197 F-08：请求体统一入口。按字节计数限流，超限回 413 并
+// 停止接收（响应发完再毁连接，不边毁边处理）；坏 JSON 回 400；
+// 处理函数同步抛错或异步拒绝一律捕获记日志回 500，绝不崩进程。
 function readJsonBody(req, res, limit, onData) {
-  let body = "";
-  req.on("data", (c) => { body += c; if (body.length > limit) req.destroy(); });
+  const chunks = [];
+  let size = 0;
+  let tooLarge = false;
+  req.on("data", (c) => {
+    if (tooLarge) return;
+    size += c.length;
+    if (size > limit) {
+      tooLarge = true;
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end('{"error":"body too large"}');
+        res.once("finish", () => { try { req.destroy(); } catch { /* 连接已断 */ } });
+      } else {
+        try { req.destroy(); } catch { /* 连接已断 */ }
+      }
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on("error", (e) => {
+    if (!tooLarge) console.error("request body error:", e && e.message ? e.message : e);
+  });
   req.on("end", () => {
+    if (tooLarge || res.writableEnded) return;
     let input = {};
-    try { input = JSON.parse(body || "{}"); }
-    catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
-    onData(input);
+    try {
+      input = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end('{"error":"bad json"}');
+    }
+    try {
+      Promise.resolve(onData(input)).catch((e) => {
+        console.error("route async handler error:", e && e.stack ? e.stack : e);
+        if (!res.headersSent && !res.writableEnded) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end('{"error":"internal error"}');
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      });
+    } catch (e) {
+      console.error("route sync handler error:", e && e.stack ? e.stack : e);
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end('{"error":"internal error"}');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   });
 }
 function reviewOf(reviews, id) {
@@ -1564,7 +1727,7 @@ function taskOutputs(t, allFiles) {
 // 走实时分支。applyReview、自动改派、告警、用量代码不动。
 function buildReviewFromData(d) {
   const reviews = readReviews();
-  const allFiles = wsWalk("") || [];
+  const allFiles = wsWalkCached("") || []; // #1202 F-15
   const done = (d.tasks || []).filter((t) => t.status === "done")
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   const item = (t) => {
@@ -1752,13 +1915,16 @@ async function readDataLive() {
   // 整体回落快照。任务 #675：bus_inbox 不再调用（生产上它用 console 号
   // 令牌必定抛 AGENT_AUTH，见上），messages 改读 journal 合并。
   try {
-    const [agentsR, tasksR, syncR] = await Promise.allSettled([
+    const [agentsR, tasksR, syncR, filesR] = await Promise.allSettled([
       busCall("bus_agents", { agent: CONSOLE_AGENT }),
       busCall("bus_list_tasks", { agent: CONSOLE_AGENT }),
       // 首页只取 headSeq（seq 字段）与自 base.seq 起的 25 条缺口事件；
       // 任务 #819：随后按 headSeq 锚定向前分页取满问询窗口（见下）。
       busCall("bus_sync", { agent: CONSOLE_AGENT,
         sinceSeq: typeof base.seq === "number" ? base.seq : 0, limit: 25 }),
+      // 任务 #1192：实时文件表一路（非必需，失败只回落快照 files，
+      // 见下 liveFiles 转换）；与 agents/tasks/sync 同批并行，不串行等待。
+      busCall("workspace_list_files", { agent: CONSOLE_AGENT }),
     ]);
     const agentsOk = agentsR.status === "fulfilled" && agentsR.value && Array.isArray(agentsR.value.agents);
     const tasksOk = tasksR.status === "fulfilled" && tasksR.value && Array.isArray(tasksR.value.tasks);
@@ -1789,6 +1955,28 @@ async function readDataLive() {
     if (journalAdds === null) {
       console.error("console live inbox journal failed, messages fall back to snapshot");
     }
+    // 任务 #1192：实时文件表覆盖快照 files。workspace_list_files 返回
+    // {files:[{path,bytes,sha256,updatedBy,updatedAt}]}；成功且形状正确
+    // （files 为数组、每项为带字符串 path 的对象）时转成 d.files 同形状
+    // 对象（键为 path，值含 bytes/updatedBy/updatedAt）覆盖 live.files，
+    // 使 computeAlerts 的 quota 计数与 relayFiles 摘要都用实时数。
+    // 该路失败或形状不对时只回落快照 files 并记一条可见日志，不整体
+    // 回落、不抛错（与 messages journal 回落同口径）；agents/tasks/sync
+    // 三路必需口径不变。结果随 live 进 _liveCache，journal 未变不重复调。
+    let liveFiles = base.files;
+    const filesOk = filesR.status === "fulfilled" && filesR.value
+      && Array.isArray(filesR.value.files)
+      && filesR.value.files.every((f) => f && typeof f === "object"
+        && typeof f.path === "string" && f.path.length > 0);
+    if (filesOk) {
+      liveFiles = {};
+      for (const f of filesR.value.files) {
+        liveFiles[f.path] = { bytes: f.bytes ?? null,
+          updatedBy: f.updatedBy ?? null, updatedAt: f.updatedAt ?? null };
+      }
+    } else {
+      console.error("console live workspace_list_files failed, files fall back to snapshot");
+    }
     // 任务 #661：bus_sync 返回的 events 是快照 seq 之后的缺口事件（自 base.seq 起，
     // 限 25 条），此前被丢弃，只取 headSeq。快照事件滞后时，#599 问询关卡与本次预取消
     // 核查都会漏看刚发生的 file.put/message.send——#656 很可能就是这么漏的。#661 把
@@ -1797,7 +1985,8 @@ async function readDataLive() {
     // 不了 live.events（#808 实测）。现把事件窗口改以 headSeq 锚定：缺口在上限内时
     // 自 base.seq 向前分页取满到 headSeq；缺口超上限时直接取 headSeq 前最近
     // INQUIRY_EVENT_MAX 条。分页失败只记日志、用已取到的事件继续（仍比旧 25 条
-    // 窗口新），不整体回落快照。relayFiles（files / workspace）仍用快照。
+    // 窗口新），不整体回落快照。relayFiles 的 files 自 #1192 起用实时
+    // 文件表（见上 liveFiles），workspace 字段仍用快照。
     let syncEvents = (syncR.value && Array.isArray(syncR.value.events))
       ? syncR.value.events : [];
     const headSeq = syncR.value.headSeq;
@@ -1847,7 +2036,7 @@ async function readDataLive() {
     mergedEvents.sort((a, b) => (typeof a.seq === "number" && typeof b.seq === "number")
       ? a.seq - b.seq : Date.parse(a.at || 0) - Date.parse(b.at || 0));
     const live = { ...base, agents: agentsR.value.agents, tasks: tasksR.value.tasks,
-      messages, seq: syncR.value.headSeq, events: mergedEvents };
+      messages, seq: syncR.value.headSeq, events: mergedEvents, files: liveFiles };
     _liveCache.headSeq = syncR.value.headSeq;
     _liveCache.journalMtimeMs = jst.mtimeMs; _liveCache.journalSize = jst.size;
     _liveCache.data = live;
@@ -1872,8 +2061,9 @@ function readUsage() {
 }
 // 任务 #824：用量预测——按当前增速推算到重置日。
 // 口径与 #814 用量增速一致：同一成员 usage.json 的 history 里，以最新
-// 记录点为锚，取 24 小时窗口内最早一点与最新点算增速（week_pct 涨点/小时，
-// 时间取 recorded_at，缺失时回落到 asof）；再从成员当前 week_pct 出发，
+// 记录点为锚，取 24 小时窗口内最早可用一点与最新点算增速（week_pct
+// 涨点/小时，时间取 asof 数据时刻，缺失/不可解析时回落 recorded_at，
+// #1215 方案 B）；再从成员当前 week_pct 出发，
 // 线性推算到该成员重置时间（members[].reset）时的 week_pct。
 // 阈值取 usage.json 的 alert_at_pct（缺省 80）与 pause_at_pct（缺省 95），
 // 与用量告警/停派线同一口径；返回字段名按缺省线 80%/95% 命名。
@@ -1884,6 +2074,14 @@ function readUsage() {
 const USAGE_FORECAST_WINDOW_MS = 24 * 3600 * 1000;
 const USAGE_FORECAST_WARN_PCT = 80;
 const USAGE_FORECAST_STOP_PCT = 95;
+// 任务 #1215 方案 A：疑似台账校正跳变段判定。涨幅阈值与用量突增告警
+// 同口径（#351 SPIKE_POINTS=10，涨 >10 点）；另加段增速门 >2%/h
+// （约 48 点/天，约为实测全天节奏 25 点/天的两倍）——慢涨 11 点历时
+// 11 小时是真实增速不当校正，29→55（26 点/8.5h，3.07%/h）才算跳变。
+// 跳变段不参与增速计算，落点作新基线；基线后同口径点不足两点报
+// insufficient-history，不出预测（突增/增速 warning 仍如实报台账变化）。
+const USAGE_FORECAST_JUMP_POINTS = 10;
+const USAGE_FORECAST_JUMP_RATE_PER_HOUR = 2;
 // 任务 #936 问题1：台账 reset 常见格式「2026-12-14 00:46 JST」Date.parse
 // 解析不了（预测永远 no-reset）；与 parseUsageAsof 同口径解析 JST/裸墙钟，
 // UTC 后缀按 UTC，带时区 ISO 走 Date.parse。解析不了回 NaN。
@@ -1898,7 +2096,12 @@ function parseUsageResetMs(value) {
   return Number.isFinite(t) ? t : NaN;
 }
 function usageForecastPointMs(h) {
-  return Date.parse(h.recorded_at || h.asof || 0) || 0;
+  // #1215 方案 B：优先 asof 数据时刻（parseUsageAsof 认自由文本
+  // 「2026-12-14 19:38 自查」与带时区 ISO），缺失/不可解析回落
+  // recorded_at 入账时刻；入账延迟不再压缩 span 放大增速。
+  const asofMs = parseUsageAsof(h.asof);
+  if (Number.isFinite(asofMs) && asofMs > 0) return asofMs;
+  return Date.parse(h.recorded_at || 0) || 0;
 }
 function computeUsageForecast(usage, nowMs) {
   const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -1932,7 +2135,28 @@ function computeUsageForecast(usage, nowMs) {
     const latest = points[points.length - 1];
     const inWindow = points.filter((p) => latest.t - p.t <= USAGE_FORECAST_WINDOW_MS);
     if (inWindow.length < 2) { base.status = "insufficient-history"; base.note = "24 小时内历史不足两点"; out.push(base); continue; }
-    const earliest = inWindow[0];
+    // #1215 方案 A：找窗口内最后一个疑似校正跳变段，基线移到其落点；
+    // 跳变前的点（含校正量）不参与增速。基线后不足两点即同口径历史
+    // 不足，报 insufficient-history 待下一点确认，不外推、不出告警。
+    let baseIdx = 0;
+    let jump = null;
+    for (let i = 1; i < inWindow.length; i++) {
+      const segHours = (inWindow[i].t - inWindow[i - 1].t) / 3600000;
+      const rise = inWindow[i].week_pct - inWindow[i - 1].week_pct;
+      if (segHours > 0 && rise > USAGE_FORECAST_JUMP_POINTS
+        && rise / segHours > USAGE_FORECAST_JUMP_RATE_PER_HOUR) {
+        baseIdx = i;
+        jump = { from: inWindow[i - 1].week_pct, to: inWindow[i].week_pct };
+      }
+    }
+    if (jump) base.correctionJump = jump;
+    const usable = inWindow.slice(baseIdx);
+    if (usable.length < 2) {
+      base.status = "insufficient-history";
+      base.note = `疑似台账校正跳变（${jump.from}% → ${jump.to}%），待同口径下一点确认增速`;
+      out.push(base); continue;
+    }
+    const earliest = usable[0];
     const spanHours = (latest.t - earliest.t) / 3600000;
     if (!(spanHours > 0)) { base.status = "insufficient-history"; base.note = "历史两点时间相同，无法算增速"; out.push(base); continue; }
     const rate = (latest.week_pct - earliest.week_pct) / spanHours;
@@ -2251,7 +2475,8 @@ const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
   ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
   ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8",
   ".py": "text/plain; charset=utf-8", ".js": "text/plain; charset=utf-8",
-  ".mjs": "text/plain; charset=utf-8", ".json": "application/json", ".html": "text/html; charset=utf-8" };
+  ".mjs": "text/plain; charset=utf-8", ".json": "application/json",
+  ".html": "text/plain; charset=utf-8", ".htm": "text/plain; charset=utf-8" };
 
 // 任务 #889：/api/ws/file Range 解析。返回 null 表示无 Range 或非法
 // Range（忽略、回 200 全文）；{start,end} 为可满足单段（end 已截断
@@ -2273,6 +2498,23 @@ function parseWsFileRange(rangeHeader, size) {
   const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
   return { start, end };
 }
+// 任务 #1193 F-02：共享区 HTML 不得以 text/html 在控制台源下打开
+// （存储型 XSS 可借写令牌/同源接口放大）。html/htm 一律 text/plain
+// + nosniff + CSP sandbox + attachment；其余类型响应头不变。
+function wsFileSecurityHeaders(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  if (ext !== ".html" && ext !== ".htm") return {};
+  const base = path.basename(String(filePath || "download.html"))
+    .replace(/[\r\n"\\]/g, "_") || "download.html";
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition":
+      `attachment; filename="${base}"; filename*=UTF-8''${encodeURIComponent(base)}`,
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+  };
+}
 // 任务 #889：/api/ws/file 发送（本地 fs 读取，resolveSafe 防穿越）。
 // 404 形状与改前一致；200/206/416 口径见 parseWsFileRange 与文件头。
 function serveWsFile(req, res, relPath) {
@@ -2284,6 +2526,7 @@ function serveWsFile(req, res, relPath) {
   }
   const size = st.size;
   const contentType = MIME[path.extname(p).toLowerCase()] || "application/octet-stream";
+  const securityHeaders = wsFileSecurityHeaders(p);
   // 任务 #895：强 ETag 与 fleet-ws 同格式 "<size>-<mtimeMs>"。
   const etag = `"${size}-${Math.floor(st.mtimeMs)}"`;
   const reqHeaders = req && req.headers ? req.headers : {};
@@ -2295,18 +2538,18 @@ function serveWsFile(req, res, relPath) {
   }
   if (range && range.unsatisfiable) {
     res.writeHead(416, { "Content-Range": `bytes */${size}`,
-      "Accept-Ranges": "bytes", "Content-Length": 0 });
+      "Accept-Ranges": "bytes", "Content-Length": 0, ...securityHeaders });
     return res.end();
   }
   if (range) {
     res.writeHead(206, { "Content-Type": contentType, ETag: etag,
-      "Accept-Ranges": "bytes",
+      ...securityHeaders, "Accept-Ranges": "bytes",
       "Content-Range": `bytes ${range.start}-${range.end}/${size}`,
       "Content-Length": range.end - range.start + 1 });
     return fs.createReadStream(p, { start: range.start, end: range.end }).pipe(res);
   }
   res.writeHead(200, { "Content-Type": contentType, ETag: etag,
-    "Accept-Ranges": "bytes", "Content-Length": size });
+    ...securityHeaders, "Accept-Ranges": "bytes", "Content-Length": size });
   return fs.createReadStream(p).pipe(res);
 }
 const IMG_EXT = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
@@ -2339,6 +2582,23 @@ function wsWalk(rel) {
   })(dir, rel || "");
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
+// 任务 #1202 F-15：wsWalk 15 秒 TTL 内存缓存。buildReviewFromData
+// 与 wsUsage 每 10 秒被前端轮询触发，全盘递归同步遍历阻塞事件
+// 循环；缓存后同一窗口内只遍历一次。控制台内文件变更成功时调
+// clearWsWalkCache() 立即失效；外部（fleet-ws 直写）变更最迟
+// 15 秒后可见。返回同一数组引用，调用方不得原地修改。
+const _wsWalkCache = new Map(); // rel -> { at, data }
+const WS_WALK_TTL_MS = 15000;
+function wsWalkCached(rel) {
+  const key = rel || "";
+  const hit = _wsWalkCache.get(key);
+  if (hit && Date.now() - hit.at < WS_WALK_TTL_MS) return hit.data;
+  const data = wsWalk(key);
+  _wsWalkCache.set(key, { at: Date.now(), data });
+  return data;
+}
+function clearWsWalkCache() { _wsWalkCache.clear(); }
+const wsWalkCacheClear = clearWsWalkCache; // 别名（测试/调用方两种命名）
 // 共享工作区用量与清理（任务 #277）：
 // GET /api/ws/usage：对 WS_ROOT 递归汇总（wsWalk，与 fleet-ws listing 同源），
 //   返回 {totalBytes, totalFiles, dirs:[{name, bytes, files}]}；dirs 只含顶层目录，
@@ -2348,7 +2608,7 @@ function wsWalk(rel) {
 //   {ok, dir, days, deleted:[{path, bytes}], deletedFiles, deletedBytes}，
 //   并记一条审计 ws.cleanup；days 缺省 30；dir 非法或不存在回 400/404。
 function wsUsage() {
-  const files = wsWalk("") || [];
+  const files = wsWalkCached("") || []; // #1202 F-15
   const dirs = new Map();
   let totalBytes = 0;
   for (const f of files) {
@@ -2372,15 +2632,19 @@ function wsUsage() {
 // 落在 WS_ROOT 内；另查父目录真实路径不经符号链接越出 WS_ROOT。
 // 删除只删单文件（目录拒绝），删前移入 WS_ROOT/trash/<时间戳>/<原相对
 // 路径> 可恢复（同名碰撞加序号后缀，不覆盖）；trash/ 与 .trash/ 内
-// 文件不许经本接口再删/改名，保护回收站。重命名目标已存在拒绝，
+// 文件不许经本接口再删/改名，保护回收站；任意层级 .versions/ 内
+// 文件同样写保护（#1194 F-04）。重命名目标已存在拒绝，
 // 新名含路径分隔符拒绝（safeVersionName）。审计 appendAudit 记
 // 时间（条目 at）/动作/路径，不记令牌。
 function wsFileTarget(rel) {
   const clean = safeWsRelPath(rel);
   if (!clean) return { error: 400, message: "bad path" };
-  const top = clean.split("/")[0];
+  const segs = clean.split("/");
+  const top = segs[0];
   if (top === "trash" || top === ".trash")
     return { error: 400, message: "trash files cannot be deleted or renamed here" };
+  if (segs.includes(".versions"))
+    return { error: 400, message: "versions are write-protected" };
   const full = resolveSafe(clean);
   if (!full || full === WS_ROOT) return { error: 400, message: "bad path" };
   let lst;
@@ -2423,9 +2687,47 @@ function wsDeleteFile(rel, actor) {
     console.error("ws delete failed:", e.message);
     return { error: 500, message: "delete failed" };
   }
+  wsWalkCacheClear(); // #1202 F-15
   appendAudit("ws.delete", `ws:${t.rel}`,
     `删除 ${t.rel}，移入回收站 ${trashRel}`, actor);
   return { ok: true, path: t.rel, trashPath: trashRel };
+}
+// 任务 #1195 F-05 方案 A：删除统一收口 fleet-ws 回收站。能读到
+// fleet-ws 令牌时透传 DELETE /files/<encoded>，文件进 .trash/ 并
+// 写 .trash/index.json（控制台回收站可见、可 sha256 校验恢复、
+// 7 天自动清理），不再进本地 trash/ 双轨。路径先过 wsFileTarget
+// 同款校验（受保护目录/穿越/目录拒绝）；上游非 2xx 原样回状态与
+// 错误、不回落本地删除（防双轨复活）；上游不可达回 502。
+// 返回 null 表示无 fleet-ws 令牌（离线单测），调用方回落
+// wsDeleteFile 纯函数兼容 test_console_ws_delete_rename_999。
+async function wsDeleteViaFleetWs(rel, actor) {
+  if (!fleetWsToken()) return null;
+  const t = wsFileTarget(rel);
+  if (t.error) return t;
+  if (t.lst.isDirectory())
+    return { error: 400, message: "cannot delete a directory" };
+  if (!t.lst.isFile() && !t.lst.isSymbolicLink())
+    return { error: 400, message: "only a single file can be deleted" };
+  const encoded = t.rel.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  let up;
+  try {
+    up = await fleetWsCall("DELETE", `/files/${encoded}`);
+  } catch (e) {
+    console.error("ws delete via fleet-ws failed:", e.message);
+    return { error: 502, message: "workspace unavailable" };
+  }
+  let data = null;
+  try { data = JSON.parse(up.buf.toString("utf8")); } catch {}
+  if (up.status < 200 || up.status >= 300) {
+    return { error: up.status,
+      message: (data && typeof data.error === "string" && data.error)
+        || "delete failed" };
+  }
+  const trashPath = (data && (data.trashPath || data.trash)) || ".trash/";
+  wsWalkCacheClear(); // #1202 F-15
+  appendAudit("ws.delete", `ws:${t.rel}`,
+    `删除 ${t.rel}，经 fleet-ws 移入回收站 ${trashPath}`, actor);
+  return { ok: true, path: t.rel, trashPath, via: "fleet-ws" };
 }
 function wsRenameFile(rel, newName, actor) {
   const name = safeVersionName(newName);
@@ -2448,6 +2750,7 @@ function wsRenameFile(rel, newName, actor) {
     console.error("ws rename failed:", e.message);
     return { error: 500, message: "rename failed" };
   }
+  wsWalkCacheClear(); // #1202 F-15
   appendAudit("ws.rename", `ws:${t.rel}`,
     `重命名 ${t.rel} → ${nextRel}`, actor);
   return { ok: true, path: t.rel, newPath: nextRel };
@@ -2458,6 +2761,11 @@ function wsCleanupTopDir(dir, days) {
   const files = wsWalk(dir) || [];
   const deleted = [];
   for (const f of files) {
+    // #1194 F-04：受保护目录段（任意层级）永不经清理删除，防普通
+    // 目录清理顺带清空版本快照/回收站（顶层 dir 本身另在路由拒）。
+    const segs = f.path.split("/");
+    if (segs.includes(".versions") || segs.includes(".trash")
+        || segs.includes("trash")) continue;
     const m = Date.parse(f.mtime || "");
     if (!Number.isFinite(m) || m >= cutoff) continue;
     const full = resolveSafe(f.path);
@@ -2466,6 +2774,7 @@ function wsCleanupTopDir(dir, days) {
     deleted.push({ path: f.path, bytes: typeof f.size === "number" ? f.size : 0 });
   }
   deleted.sort((a, b) => a.path.localeCompare(b.path));
+  if (deleted.length) wsWalkCacheClear(); // #1202 F-15
   return deleted;
 }
 // 工作区文件搜索（任务 #315）：
@@ -2899,7 +3208,7 @@ function readProfiles() {
   } catch { return []; }
 }
 function writeProfiles(list) {
-  fs.writeFileSync(PROFILES_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(PROFILES_FILE, list);
 }
 function profileByName(list, name) {
   return list.find((p) => p.name === name) || null;
@@ -2944,7 +3253,7 @@ function readDispatchPause() {
   } catch { return []; }
 }
 function writeDispatchPause(list) {
-  fs.writeFileSync(DISPATCH_PAUSE_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(DISPATCH_PAUSE_FILE, list);
 }
 function dispatchPauseByName(list, name) {
   return list.find((r) => r.name === name) || null;
@@ -3021,7 +3330,7 @@ function readSouls() {
   } catch { return []; }
 }
 function writeSouls(list) {
-  fs.writeFileSync(SOULS_FILE, JSON.stringify(list, null, 2));
+  writeJsonAtomic(SOULS_FILE, list);
 }
 function soulByName(list, name) {
   return list.find((r) => r.name === name) || null;
@@ -3406,7 +3715,8 @@ function computeAlertsFromData(d, usage, nowMs) {
   // 任务 #640：共享区文件数配额告警——files 段条目数达上限 80% 时 warning、
   // 95% 时 critical；低于阈值不报警。计数取 d.files 的键数（与 bus_status
   // 的 files 字段同一口径：同一份 state.files；computeAlerts 已读入该数据，
-  // 不另调 workspace_list_files，/api/alerts 每次调用不新增中转往返）。
+  // 本函数不另调 workspace_list_files。实时路径的 d.files 自 #1192 起由
+  // readDataLive 以 workspace_list_files 覆盖，同步路径仍为快照 files）。
   // agent 用 console（系统级告警，无归属成员）；计数进指纹（见
   // alertFingerprint），清掉后计数再涨是新指纹、可重新出现，同一计数
   // 指纹不变、不重复推（见 #425/#479 教训）。
@@ -3878,7 +4188,7 @@ function readAutoReassign() {
   return { enabled: true, reassigned: {}, autoCreated: [], alerted: {}, history: [], inquiries: {}, progress: {} };
 }
 function writeAutoReassign(state) {
-  fs.writeFileSync(AUTO_REASSIGN_FILE, JSON.stringify(state, null, 2));
+  writeJsonAtomic(AUTO_REASSIGN_FILE, state);
 }
 // 任务 #795：auto_reassign.json 的 mtime（ISO），供轮检开关状态项在开关关闭时
 // 写明最后一次改动时间；文件缺失时为 null。只读，不改开关语义。
@@ -3919,8 +4229,12 @@ function readUsageGate(label) {
     ? usage.pause_at_pct : 95;
   const excluded = new Set();
   const weekPct = new Map();
+  const now = Date.now();
   for (const m of usage.members) {
     if (m && typeof m.name === "string" && typeof m.week_pct === "number") {
+      // #1195 F-06：过期/过重置的旧周值不拦派活与改派（与 #1176
+      // applyUsageAutoPause/computeAlerts 同口径 isUsageStale）。
+      if (isUsageStale(m, now)) continue;
       weekPct.set(m.name, m.week_pct);
       if (m.week_pct >= pauseAt) excluded.add(m.name);
     }
@@ -4654,10 +4968,14 @@ function usageNudgeBody() {
 }
 // 用量催报（任务 #429）：读 usage.json 里该成员的本周用量（week_pct）。
 // 无记录或非数字时返回 null（无法判定已到线，按未到线处理，允许催报）。
-function memberWeekPct(name) {
+function memberWeekPct(name, opts = {}) {
   const u = readUsage();
   const m = (u.members || []).find((x) => x.name === name) || null;
-  return m && typeof m.week_pct === "number" ? m.week_pct : null;
+  if (!m || typeof m.week_pct !== "number") return null;
+  // #1195 F-06：手动催报传 ignoreStale，过期/过重置旧值按无记录
+  // 处理（返回 null 放行催报新一周用量）；其余调用方口径不变。
+  if (opts && opts.ignoreStale && isUsageStale(m)) return null;
+  return m.week_pct;
 }
 
 // 用量过期自动催报（任务 #580）：复用 4 分钟定时器节拍，每次检查 usage.json。
@@ -4712,7 +5030,7 @@ function readUsageAutoNudge() {
   return { lastNudgedAt: {} };
 }
 function writeUsageAutoNudge(state) {
-  fs.writeFileSync(USAGE_AUTO_NUDGE_FILE, JSON.stringify(state, null, 2));
+  writeJsonAtomic(USAGE_AUTO_NUDGE_FILE, state);
 }
 async function runUsageAutoNudge(nowMs) {
   if (usageAutoNudgeRunning)
@@ -4836,7 +5154,7 @@ function readClaimSilenceNudge() {
   return { nudgedAt: {} };
 }
 function writeClaimSilenceNudge(state) {
-  fs.writeFileSync(CLAIM_SILENCE_NUDGE_FILE, JSON.stringify(state, null, 2));
+  writeJsonAtomic(CLAIM_SILENCE_NUDGE_FILE, state);
 }
 // 审计兜底：此前是否已对该任务记过领取静默催报（task.nudge，含 claim-silence）。
 function hasClaimSilenceNudgeAudit(taskId) {
@@ -5478,7 +5796,7 @@ async function getChannel(name, thread, bus = busCall) {
   return readChannelThread(name, thread, bus);
 }
 // 任务 #808：控制台写接口令牌鉴权（设计 task-804/console-write-auth-design-804.md §1）。
-// 只对 28 个写接口（W1–W28，见 WRITE_ROUTES）做前置鉴权：先鉴权后业务，
+// 只对 34 个写接口（W1–W34，见 WRITE_ROUTES）做前置鉴权：先鉴权后业务，
 // 鉴权失败直接 401 {"error":"unauthorized"}，不区分缺失与错误，不回显令牌信息。
 // 令牌明文永不落盘：服务端只存 SHA-256 摘要（文件 console-write-token.sha256，
 // 600 权限，与 relay-key.txt / console-agent-token.txt 同目录，沿用 readSecret
@@ -5486,12 +5804,15 @@ async function getChannel(name, thread, bus = busCall) {
 // 开关 CONSOLE_WRITE_AUTH：默认 on（强制鉴权）；off 关闭鉴权直接放行并记审计
 // auth.disabled；shadow 为影子模式（设计 §4.1 第 1 步）：只记审计 auth.shadow，
 // 不拒绝任何请求。鉴权失败记审计 auth.denied（时间、接口、来源 IP，不记令牌值）。
-// 读接口与静态页不走本中间件。写接口响应不带 Access-Control-Allow-Origin: *（§2.4）。
+// 读接口与静态页不走本中间件。写接口响应不带 Access-Control-Allow-Origin
+// （§2.4；#1194 F-03 起读接口亦无通配 ACAO，仅白名单精确命中才回）。
 // 部署时总管在服务端生成令牌与摘要文件；轮换 = 更新摘要文件 + 重启（§4.3）。
 // 不部署到 A7A。
 const WRITE_TOKEN_DIGEST_FILE = process.env.CONSOLE_WRITE_TOKEN_FILE || path.join(DIR, "console-write-token.sha256");
 const WRITE_AUTH_MODE = (process.env.CONSOLE_WRITE_AUTH || "on").trim().toLowerCase();
-// 28 个写接口（设计 §0，W1–W28）：方法 + 路径（:id 为数字段，与各路由的正则一致）。
+// 34 个写接口（W1–W34）：方法 + 路径（:id 为数字段，与各路由的正则一致）。
+// #1194 F-03：补 W33/W34 两条回收站写路由（此前只在限速清单，绕过
+// 写令牌鉴权且被送上通配 ACAO）；终端标号重复的 W30 改 W32。
 const WRITE_ROUTES = [
   ["POST", /^\/api\/review$/], // W1
   ["POST", /^\/api\/review\/bulk$/], // W2
@@ -5524,7 +5845,9 @@ const WRITE_ROUTES = [
   ["POST", /^\/api\/message\/send$/], // W29（#945 主人直接发消息）
   ["POST", /^\/api\/ws\/delete$/], // W30（#999 文件管理删除，移入 trash/）
   ["POST", /^\/api\/ws\/rename$/], // W31（#999 文件管理重命名）
-  ["POST", /^\/api\/terminal\/run$/], // W30（#998 终端页签：执行命令，写令牌鉴权）
+  ["POST", /^\/api\/terminal\/run$/], // W32（#998 终端页签：执行命令，写令牌鉴权）
+  ["POST", /^\/api\/ws\/trash\/restore$/], // W33（回收站恢复）
+  ["DELETE", /^\/api\/ws\/trash$/], // W34（回收站彻底清除）
 ];
 function isConsoleWriteRoute(method, pathname) {
   return WRITE_ROUTES.some(([m, re]) => m === method && re.test(pathname));
@@ -5547,6 +5870,31 @@ function writeTokenMatches(token, digestHex) {
 function clientIp(req) {
   return (req.socket && req.socket.remoteAddress) || "";
 }
+// 任务 #1195：本机中转头写鉴权（总管脚本 review_task.py 用）。
+// 来源必须是 loopback（127.0.0.1/::1/::ffff:127.0.0.1），且
+// x-bus-key 与 relay-key.txt 或 x-agent-token 与
+// console-agent-token.txt 任一恒定时间比对命中（密钥文件与
+// busCall 同源同目录，服务端只读不回显）；外部来源带中转头
+// 也不放行，仍强制 x-console-token 写令牌。secrets 可注入供测试。
+function isLoopbackIp(ip) {
+  const v = normalizeRateLimitIp(ip);
+  return v === "127.0.0.1" || v === "::1";
+}
+function secretEquals(presented, expected) {
+  if (typeof presented !== "string" || !presented
+      || typeof expected !== "string" || !expected) return false;
+  const a = crypto.createHash("sha256").update(presented, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+function isLocalRelayWriteRequest(req, secrets) {
+  if (!isLoopbackIp(clientIp(req))) return false;
+  const s = secrets || { busKey: readSecret(BUS_KEY_FILE),
+    agentToken: readSecret(BUS_TOKEN_FILE) };
+  const headers = (req && req.headers) || {};
+  return secretEquals(headers["x-bus-key"], s.busKey)
+    || secretEquals(headers["x-agent-token"], s.agentToken);
+}
 // requireWriteToken：写接口前置鉴权中间件。放行返回 true；
 // 拒绝时已回 401 并记审计，返回 false，调用方直接 return。
 function requireWriteToken(req, res, pathname) {
@@ -5566,23 +5914,52 @@ function requireWriteToken(req, res, pathname) {
     return true;
   }
   if (ok) return true;
+  // #1195：本机中转头（loopback + relay-key/console-agent-token）
+  // 作为写令牌的等价凭证，外部来源不适用（见 isLocalRelayWriteRequest）。
+  if (isLocalRelayWriteRequest(req)) {
+    appendAudit("auth.local-relay", pathname,
+      `本机中转头鉴权放行；来源 ${ip}`, "system");
+    return true;
+  }
   appendAudit("auth.denied", pathname,
     `写接口鉴权失败（未收到令牌或令牌错误），返回 401；来源 ${ip}`, "system");
   res.writeHead(401, { "Content-Type": "application/json" });
   res.end('{"error":"unauthorized"}');
   return false;
 }
-// 任务 #904：控制台写接口尝试限速。覆盖全部写接口：WRITE_ROUTES（W1–W28，
-// 令牌鉴权清单，本任务不改）外加两条未进鉴权清单的写接口
-// POST /api/ws/trash/restore、DELETE /api/ws/trash，合 30 条；限速清单与
-// 鉴权清单分开维护，扩限速覆盖不顺带扩鉴权范围。
+// 任务 #1193 F-01：写接口同源校验。shadow/off 时令牌不构成防线，
+// 跨站表单/脚本不得借浏览器发写请求：Origin 存在时其 host 必须与
+// Host 逐字同源（协议不比，兼容代理 https->http），Origin 为 null/
+// 非法/无 Host 一律拒绝；Sec-Fetch-Site: cross-site 同样拒绝。
+// 无 Origin 的非浏览器调用（curl/脚本）放行，仍受令牌鉴权与限速。
+function isSameOriginWriteRequest(req) {
+  const headers = (req && req.headers) || {};
+  const fetchSite = String(headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (fetchSite === "cross-site") return false;
+  const origin = headers.origin;
+  if (origin === undefined || origin === null || origin === "") return true;
+  const host = String(headers.host || "").trim().toLowerCase();
+  if (!host) return false;
+  let parsed;
+  try { parsed = new URL(String(origin).trim()); } catch { return false; }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return parsed.host.toLowerCase() === host;
+}
+function requireSameOriginWrite(req, res, pathname) {
+  if (isSameOriginWriteRequest(req)) return true;
+  appendAudit("auth.origin-denied", pathname,
+    `写接口跨站来源已拒绝（Origin/Sec-Fetch-Site 非同源），返回 403；来源 ${clientIp(req)}`,
+    "system");
+  res.writeHead(403, { "Content-Type": "application/json" });
+  res.end('{"error":"cross-origin write forbidden"}');
+  return false;
+}
+// 任务 #904：控制台写接口尝试限速。覆盖全部写接口。
+// #1194 F-03：两条回收站写路由已并入 WRITE_ROUTES（W33/W34），
+// 限速清单与鉴权清单同步为同一份 34 条，不再分开维护防漏。
 const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 60000;
-const RATE_LIMIT_WRITE_ROUTES = [
-  ...WRITE_ROUTES,
-  ["POST", /^\/api\/ws\/trash\/restore$/],
-  ["DELETE", /^\/api\/ws\/trash$/],
-];
+const RATE_LIMIT_WRITE_ROUTES = [...WRITE_ROUTES];
 function isRateLimitedWriteRoute(method, pathname) {
   return RATE_LIMIT_WRITE_ROUTES.some(([m, re]) => m === method && re.test(pathname));
 }
@@ -5656,7 +6033,7 @@ function enforceWriteRateLimit(req, res, pathname, deps = {}) {
 }
 
 // 任务 #998：控制台终端页签服务端（POST /api/terminal/run）。
-// 鉴权复用写令牌机制：本路由已进 WRITE_ROUTES（W30），入口先过
+// 鉴权复用写令牌机制：本路由已进 WRITE_ROUTES（W32，#1194 改号），入口先过
 // requireWriteToken（X-Console-Token），无令牌/错令牌 401 且不执行；
 // 限速清单由 WRITE_ROUTES 展开，自动覆盖。命令以服务用户在 A7A 上
 // 经 /bin/sh -c 执行，超时 30 秒，单路输出上限 256KB 截断并标注；
@@ -5665,6 +6042,29 @@ function enforceWriteRateLimit(req, res, pathname, deps = {}) {
 // 命令与结果记审计（terminal.run / terminal.rejected：时间由审计
 // 条目自带，含命令、cwd、退出码/拒绝原因），绝不记令牌。
 const TERMINAL_HOME = process.env.FLEET_TERMINAL_HOME || "/home/radxa";
+// 任务 #1193 F-01：终端是 RCE 面，默认关闭。只有 TERMINAL_ENABLED
+// 显式为 1/true/on/yes 且写鉴权模式为 on（shadow/off 下令牌不拒绝，
+// 终端不得借影子模式裸奔）时才启用；其余一律拒绝执行。
+function isTerminalEnabled(env = process.env, writeAuthMode = WRITE_AUTH_MODE) {
+  if (String(writeAuthMode || "").trim().toLowerCase() !== "on") return false;
+  const v = String((env && env.TERMINAL_ENABLED) || "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "on" || v === "yes";
+}
+// 任务 #1193 F-01：终端子进程环境白名单。服务进程环境含中转/共享区
+// 等密钥类变量，绝不整包继承；只保留运行必需项，HOME/TERM 固定。
+const TERMINAL_ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "LC_CTYPE",
+  "TZ", "USER", "LOGNAME", "SHELL"];
+function sanitizedTerminalEnv(env = process.env, home = TERMINAL_HOME) {
+  const out = {};
+  for (const key of TERMINAL_ENV_ALLOWLIST) {
+    const v = env && env[key];
+    if (typeof v === "string" && v) out[key] = v;
+  }
+  if (!out.PATH) out.PATH = "/usr/local/bin:/usr/bin:/bin";
+  out.HOME = home;
+  out.TERM = "dumb";
+  return out;
+}
 const TERMINAL_TIMEOUT_MS = 30000;
 const TERMINAL_OUTPUT_LIMIT = 256 * 1024;
 // 危险命令清单：命中即拒绝。只拦毁灭性/停机类，不拦日常运维命令。
@@ -5765,7 +6165,7 @@ function runTerminalCommand(cmd, cwd, opts = {}) {
   return new Promise((resolve) => {
     const child = spawn("/bin/sh", ["-c", text], {
       cwd: cur.cwd,
-      env: { ...process.env, HOME: home, TERM: "dumb" },
+      env: sanitizedTerminalEnv(opts.env || process.env, home),
     });
     const outChunks = [], errChunks = [];
     let outLen = 0, errLen = 0, timedOut = false, settled = false;
@@ -5802,32 +6202,52 @@ function runTerminalCommand(cmd, cwd, opts = {}) {
     child.on("close", (code) => done(code, null));
   });
 }
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, "http://x");
+// 任务 #1210：请求处理函数抽出命名，组网/loopback 两侧 server
+// 实例共用同一份处理逻辑与进程内状态，不双轨实现。
+const handleConsoleRequest = (req, res) => {
+  // 任务 #1197 F-08：畸形 req.url 回 400，不抛到进程层。
+  let url;
+  try { url = new URL(req.url, "http://x"); } catch {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    return res.end('{"error":"bad url"}');
+  }
   // 任务 #879：/api JSON 响应 gzip 包装须在写接口鉴权 401 之前安装，
   // 使全部 /api JSON（含错误体）走同一发送规则；非 /api 不安装。
   installApiJsonGzip(req, res, url.pathname);
-  // 任务 #808：写接口不带 Access-Control-Allow-Origin: *（设计 §2.4）；
-  // 读接口与静态页保持现状。写接口先过令牌鉴权再进业务（设计 §1.3）。
-  // OPTIONS 预检到写接口路径时同样不带该头（预检因此不通过，跨域写调用被拦）。
+  // 任务 #808：写接口不带 Access-Control-Allow-Origin（设计 §2.4）。
+  // #1194 F-03：读接口亦移除无条件通配 ACAO（任意外站可跨域窃取
+  // 全量读数据）；控制台同源部署不需跨域，个别工具经环境变量
+  // CONSOLE_CORS_ORIGIN 白名单（单个精确 Origin）放行。写接口与
+  // 写路径 OPTIONS 预检永不带该头。写接口先过令牌鉴权再进业务。
   const isWrite = isConsoleWriteRoute(req.method, url.pathname);
-  if (!isWrite && !(req.method === "OPTIONS" && isConsoleWriteRoutePath(url.pathname)))
-    res.setHeader("Access-Control-Allow-Origin", "*");
-  // 任务 #904：写尝试先过限速（30 条写接口全覆盖，含未进鉴权清单的两条
-  // ws/trash 写接口），超限 429；未超限再走原令牌鉴权，顺序与形状不变。
+  const allowedCorsOrigin = (process.env.CONSOLE_CORS_ORIGIN || "").trim();
+  if (allowedCorsOrigin && !isWrite && !(req.method === "OPTIONS" && isConsoleWriteRoutePath(url.pathname))
+      && req.headers.origin === allowedCorsOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", allowedCorsOrigin);
+    res.setHeader("Vary", "Origin");
+  }
+  // 任务 #1193 F-01：写接口（含 #1194 并入的 W33/W34）与写路径
+  // OPTIONS 预检先过同源校验，跨站 403，不进限速/鉴权/业务。
+  if ((isRateLimitedWriteRoute(req.method, url.pathname)
+      || (req.method === "OPTIONS" && isConsoleWriteRoutePath(url.pathname)))
+    && !requireSameOriginWrite(req, res, url.pathname)) return;
+  // 任务 #904：写尝试先过限速（34 条写接口全覆盖），超限 429；
+  // 未超限再走原令牌鉴权，顺序与形状不变。
   if (isRateLimitedWriteRoute(req.method, url.pathname)
     && !enforceWriteRateLimit(req, res, url.pathname)) return;
   if (isWrite && !requireWriteToken(req, res, url.pathname)) return;
-  // 任务 #998：终端执行（鉴权已在入口按 W30 完成，401 不进到这里）。
+  // 任务 #998：终端执行（鉴权已在入口按 W32 完成，401 不进到这里）。
   if (url.pathname === "/api/terminal/run" && req.method === "POST") {
-    let body = "";
-    req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
-    req.on("end", async () => {
-      let input = {};
-      try { input = JSON.parse(body || "{}"); } catch {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        return res.end('{"error":"bad json"}');
-      }
+    // 任务 #1193 F-01：shadow/off 或 TERMINAL_ENABLED 未开启时终端
+    // 一律 403 不执行（shadow 下 requireWriteToken 不拒绝，此处兜底）。
+    if (!isTerminalEnabled()) {
+      appendAudit("terminal.rejected", "/api/terminal/run",
+        `终端未启用（TERMINAL_ENABLED 未开启或写鉴权非 on，当前模式 ${WRITE_AUTH_MODE}），返回 403 不执行`,
+        "system");
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end('{"error":"terminal disabled"}');
+    }
+    readJsonBody(req, res, 20000, async (input) => {
       const cmd = typeof input.cmd === "string" ? input.cmd : "";
       const r = await runTerminalCommand(cmd, input.cwd);
       if (r.rejected) {
@@ -5845,11 +6265,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === "/api/review" && req.method === "POST") {
-    let body = "";
-    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on("end", async () => {
-      let input = {};
-      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    readJsonBody(req, res, 10000, async (input) => {
       const id = Number(input.id);
       const decision = input.decision;
       if (!id || (decision !== "approved" && decision !== "rejected")) {
@@ -5887,11 +6303,7 @@ const server = http.createServer((req, res) => {
   // review.bulk 汇总审计（target review:bulk）。ids 为空、超过 50 个、
   // decision 非法或驳回无原因回 400。
   if (url.pathname === "/api/review/bulk" && req.method === "POST") {
-    let body = "";
-    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on("end", async () => {
-      let input = {};
-      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    readJsonBody(req, res, 10000, async (input) => {
       const ids = input.ids;
       const decision = input.decision;
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > REVIEW_BULK_MAX_IDS
@@ -5927,11 +6339,7 @@ const server = http.createServer((req, res) => {
   // review.owner-decision 审计）；逐项结果不中断整批，单项失败只记进
   // results。ids 为空、超过 50 个或 note 为空回 400。
   if (url.pathname === "/api/review/owner-decision" && req.method === "POST") {
-    let body = "";
-    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on("end", () => {
-      let input = {};
-      try { input = JSON.parse(body || "{}"); } catch { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    readJsonBody(req, res, 10000, (input) => {
       const ids = input.ids;
       const note = String(input.note || "").slice(0, 500);
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > REVIEW_BULK_MAX_IDS || !note.trim()) {
@@ -6082,9 +6490,9 @@ const server = http.createServer((req, res) => {
     const limitRaw = url.searchParams.get("limit");
     const limitNum = limitRaw === null ? 50 : Number(limitRaw);
     const limit = Number.isFinite(limitNum) && limitNum > 0
-      ? Math.floor(limitNum) : 50;
+      ? Math.min(500, Math.floor(limitNum)) : 50; // #1202 F-15 封顶
     let d;
-    try { d = readData(); } catch (e) {
+    try { d = readDataCached(); } catch (e) { // #1202 F-15 不重读 91MB
       console.error("inbox failed:", e.message);
       res.writeHead(502); res.end(JSON.stringify({ error: "inbox unavailable" }));
       return;
@@ -6294,7 +6702,7 @@ const server = http.createServer((req, res) => {
           lastSeenAt: gate.lastSeenAt }));
       }
       // 任务 #429：本周用量 ≥80% 不催——已到线，催无意义。
-      const weekPct = memberWeekPct(member);
+      const weekPct = memberWeekPct(member, { ignoreStale: true });
       if (weekPct !== null && weekPct >= USAGE_NUDGE_LIMIT_PCT) {
         appendAudit("usage.nudge-refused", `member:${member}`,
           `拒绝催报给 ${member}：本周用量 ${weekPct}% 已到 ${USAGE_NUDGE_LIMIT_PCT}%（含）以上，催无意义；未建任务`,
@@ -7192,8 +7600,10 @@ async function cancelTaskOne(id, by) {
   // 鉴权/限速已由 WRITE_ROUTES 中间件前置处理；校验与审计见
   // wsDeleteFile / wsRenameFile。成功刷新由前端负责。
   if (url.pathname === "/api/ws/delete" && req.method === "POST") {
-    readJsonBody(req, res, 10000, (input) => {
-      const r = wsDeleteFile(input.path, auditActor(input));
+    readJsonBody(req, res, 10000, async (input) => {
+      // #1195 F-05：优先 fleet-ws 回收站收口；无令牌离线才回落本地。
+      const r = (await wsDeleteViaFleetWs(input.path, auditActor(input)))
+        || wsDeleteFile(input.path, auditActor(input));
       if (r.error) {
         res.writeHead(r.error, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ error: r.message }));
@@ -7238,6 +7648,7 @@ async function cancelTaskOne(id, by) {
         console.error("ws upload failed:", e.message);
         res.writeHead(502); return res.end(JSON.stringify({ error: "workspace write failed" }));
       }
+      wsWalkCacheClear(); // #1202 F-15
       appendAudit("ws.upload", `ws:${name}`,
         `上传 ${name}（${buf.length} 字节，sha256 ${sha256}）`, auditActor(input));
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -7293,6 +7704,7 @@ async function cancelTaskOne(id, by) {
     const rel = safeWsRelPath(url.searchParams.get("path") || "");
     if (!rel) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
     fleetWsCall("POST", `/trash/restore?path=${encodeURIComponent(rel)}`).then((up) => {
+      if (up.status >= 200 && up.status < 300) wsWalkCacheClear(); // #1202 F-15
       res.writeHead(up.status, { "Content-Type": up.contentType });
       res.end(up.buf);
     }).catch((e) => {
@@ -7304,13 +7716,15 @@ async function cancelTaskOne(id, by) {
   if (url.pathname === "/api/ws/trash" && req.method === "DELETE") {
     const rel = safeWsRelPath(url.searchParams.get("path") || "");
     if (!rel) { res.writeHead(400); return res.end('{"error":"bad path"}'); }
-    fleetWsCall("DELETE", `/trash?path=${encodeURIComponent(rel)}`).then((up) => {
-      res.writeHead(up.status, { "Content-Type": up.contentType });
-      res.end(up.buf);
-    }).catch((e) => {
-      console.error("ws trash purge failed:", e.message);
-      res.writeHead(502); res.end(JSON.stringify({ error: "workspace unavailable" }));
-    });
+    // #1195 F-05 方案 A：彻底清除须 fleet-ws 管理令牌，浏览器按
+    // #855 不保存管理令牌，控制台不再死代理（旧实现只带
+    // x-fleet-token 永远 403）；直接明示改走总管侧管理工具。
+    appendAudit("ws.trash-purge-disabled", `ws:${rel}`,
+      "控制台彻底清除已禁用（purge disabled），请用总管侧管理工具",
+      "system");
+    res.writeHead(403, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(
+      { error: "purge disabled in console; use coordinator admin tool" }));
     return;
   }
   if (url.pathname === "/api/ws") {
@@ -7352,12 +7766,17 @@ async function cancelTaskOne(id, by) {
   }
   // 共享工作区清理（任务 #277）：POST /api/ws/cleanup {dir, days}，见 wsCleanupTopDir。
   // dir 必须为顶层目录名（不含 /、\，不是 . 或 ..），不存在回 404；
+  // 受保护系统目录 .trash/trash/.versions 一律 400（#1194 F-04，
+  // 防绕过管理员令牌清回收站/永久清空版本快照）；
   // days 缺省 30，须为不小于 0 的有限数；非法回 400。删完记一条审计 ws.cleanup。
   if (url.pathname === "/api/ws/cleanup" && req.method === "POST") {
     readJsonBody(req, res, 10000, (input) => {
       const dir = typeof input.dir === "string" ? input.dir.trim() : "";
       if (!dir || dir.includes("/") || dir.includes("\\") || dir === "." || dir === "..") {
         res.writeHead(400); return res.end('{"error":"dir must be a top-level directory name"}');
+      }
+      if (dir === ".trash" || dir === "trash" || dir === ".versions") {
+        res.writeHead(400); return res.end('{"error":"protected system directory cannot be cleaned here"}');
       }
       let days = 30;
       if (input.days !== undefined && input.days !== null) {
@@ -7414,7 +7833,8 @@ async function cancelTaskOne(id, by) {
   }
   res.writeHead(404);
   res.end('{"error":"no route"}');
-});
+};
+const server = http.createServer(handleConsoleRequest);
 // 任务 #309：被测试 import 时只导出函数，不起服务、不发心跳、不起定时器；
 // 直接运行（node server.mjs）时行为不变。
 // 任务 #639：导出实时分支供 tests/test_console_live_read_v3.mjs 断言，
@@ -7473,11 +7893,16 @@ export { extractTopicWords, filenameTokens, topicMatchIsHit,
   listRecentTasks, summarizeTopicHits, runTopicCheck, buildTopicCheck, buildTopicCheckLive };
 
 // 任务 #808：导出写接口鉴权判定与令牌比对供 tests/test_console_write_auth_808.mjs 断言。
-export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES };
+export { isConsoleWriteRoute, writeTokenMatches, WRITE_ROUTES,
+  isSameOriginWriteRequest, requireSameOriginWrite,
+  isLoopbackIp, isLocalRelayWriteRequest }; // #1193 F-01 / #1195 本机中转头
+export { readUsageGate, memberWeekPct, wsDeleteViaFleetWs }; // #1195 F-05/F-06
+export { wsWalkCached, clearWsWalkCache, wsWalkCacheClear, WS_WALK_TTL_MS, wsUsage }; // #1202 F-15
 // 任务 #999：导出删除/重命名入口供 tests/test_console_ws_delete_rename_999.mjs 断言。
-export { wsDeleteFile, wsRenameFile, wsFileTarget };
+// #1194 F-04：另导出 wsCleanupTopDir 供受保护目录跳过断言。
+export { wsDeleteFile, wsRenameFile, wsFileTarget, wsCleanupTopDir };
 // 任务 #824：导出用量预测纯函数与阈值供 tests/test_console_usage_forecast_824.mjs 断言。
-export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT, parseUsageResetMs };
+export { computeUsageForecast, USAGE_FORECAST_WINDOW_MS, USAGE_FORECAST_WARN_PCT, USAGE_FORECAST_STOP_PCT, parseUsageResetMs, USAGE_FORECAST_JUMP_POINTS, USAGE_FORECAST_JUMP_RATE_PER_HOUR }; // #1215 跳变阈值
 // 任务 #826：导出缩略图纯函数与缓存入口供 tests/test_console_outputs_thumb_826.mjs 断言。
 export { THUMB_MAX_WIDTH, THUMB_CACHE_DIR, thumbKeyFor, decodePng, encodePng,
   pngThumbnail, getThumbnail, clearThumbCache, thumbCacheStats };
@@ -7493,7 +7918,7 @@ export { API_JSON_GZIP_MIN_BYTES, isApiJsonContentType, shouldGzipApiJson,
   encodeApiJsonBody, sendApiJson, installApiJsonGzip };
 // 任务 #889：导出 /api/ws/file Range 纯解析与发送入口供
 // tests/test_console_ws_file_range_889.mjs 断言。
-export { parseWsFileRange, serveWsFile };
+export { parseWsFileRange, serveWsFile, wsFileSecurityHeaders }; // #1193 F-02 安全头
 // 任务 #904：导出写接口限速常量、清单与纯判定/入口供
 // tests/test_console_rate_limit_904.mjs 断言。
 // 任务 #930：导出更新日志读取函数与数据文件路径供
@@ -7503,12 +7928,95 @@ export { buildDirectMessageParams, sendDirectMessage };
 // 任务 #998：导出终端纯函数与执行入口供 tests/test_console_terminal_998.mjs 断言。
 export { TERMINAL_HOME, TERMINAL_TIMEOUT_MS, TERMINAL_OUTPUT_LIMIT,
   terminalDangerReason, resolveTerminalCwd, parseTerminalCd,
-  truncateTerminalOutput, runTerminalCommand };
+  truncateTerminalOutput, runTerminalCommand,
+  isTerminalEnabled, sanitizedTerminalEnv }; // #1193 F-01
 export { RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_WRITE_ROUTES,
   isRateLimitedWriteRoute, normalizeRateLimitIp, resolveRateLimitConfig,
   checkWriteRateLimit, enforceWriteRateLimit };
+// 任务 #1197 F-08/F-09：导出防崩与原子写入口供
+// tests/test_audit_phase1_1197.mjs 断言。
+export { readJsonBody, writeJsonAtomic, runPeriodicTick };
+// 任务 #1210：导出双监听地址解析与启动入口供
+// tests/test_console_dual_listen_1210.mjs 断言。
+export { resolveListenHosts, LISTEN_HOSTS, LOOPBACK_HOST,
+  handleConsoleRequest, startConsoleServers };
+// 任务 #1197 F-08：4 分钟定时器一轮。防重入（上一轮未完本轮跳过
+// 返回 false）；每步独立 catch 只记日志不阻断后续；顺序为告警采样
+// （#639 实时集）→在岗采样（#318）→用量写回（#690）→自动改派→
+// 用量催报→领取静默催报（#757）。写回先落 usage.json，改派/催报
+// 再读新值，消灭并发读旧值/写覆盖竞态。deps 仅供测试注入桩。
+let periodicTickRunning = false;
+async function runPeriodicTick(deps = {}) {
+  if (periodicTickRunning) return false;
+  periodicTickRunning = true;
+  const d = {
+    sampleAlertsHistoryLive, sampleUptime, runUsageNudgeWriteback,
+    readDataLive, readUsage,
+    writeUsage: (u) => writeUsageFile(u, USAGE_FILE),
+    appendAudit: (a, t, detail, actor) => appendAudit(a, t, detail, actor),
+    runAutoReassign, runUsageAutoNudge, runClaimSilenceNudge,
+    ...deps,
+  };
+  try {
+    await Promise.resolve(d.sampleAlertsHistoryLive())
+      .catch((e) => console.error("sampleAlertsHistoryLive failed:", e && e.message ? e.message : e));
+    try { d.sampleUptime(); }
+    catch (e) { console.error("sampleUptime failed:", e && e.message ? e.message : e); }
+    try {
+      const r = d.runUsageNudgeWriteback({ data: await d.readDataLive(),
+        usage: d.readUsage(), writeUsage: d.writeUsage,
+        appendAudit: d.appendAudit });
+      if (!r.ok) console.error("usage nudge writeback failed:", JSON.stringify(r.results));
+    } catch (e) { console.error("usage nudge writeback failed:", e && e.message ? e.message : e); }
+    await Promise.resolve(d.runAutoReassign())
+      .catch((e) => console.error("auto-reassign check failed:", e && e.message ? e.message : e));
+    await Promise.resolve(d.runUsageAutoNudge())
+      .catch((e) => console.error("usage auto-nudge check failed:", e && e.message ? e.message : e));
+    await Promise.resolve(d.runClaimSilenceNudge())
+      .catch((e) => console.error("claim-silence nudge check failed:", e && e.message ? e.message : e));
+  } finally {
+    periodicTickRunning = false;
+  }
+  return true;
+}
+// 任务 #1210：双监听启动。每个地址一个 server 实例共用同一
+// handler；单侧绑失败（如组网 IP 未就绪/端口被占）只记日志，
+// 另一侧照常服务；全部失败才回调 onAllFailed（主入口以非零码
+// 退出供 systemd 重启，不留假活进程）。返回 server 实例数组。
+function startConsoleServers(port, hosts, handler, onAllFailed) {
+  const servers = [];
+  let settled = 0;
+  let listening = 0;
+  for (const host of hosts) {
+    const s = http.createServer(handler);
+    servers.push(s);
+    let done = false;
+    const settle = (ok) => {
+      if (done) return;
+      done = true;
+      if (ok) listening += 1;
+      settled += 1;
+      if (settled === hosts.length && listening === 0 && onAllFailed)
+        onAllFailed();
+    };
+    s.once("error", (e) => {
+      console.error("fleet-console listen failed", host + ":" + port,
+        e && e.code ? e.code : String(e && e.message || e));
+      settle(false);
+    });
+    s.listen(port, host, () => {
+      console.log("fleet-console on", host + ":" + port);
+      settle(true);
+    });
+  }
+  return servers;
+}
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
-  server.listen(PORT, HOST, () => console.log("fleet-console on", HOST + ":" + PORT));
+  if (WILDCARD_HOSTS.has(String(HOST).trim()))
+    console.error("fleet-console: HOST=" + HOST
+      + " 为通配地址，已回落组网 IP + 127.0.0.1 双监听（#1210 不绑通配）");
+  startConsoleServers(PORT, LISTEN_HOSTS, handleConsoleRequest,
+    () => process.exit(1));
   // 控制台以 console 号每 4 分钟向中转发一次心跳（启动时先发一次）；
   // 失败只记日志，不影响控制台本身。
   sendHeartbeat();
@@ -7518,23 +8026,7 @@ if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   // 失败只记日志，不影响控制台本身。
   // 任务 #309：同一节拍里先做一次告警历史采样（sampleAlertsHistory），
   // 再跑自动改派；不新增进程与触发器。
-  const autoReassignTimer = setInterval(() => {
-    sampleAlertsHistoryLive(); // 任务 #639：定时采样走实时告警集，不再记过期快照告警
-    sampleUptime(); // 在岗采样（#318）：同节拍记一笔，无人打开控制台也采样
-    runAutoReassign().catch((e) => console.error("auto-reassign check failed:", e.message));
-    runUsageAutoNudge().catch((e) => console.error("usage auto-nudge check failed:", e.message));
-    // 任务 #757：领取静默催报（与自动催报同节拍；失败只记日志）。
-    runClaimSilenceNudge().catch((e) => console.error("claim-silence nudge check failed:", e.message));
-    // 任务 #690：用量自报完成回报自动写回台账（与自动催报同节拍；
-    // 只扫 console 建的「用量自报」已完成任务，解析回报写回 usage.json）。
-    (async () => {
-      try {
-        const r = runUsageNudgeWriteback({ data: await readDataLive(), usage: readUsage(),
-          writeUsage: (u) => writeUsageFile(u, USAGE_FILE),
-          appendAudit: (a, t, d, actor) => appendAudit(a, t, d, actor) });
-        if (!r.ok) console.error("usage nudge writeback failed:", JSON.stringify(r.results));
-      } catch (e) { console.error("usage nudge writeback failed:", e.message); }
-    })();
-  }, AUTO_REASSIGN_INTERVAL_MS);
+  const autoReassignTimer = setInterval(() => { runPeriodicTick(); },
+    AUTO_REASSIGN_INTERVAL_MS);
   autoReassignTimer.unref();
 }

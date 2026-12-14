@@ -1738,7 +1738,7 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
               <div class="fm-main">
                 <div class="crumb" id="fm-crumb"></div>
                 <div class="fm-list" id="fm-list"><span class="text-dim">读取中…</span></div>
-                <p class="fm-note" id="fm-note">说明：删除会把文件移入回收站 trash/（带时间戳，可恢复），不直接抹除；重命名只改同目录文件名，目标已存在会被拒绝。删除 / 重命名先弹危险操作确认摘要，取消不发任何请求；确认后调用服务端接口（需写令牌），成功刷新列表，失败如实提示且文件保持原样。</p>
+                <p class="fm-note" id="fm-note">说明：删除会把文件移入回收站 .trash/（工作区回收站，保留 7 天，可恢复），不直接抹除；重命名只改同目录文件名，目标已存在会被拒绝。删除 / 重命名先弹危险操作确认摘要，取消不发任何请求；确认后调用服务端接口（需写令牌），成功刷新列表，失败如实提示且文件保持原样。</p>
                 <div class="preview-pane fm-preview" id="fm-preview"><div class="preview-empty">点文件「预览」在这里打开文本 / 图片，其他类型给出下载入口。</div></div>
               </div>
             </div>
@@ -1853,7 +1853,7 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 /* ---------- #995 危险写操作确认摘要统一 ----------
    过审/驳回/取消/改派/放行/静默/删除/停派等写操作，提交前统一弹确认摘要：
@@ -2079,7 +2079,7 @@ async function apiFetch(url, options){
   const headers = new Headers(options.headers || {});
   headers.set('X-Console-Token', token);
   let r = await __nativeFetch(url, Object.assign({}, options, { headers }));
-  if (r.status === 401 || r.status === 403) {
+  if (r.status === 401) { /* #1202 F-16：业务 403 不清令牌、不弹框 */
     __authFailCount++;
     __setConsoleToken(null); /* 错令牌作废：清内存+localStorage，重输前先清除 */
     const newToken = await ensureToken('令牌错误，请重新输入：');
@@ -2087,7 +2087,7 @@ async function apiFetch(url, options){
     const h2 = new Headers(options.headers || {});
     h2.set('X-Console-Token', newToken);
     r = await __nativeFetch(url, Object.assign({}, options, { headers: h2 }));
-    if (r.status === 401 || r.status === 403) {
+    if (r.status === 401) { /* #1202 F-16 */
       __authFailCount++;
       __setConsoleToken(null); /* 新令牌仍错：清掉不留存，不反复重试、不再弹框 */
     } else __authFailCount = 0;
@@ -4795,7 +4795,7 @@ function previewInto(box, relPath, name){
   if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) { box.innerHTML = head + `<img src="${url}" alt="${esc(name)}">`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
   else if (['mp4', 'webm', 'mov'].includes(ext)) { box.innerHTML = head + `<video src="${url}" controls></video>`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
   else if (['txt', 'md', 'py', 'js', 'mjs', 'json'].includes(ext)) { box.innerHTML = '<span class="text-dim">读取中…</span>'; apiFetch(url).then(async r => { const info = r.ok ? parsePreviewEtag(r.headers.get('etag'), r.headers.get('content-range')) : null; const t = await r.text(); box.innerHTML = head + `<pre class="plain">${esc(t.slice(0, 20000))}</pre>`; updatePreviewFingerprint(box, relPath, info); }).catch(() => { box.innerHTML = head + '<span class="text-dim">读取失败</span>'; updatePreviewFingerprint(box, relPath, null); }); }
-  else { box.innerHTML = head + `<a href="${url}" target="_blank">下载查看</a>`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
+  else { box.innerHTML = head + `<a href="${url}" target="_blank" rel="noopener noreferrer">下载查看</a>`; fetchPreviewFingerprint(url).then(info => updatePreviewFingerprint(box, relPath, info)); }
 }
 function preview(relPath, name){
   openDrawer(name, '<span class="text-dim">读取中…</span>');
@@ -4843,7 +4843,7 @@ function fmValidName(name){
 function fmDownloadUrl(rel){ return '/api/ws/file?path=' + encodeURIComponent(rel); }
 function fmDeleteConfirm(rel){
   return { action: '删除文件', title: rel,
-    consequence: '该文件将移入回收站 trash/（带时间戳），从当前目录消失。',
+    consequence: '该文件将移入回收站 .trash/（工作区回收站），从当前目录消失。',
     irreversible: '删除后只能在回收站保留期内恢复，超期清理后不可恢复。' };
 }
 function fmRenameConfirm(rel, newName){
@@ -4942,7 +4942,7 @@ function renderFmList(){
       + `<span class="fm-actions"><button class="btn btn--small" data-fm-preview="${esc(rel)}" data-fm-name="${esc(f.name)}">预览</button>`
       + `<a class="btn btn--small" href="${fmDownloadUrl(rel)}" download="${esc(f.name)}">下载</a>`
       + `<button class="btn btn--small" data-fm-rename="${esc(rel)}" data-fm-name="${esc(f.name)}" title="同目录重命名，目标已存在会被拒绝">重命名</button>`
-      + `<button class="btn btn--small btn--danger" data-fm-delete="${esc(rel)}" title="移入回收站 trash/，可恢复">删除</button></span>`
+      + `<button class="btn btn--small btn--danger" data-fm-delete="${esc(rel)}" title="移入回收站 .trash/（工作区回收站），可恢复">删除</button></span>`
       + `<span class="fm-meta">${f.size != null ? fmtBytes(f.size) + '（' + fmtNum(f.size) + ' 字节）' : '大小未知'}${f.mtime ? ' · ' + jst(f.mtime) : ''}</span></div>`;
   }).join('');
   box.querySelectorAll('[data-fm-open-dir]').forEach(el => el.onclick = () => { fmOffset = 0; loadFm(el.dataset.fmOpenDir); });
@@ -4989,8 +4989,9 @@ async function fmDelete(rel){
     const r = await apiFetch('/api/ws/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) });
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error((d && d.error) || ('删除失败（' + r.status + '）'));
-    fmMsg('已删除 ' + rel + '，移入回收站 ' + ((d && d.trashPath) || 'trash/') + '，可恢复。');
+    fmMsg('已删除 ' + rel + '，移入回收站 ' + ((d && d.trashPath) || '.trash/') + '，可恢复。');
     loadFm();
+    loadWsTrash();
   } catch (e) {
     fmMsg('删除失败：' + (e.message || e) + '。文件未删除，仍在原位置。', true);
   }
@@ -7521,7 +7522,13 @@ function hideRefreshHint(){
   el.classList.remove('is-on');
   el.setAttribute('aria-hidden', 'true');
 }
-async function refresh(){
+let refreshInFlight = false; /* #1202 F-15 防轮询雪崩 */
+let heavyTick = 0;
+let lastRefreshSeq = null;
+async function refresh(force = false){
+  if (refreshInFlight) return;
+  if (!force && typeof document !== 'undefined' && document.hidden) return;
+  refreshInFlight = true;
   try {
     const r = await apiFetch('/api/state' + (inboxFilter ? '?urgency=urgent' : ''));
     if (!r.ok) throw new Error('状态接口返回 ' + r.status);
@@ -7535,18 +7542,24 @@ async function refresh(){
     $('top-meta').title = '中转事件序号，数字在涨说明数据在同步';
     $('dot').style.background = 'var(--ok)';
     $('clock').textContent = '更新于 ' + fmtTimeAbs(Date.now()).slice(11); // 顶栏时钟常显，白名单：当前时刻非时间戳条目
-    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); loadTemplates(); loadTplProfiles(); loadAutoReassign();
+    /* #1202 F-15：低频重数据首次 + 每 6 轮（60 秒）+ 强制刷新时才拉，
+       非当前页签不再每 10 秒全量轰炸；切页签时 switchTab 另行加载。 */
+    heavyTick++;
+    const heavy = force || heavyTick === 1 || heavyTick % 6 === 0;
+    lastRefreshSeq = state.seq;
+    renderKpis(); renderAgents(); refreshBoard(); renderUsage(); if (heavy) loadWsUsage(); loadUsageHistory(); renderEvents(); refreshInbox(); if (heavy) { loadTemplates(); loadTplProfiles(); } loadAutoReassign();
     renderForbiddenAttemptLine();
     renderExceptionZone();
     if (!state.wsCurrent) loadWs(); else renderWs();
     if (activeTab === 'workspace') loadWsTrash();
-    loadAlerts(); loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); if (detailMember) loadMemberDetail(detailMember, true);
+    loadAlerts(); if (heavy) { loadDepCooldown(); loadBootTunnel(); loadProbeSummary(); loadArchiveTrigger(); loadSuiteDurationTrend(); } loadUsageSpike(); loadUsageForecast(); loadReview(false); loadGate(); if (heavy) { loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis(); } if (detailMember) loadMemberDetail(detailMember, true);
     showRefreshHint();
   } catch (e) { hideRefreshHint(); $('dot').style.background = 'var(--bad)'; $('ws').textContent = '连接断开：' + e.message;
     showErrorState('ov-error', { title: '总览数据没加载出来', error: e, retry: () => refresh(), retryKey: 'overview' });
     showErrorState('board-error', { title: '任务看板数据没加载出来', error: e, retry: () => refresh(), retryKey: 'board', compact: true }); }
-  finally { clearFirstPaintSkeleton(); }
+  finally { refreshInFlight = false; clearFirstPaintSkeleton(); }
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); }); /* #1202 F-15 切回前台立刻刷新 */
 document.querySelectorAll('[data-inbfilter]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-inbfilter]').forEach(x => x.classList.remove('is-on'));
   b.classList.add('is-on'); inboxFilter = b.dataset.inbfilter; inboxPage = 0; refresh();
@@ -7656,7 +7669,7 @@ async function termRun(){
 initSavedViewsRecent();
 applyDeepLink();
 refresh(); setInterval(refresh, 10000);
-loadProjects(); loadOutputs(); loadReview(false); loadGate(); loadTemplates(); loadTplProfiles(); loadAlertHistory(); loadSilences(); loadAuditLog(); loadDiagnosis();
+loadProjects(); loadOutputs(); /* #1202 F-15：其余首屏加载已由 refresh() 覆盖，不重复触发 */
 </script>
 </body>
 </html>

@@ -1,82 +1,146 @@
 #!/usr/bin/env python3
-"""review_task.py — 控制台单件评审（POST /api/review），带重试。
+"""review_task.py — 总管本机评审脚本（任务 #1208 修复版，未部署）。
 
-用法：python3 review_task.py <任务号> approved|rejected [--note 原因]
-走与 fleet_state.py 同一路代理（HTTPS_PROXY 主机 + 3130 端口）。
-响应丢失时不直接重发：先 GET /api/review 核对该任务是否已有本地
-评审记录，再决定是否重发（#495/#567 教训）。
+向本机控制台 POST /api/review 提交评审。鉴权走 #1195 本机中转头：
+来源 127.0.0.1 + x-bus-key（relay-key.txt）/ x-agent-token
+（console-agent-token.txt），密钥只从本地文件读、只进请求头，
+绝不打印、不写日志。外部来源仍须 x-console-token 写令牌，
+本脚本不保存也不发送写令牌。
+
+密钥文件查找顺序：环境变量 RELAY_KEY_FILE / CONSOLE_AGENT_TOKEN_FILE，
+脚本同目录，脚本同目录/console/，脚本上级目录/console/（脚本部署在
+仓库 scripts/、服务端与密钥在同仓 console/ 的布局，#1208）。
+任一文件读到即带对应头；两个都读不到时报错退出（不发无鉴权请求）。
+
+#1208：loopback 请求禁用环境代理直连（经代理转发来源非 loopback，
+服务端必回 401）；URL 只许 loopback，非本机地址拒绝发送，
+密钥绝不发往外部主机。
+
+用法：
+  python3 review_task.py <task-id> approved|rejected [--note TEXT]
+      [--by NAME] [--verified-by NAME] [--evidence TEXT]
+      [--url http://127.0.0.1:8380]
 """
+import argparse
 import json
 import os
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-hp = os.environ.get("HTTPS_PROXY", "")
-# 3130 组网口不需 egress 凭证：只取 host，不带 userinfo（urllib 会把
-# userinfo 转成 Proxy-Authorization 头；凭证轮换过期后请求会被拒，
-# 2026-12-09 22:49 轮定位；无凭证的请求始终通过）。
-_host = hp.split("://", 1)[-1].split("@")[-1].split(":")[0] if hp else ""
-PROXY = "http://%s:3130" % _host if _host else None
-OPENER = urllib.request.build_opener(
-    urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if PROXY else {}))
-CONSOLE = "http://100.126.115.63:8380"
+DEFAULT_URL = os.environ.get("FLEET_CONSOLE_URL", "http://127.0.0.1:8380")
 
 
-def call(method, path, body=None, timeout=60):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(CONSOLE + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
-    with OPENER.open(req, timeout=timeout) as r:
-        return r.status, json.loads(r.read().decode() or "{}")
+def _secret_candidates(env_name, filename):
+    env = os.environ.get(env_name)
+    if env:
+        yield env
+    yield os.path.join(HERE, filename)
+    yield os.path.join(HERE, "console", filename)
+    yield os.path.join(os.path.dirname(HERE), "console", filename)
 
 
-def already_reviewed(task_id):
-    try:
-        _, d = call("GET", "/api/review")
-        for rec in d.get("decided", []) + d.get("pending", []):
-            if rec.get("id") == task_id and rec.get("status") in (
-                    "approved", "rejected"):
-                return rec
-        # 旧版形状：直接按 id 查
-        for rec in d.get("reviews", []) if isinstance(d, dict) else []:
-            if rec.get("id") == task_id:
-                return rec
-    except Exception as e:
-        print(f"核对已有评审失败：{e}", file=sys.stderr)
+def read_local_secret(env_name, filename):
+    """读本地密钥文件（strip 后非空才算读到）；读不到返回 None。
+    只返回给请求头组装，不打印。"""
+    for path in _secret_candidates(env_name, filename):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                value = f.read().strip()
+        except OSError:
+            continue
+        if value:
+            return value
     return None
 
 
-def main():
-    if len(sys.argv) < 3 or sys.argv[2] not in ("approved", "rejected"):
-        print("用法：review_task.py <任务号> approved|rejected [--note 原因]",
-              file=sys.stderr)
+def build_headers():
+    """组装本机中转头；两个密钥都读不到时抛 RuntimeError（不含值）。"""
+    headers = {"Content-Type": "application/json"}
+    bus_key = read_local_secret("RELAY_KEY_FILE", "relay-key.txt")
+    if bus_key:
+        headers["x-bus-key"] = bus_key
+    agent_token = read_local_secret(
+        "CONSOLE_AGENT_TOKEN_FILE", "console-agent-token.txt")
+    if agent_token:
+        headers["x-agent-token"] = agent_token
+    if "x-bus-key" not in headers and "x-agent-token" not in headers:
+        raise RuntimeError(
+            "no local relay secret found (relay-key.txt / "
+            "console-agent-token.txt); set RELAY_KEY_FILE or "
+            "CONSOLE_AGENT_TOKEN_FILE")
+    return headers
+
+
+def direct_opener():
+    """禁用环境代理的 opener：loopback 必须直连（#1208）。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _require_loopback_url(url):
+    """只许 http loopback 地址；否则抛 RuntimeError（不发请求）。"""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "http" or parsed.hostname not in (
+            "127.0.0.1", "::1", "localhost"):
+        raise RuntimeError(
+            "refusing non-loopback console URL (relay secrets are "
+            "local-only); use http://127.0.0.1:8380")
+
+
+def post_review(task_id, decision, note="", by="总管", verified_by="",
+                evidence="", url=DEFAULT_URL, opener=None):
+    """POST /api/review，返回 (status, parsed_json_or_text)。
+    opener 可注入供测试；默认禁用代理直连本机控制台。"""
+    _require_loopback_url(url)
+    payload = {"id": int(task_id), "decision": decision,
+               "by": by, "note": note}
+    if verified_by:
+        payload["verifiedBy"] = verified_by
+    if evidence:
+        payload["evidence"] = evidence
+    req = urllib.request.Request(
+        url.rstrip("/") + "/api/review",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=build_headers(), method="POST")
+    open_fn = opener.open if opener is not None else direct_opener().open
+    try:
+        with open_fn(req, timeout=30) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            status = resp.status
+    except urllib.error.HTTPError as ex:
+        body = ex.read().decode("utf-8", "replace")
+        status = ex.code
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, body
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="本机控制台评审（中转头鉴权）")
+    ap.add_argument("task_id", type=int)
+    ap.add_argument("decision", choices=["approved", "rejected"])
+    ap.add_argument("--note", default="")
+    ap.add_argument("--by", default="总管")
+    ap.add_argument("--verified-by", default="")
+    ap.add_argument("--evidence", default="")
+    ap.add_argument("--url", default=DEFAULT_URL)
+    args = ap.parse_args(argv)
+    if args.decision == "rejected" and not args.note.strip():
+        ap.error("rejected needs --note")
+    try:
+        status, result = post_review(
+            args.task_id, args.decision, note=args.note, by=args.by,
+            verified_by=args.verified_by, evidence=args.evidence,
+            url=args.url)
+    except RuntimeError as ex:
+        print(f"review_task: {ex}", file=sys.stderr)
         return 2
-    task_id = int(sys.argv[1])
-    decision = sys.argv[2]
-    note = ""
-    if "--note" in sys.argv:
-        note = sys.argv[sys.argv.index("--note") + 1]
-    if decision == "rejected" and not note.strip():
-        print("驳回必须写原因", file=sys.stderr)
-        return 2
-    body = {"id": task_id, "decision": decision, "by": "总管", "note": note}
-    last_err = None
-    for attempt in range(2):
-        try:
-            status, resp = call("POST", "/api/review", body)
-            print(json.dumps({"http": status, **resp}, ensure_ascii=False))
-            return 0 if status == 200 else 1
-        except Exception as e:
-            last_err = e
-            print(f"第 {attempt + 1} 次 POST 失败：{e}", file=sys.stderr)
-            rec = already_reviewed(task_id)
-            if rec:
-                print(f"已落地（核对 /api/review）：{json.dumps(rec, ensure_ascii=False)}")
-                return 0
-    print(f"两次 POST 均失败，最后错误：{last_err}；请读中转任务表确认是否已落地，"
-          "确认前不要重发", file=sys.stderr)
-    return 1
+    print(json.dumps({"status": status, "result": result},
+                     ensure_ascii=False))
+    return 0 if status == 200 else 1
 
 
 if __name__ == "__main__":
