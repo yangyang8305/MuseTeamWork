@@ -5622,3 +5622,12 @@
 - 中转与 A7A 三服务 active，控制台现网 v187/server v123，seq 与中转一致（12734）。
 - 遗留：#1191/#1192 验收（#1192 部署后复核 quota 告警消失与 round_check2 转 10/10）、清理三至五步 12-15 执行、v106 审查补派（历史遗留）。工作区另有主对话未提交改动，本轮未动（只提交本轮文件）。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-14 17:49 轮（建造轮，收尾期+审计整改 Phase 0/1 集成中）
+- 轮初 ensure_tunnel PASS，round_check2 10/10（headSeq 12859、seq 差 0、critical 0、待审 5、open 1、任务总数 1197）；用量新鲜低于停派线。交付清单审计：v236 未勾 #1191/#1192 验收、清理三至五步、v106 补派，本轮写 v237。
+- 现网核实（A7A 实查）：fleet-console 环境 CONSOLE_WRITE_AUTH=on、CONSOLE_TERMINAL_ENABLED=0，ghostbus/fleet-ws/fleet-console 三服务 active；server v125（442907 字节）、console.html 525950 字节、fleet-ws.mjs 31822 字节。安全探针：POST /api/terminal/run 未鉴权 401、带跨站 Origin 403、GET /api/state 200 且无 Access-Control-Allow-Origin。Phase 0 强制鉴权已在现网生效；仓库 console/fleet-console.service 仍写 shadow，与现网不一致，待集成提交时同步（如实记）。
+- 全套测试全绿（work/suite-20261214-1749.log，SUITE_EXIT=0）：Python 2067/2067、node-verify 408/408、tests-stubs 1280/1281（1 跳过）、probe-console-live 10/10 PASS。
+- 本轮派 Phase2 两件（与 server/console 集成不冲突）：#1200 F-10 watch2.py（worker-01，基线 watch2-baseline-1749.py.b64 11504 字节 sha 53a98041…）、#1201 F-11 telegram-bridge（worker-02，基线 telegram-bridge-baseline-1749.py.b64 34031 字节 sha 41d08ced…），正文均写明编码纪律、测试红→绿与变异、双路交付。派后主对话于 18:01 直接修完 F-10/F-11 并提交 91c458b（watch2.py 13196 字节、scripts/telegram-bridge.py 36694 字节），本轮派件成重复：#1200 已取消；#1201 取消时已 done，其候选按被 91c458b 取代处理、不部署，验收时驳回或标注取代。
+- #1192~#1197（quota 修复、Phase 0 F-01~F-04、Phase 1 F-05~F-09）候选已交付、主对话集成部署中，待审 5 本轮未抢同一批文件验收；#1191 冒烟 q 仍 claimed 未验收（如实记，未完成）。
+- 遗留：#1192~#1197 集成验收与待审清零、仓库 service 文件与现网同步、#1191 冒烟验收、清理三至五步 12-15 执行、Phase 2 余项 F-12~F-14 与 Phase 3/4 依次推进、v106 审查补派（历史遗留）。工作区另有未提交改动，本轮只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
