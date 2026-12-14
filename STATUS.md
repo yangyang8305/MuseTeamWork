@@ -5830,3 +5830,12 @@
 - 本轮新派 6 件排满（成员各持 3 件，验收交下一轮）：#1315 冒烟 aq、#1316 timer 复核、#1318 冒烟 ar（源 46B sha 0c719a72…双路 gate 退出 0）、#1319 伪测试重写第十二批、#1320 probe 双写者定位（均 worker-02，前两件已验收）；#1317 文档按 1314 结论与部署版对账回填（worker-01，另持 #1219/#1286 claimed）。
 - 遗留：#1219/#1286/#1317-#1320 验收、自检 timer 下一周期产出验证（每日口径约 2026-12-16 03:44 JST）、probe 双写者消除、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 04:29 轮（建造轮，收尾日：验收1317-1320、全套、排满）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 14897、seq 差 0、critical 0、待审 3、open 3、任务总数 1320）；唯一 FAIL ⑧ #1219 alert-only。用量 age chovy 8.87/worker-01 8.94/worker-02 7.44 小时，低于 95% 停派线。交付清单审计：v260 未勾 #1219/#1286/#1317-#1320 验收、自检 timer 周期验证、probe 双写者消除、收尾汇总，本轮接手验收四件，写 v261。
+- 验收并批准待审 4 件，待审清零（A7A 本机 review_task.py 评审 200×4，报告取回核 sha 一致存 work/accept-0429/）：#1317 文档对账回填三件（9542/9218/16344B sha 与回报一致）合入 docs/delivery/，WRITE_ROUTES 实数 34、forecast 无专用超时、FLEET_WS_PORT 缺省 8378；#1318 冒烟 ar smoke_dual_check 四格一致退出 0（源 46B sha 0c719a72…、回写 143B sha 0591125b…），smoke-latest.json 更新为 ar；#1319 伪测试重写第十二批报告 4434B sha c0971147…，重写 diagnosis_snapshots_ui/overview_slim 两件 4+5 项总管本地复跑 9/9 合入 tests/，变异验红证据在报告；#1320 probe 双写者定位报告 7274B sha a01479bc…（count 版出 round_check2 路、insufficient 版出 selfcheck_generators 路，方案只出未实施）。
+- 总管 A7A 实查（04:35 JST）：部署版 server.mjs 461193B sha 34288bf8…、console.html 526787B sha d8960e68…；fleet-selfcheck.timer 为 user unit active、OnCalendar=daily、下次 2026-12-15 09:00 JST，service 跑 selfcheck_generators.py all（probe-history 现 4 条）；fleet-selfcheck-probe.timer 不存在。总管决定 probe 单写路采用 #1320 方案二（只留 round_check2 写、daily 去 probe），候选已派 #1323，部署须在 09:00 daily 运行前完成。
+- 全套测试全绿含新合入两件（work/suite-20261215-0429.log，TMPDIR 仓库外）：Python 2078/2078、node-verify 408/408、tests-stubs 1380/1381（1 跳过）、probe-console-live 10/10 PASS。
+- 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：#1321 冒烟 as（worker-02，源 46B sha 91e4f370…双路放置 smoke_source_gate 退出 0；误放 smoke-20261215as.txt.b64.b64 一件在中转，待清理）、#1322 伪测试重写第十三批（worker-02）、#1323 probe 单写路切换候选（worker-02，只交付候选不部署）、#1324 交付文档部署版对账终填（worker-01，含总管实查 sha 与 timer 形态）。worker-01 另持 #1219/#1286 claimed。轮末 #1321/#1324 已完成待下一轮验收，#1322/#1323 claimed。
+- 遗留：#1219/#1286/#1321-#1324 验收、#1323 候选验收后 09:00 前部署 probe 单写路、自检 timer 09:00 周期产出验证、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
