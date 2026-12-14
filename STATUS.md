@@ -5772,3 +5772,12 @@
 - 本轮新派4件排满（成员各持3件，验收交下一轮）：#1289 冒烟aj（worker-02，源44B sha 39772e13…双路 gate 退出0）、#1290 伪测试重写第五批（worker-02）、#1291 文件管理页按钮续（worker-02）、#1292 文档待补项核实（worker-01）。用量守门 worker-01 8%、worker-02 12%，低于95%停派线。
 - 遗留：#1219/#1286/#1289-#1292 验收、自检4项生成器部署与输入真源、收尾汇总交主人（12-15 24:00前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 02:09 轮（建造轮，收尾日：验收1289-1292、全套、排满worker-02）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 14479、seq 差 0、critical 0、待审 4、open 3、任务总数 1292）；唯一 FAIL ⑧ #1219 alert-only。用量 age chovy 6.54/worker-01 6.61/worker-02 5.11 小时，低于 95% 停派线。交付清单审计：v253 未勾 #1219/#1286/#1289-#1292 验收、自检生成器部署、收尾汇总，本轮接手 #1289-#1292，写 v254。
+- 验收并批准待审 4 件，待审清零（评审 200×4，A7A 本机 review_task.py）：#1289 冒烟 aj smoke_dual_check 四格一致退出 0（源 44B sha 39772e13…、回写 246B sha 9ba0863e…），smoke-latest.json 更新为 aj；#1290 伪测试重写第五批报告 3173B sha a6a1f180…取回核一致，重写 test_410_spec/test_console_usage_spike_spec 两件 8 项总管本地复跑全过合入 tests/，变异验红证据在报告；#1291 文件页按钮逐个点完 2753 个 JS 错误 0 写请求 0（报告 1903B sha d8f936f1…）；#1292 文档待补项核实报告 6492B sha e3f54250…（租约 2 小时查实、两 unit 与备份调度待主机侧回填）。
+- 主机侧回填 #1292 待补项（总管亲查 A7A）：中转 unit ghostbus.service、共享区 fleet-ws.service、控制台 fleet-console.service 均 active；ghostbus-backup.timer 每日 UTC 00:00 触发 ghostbus-backup.service，备份目录 ~/ghostbus-backups。另发现 fleet-trash-cleanup.service 状态 failed，已派 #1295 只读排查。
+- 全套测试全绿含新合入两件（work/suite-20261215-0209.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2078/2078、node-verify 408/408、tests-stubs 1320/1321（1 跳过）、probe-console-live 10/10 PASS。
+- 本轮新派 3 件给 worker-02 排满（验收交下一轮）：#1293 冒烟 ak（源 44B sha fc8d208b…双路放置 smoke_source_gate 退出 0）、#1294 伪测试重写第六批、#1295 fleet-trash-cleanup failed 根因排查（只读）。worker-01 持 3 件（#1219/#1286/#1288 claimed，#1288 主对话在跟）。
+- 遗留：#1219/#1286/#1288/#1293-#1295 验收、自检生成器部署与输入真源、文档按主机侧回填修订、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
