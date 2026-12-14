@@ -5805,3 +5805,12 @@
 - 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：#1304 冒烟 an（worker-02，源 53B sha ef1af92e…双路放置 smoke_source_gate 退出 0）、#1305 伪测试重写第九批（worker-02）、#1306 自检五项新鲜度与产出者复核（worker-02，只读）、#1307 交付文档三件终核对（worker-01，只读）。worker-01 另持 #1219/#1286 claimed。
 - 遗留：#1219/#1286/#1304-#1307 验收、自检生成器部署与周期接线、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 03:29 轮（建造轮，收尾日：验收1304-1307、全套、排满）
+- 轮初 ensure_tunnel PASS（隧道文件恢复、ssh ok），round_check2 9/10（headSeq 14763、seq 差 0、critical 0、待审 4、open 2、任务总数 1307）；唯一 FAIL ⑧ #1219 alert-only。用量 age chovy 7.87/worker-01 7.94/worker-02 6.44 小时，低于 95% 停派线。交付清单审计：v257 未勾 #1219/#1286/#1304-#1307 验收、自检生成器部署、收尾汇总，本轮接手验收四件，写 v258。
+- 验收并批准待审 4 件，待审清零（A7A 本机 review_task.py 评审 200×4，报告取回核 sha 一致存 work/accept-0329/）：#1304 冒烟 an smoke_dual_check 四格一致退出 0（源 53B sha ef1af92e…、回写 246B sha 1903e1cf…），smoke-latest.json 更新为 an；#1305 伪测试重写第九批报告 4705B sha 47962344…，重写 trash_admin_hint_855/probe_summary_972 两件 4+5 项总管本地复跑 9/9 合入 tests/，变异验红证据在报告；#1306 自检五项复核报告 9806B sha c9f0a0a9…（五项全新鲜、仅 probe 一次推进、周期接线未证）；#1307 文档终核对报告 5724B sha 4cf766c3…（1 处口径矛盾）。
+- 总管主机侧回填（2026-12-15 03:33 JST A7A 实查）：三 unit After/Wants（ghostbus After/Wants network-online、fleet-ws After network、fleet-console After 且 Wants 前两者）、备份最新快照 2026-12-14_000001、timer 清单舰队相关仅 browser-sync/ghostbus-backup/fleet-trash-cleanup 无自检生成器 timer；据此订正 docs/delivery 三件：CONSOLE_TERMINAL_ENABLED 口径统一为代码读 TERMINAL_ENABLED（默认关、写鉴权 on 才启用，console/server.mjs isTerminalEnabled 实查）、带前缀变量不读，unit 依赖/备份快照/测试复跑命令 run_tests.py 回填。三件新版已放共享区 .b64（9348/8916/15733B）。
+- 全套测试全绿含新合入两件（work/suite-20261215-0329.log，TMPDIR 仓库外）：Python 2078/2078、node-verify 408/408、tests-stubs 1351/1352（1 跳过）、probe-console-live 10/10 PASS。
+- 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：#1308 冒烟 ao（worker-02，源 63B sha a70b4545…双路放置 smoke_source_gate 退出 0）、#1309 伪测试重写第十批（worker-02）、#1310 自检五项第二周期推进复核（worker-02，只读）、#1311 交付文档三件 03:33 回填后终核对（worker-01，只读）。worker-01 另持 #1219/#1286 claimed。
+- 遗留：#1219/#1286/#1308-#1311 验收、自检生成器部署与周期接线（timer 清单证无接线）、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
