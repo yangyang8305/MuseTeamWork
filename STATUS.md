@@ -5839,3 +5839,12 @@
 - 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：#1321 冒烟 as（worker-02，源 46B sha 91e4f370…双路放置 smoke_source_gate 退出 0；误放 smoke-20261215as.txt.b64.b64 一件在中转，待清理）、#1322 伪测试重写第十三批（worker-02）、#1323 probe 单写路切换候选（worker-02，只交付候选不部署）、#1324 交付文档部署版对账终填（worker-01，含总管实查 sha 与 timer 形态）。worker-01 另持 #1219/#1286 claimed。轮末 #1321/#1324 已完成待下一轮验收，#1322/#1323 claimed。
 - 遗留：#1219/#1286/#1321-#1324 验收、#1323 候选验收后 09:00 前部署 probe 单写路、自检 timer 09:00 周期产出验证、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 04:49 轮（建造轮，收尾日：验收1321-1324、probe单写路部署、全套带1红、排满）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 14954、seq 差 0、critical 0、待审 4、open 2、任务总数 1324）；唯一 FAIL ⑧ #1219 alert-only。用量 age chovy 9.2/worker-01 9.27/worker-02 7.77 小时，守门 worker-01 8%、worker-02 12%，低于 95% 停派线。交付清单审计：v261 未勾 #1219/#1286/#1321-#1324 验收、#1323 候选 09:00 前部署、自检 timer 周期验证、收尾汇总，本轮接手验收与部署，写 v262。
+- 验收并批准待审 4 件，待审清零（A7A 本机 review_task.py 评审 200×4，报告取回核 sha 一致存 work/accept-0449/）：#1321 冒烟 as smoke_dual_check 四格一致退出 0（源 46B sha 91e4f370…、回写 143B sha cc9ac499…），smoke-latest.json 更新为 as；#1322 伪测试重写第十三批报告 3886B sha c1dffa5d…，重写 board_narrative_876/member_card_hierarchy 两件 5+4 项总管本地复跑 9/9 合入 tests/，变异验红证据在报告，队列未空；#1323 probe 单写路候选（--skip-probe，test_skip_probe 本地复跑 11/11）；#1324 文档对账终填三件（10395/10323/17543B sha 与回报一致、密钥扫描无真值命中）合入 docs/delivery/。
+- #1323 候选部署（总管亲手，09:00 daily 前）：候选 service 文件路径为 /opt 形态不合主机，未整件采用，只改主机实际 unit ExecStart 加 --skip-probe 去 --probe-history；生成器候选 18246B sha 3d91e7c9…装到 ~/fleet-console/selfcheck_generators.py（仓库副本同步），脚本与 unit 各留备份 .bak-1323-20261214195240；daemon-reload 后手动 start 成功 Result=success，probe-history/probe-summary 两文件 sha 部署前后未变，dep/archive/suite 三项产出刷新。probe 双写者至此消除，09:00 周期产出待验。
+- 全套测试带 1 红（work/suite-20261215-0449.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2078/2078、node-verify 408/408、tests-stubs 1388/1390（1 红 1 跳过）、probe-console-live 10/10。红为 test_stub_ports_retry_740 的 WS_PORT 占用件（EADDRINUSE 127.0.0.1:28212），单文件复跑 7/7 退出 0，判并行端口撞车偶发（01:29 轮同文件 PORT 件同类），未改代码；下轮全套复跑确认，不报全绿。
+- 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：#1325 冒烟 at（worker-02，源 48B sha b0cbbb7e…双路放置 smoke_source_gate 退出 0）、#1326 伪测试重写第十四批（worker-02）、#1327 probe 单写路部署后复核（worker-02，只读）、#1328 交付文档 probe 单写路部署回填（worker-01）。worker-01 另持 #1219/#1286 claimed。
+- 遗留：#1219/#1286/#1325-#1328 验收、全套复跑转绿确认、自检 timer 09:00 周期产出验证、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。

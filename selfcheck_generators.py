@@ -185,10 +185,12 @@ def gen_archive_trigger(history_path, required=3):
                  "tasks": None, "tasks_detail": None, "seq": None,
                  "history_entries": 0, "bad_lines": 0}, 1)
     levels = []
+    valid = []
     for rec in records:
         level = rec.get("level", rec.get("latest_level"))
         if level in ("ok", "warn", "critical"):
             levels.append(level)
+            valid.append(rec)
         else:
             bad += 1
     consecutive = 0
@@ -198,7 +200,27 @@ def gen_archive_trigger(history_path, required=3):
         else:
             break
     latest = levels[-1] if levels else None
-    last = records[-1] if records else {}
+    last = valid[-1] if valid else {}
+    # #975 原口径：历史行 tasks 是明细 dict，输出 tasks=tasks.total
+    # 数值、tasks_detail=明细 dict（勿写反）。
+    tasks_detail = last.get("tasks")
+    if not isinstance(tasks_detail, dict):
+        tasks_detail = last.get("tasks_detail")
+    if not isinstance(tasks_detail, dict):
+        tasks_detail = None
+    total = tasks_detail.get("total") if tasks_detail else None
+    if isinstance(total, bool) or not isinstance(total, (int, float)) \
+            or (isinstance(total, float) and not total.is_integer()):
+        total = last.get("tasks") if isinstance(last.get("tasks"), int) \
+            and not isinstance(last.get("tasks"), bool) else None
+    else:
+        total = int(total)
+    seq = last.get("seq")
+    if isinstance(seq, bool) or not isinstance(seq, (int, float)) \
+            or (isinstance(seq, float) and not seq.is_integer()):
+        seq = None
+    else:
+        seq = int(seq)
     if len(levels) < required:
         decision = "insufficient-history"
     elif consecutive >= required:
@@ -210,8 +232,8 @@ def gen_archive_trigger(history_path, required=3):
                      % (len(levels), consecutive, required),
            "consecutive_warn_or_above": consecutive,
            "latest_level": latest,
-           "tasks": last.get("tasks"), "tasks_detail": last.get("tasks_detail"),
-           "seq": last.get("seq"), "history_entries": len(levels),
+           "tasks": total, "tasks_detail": tasks_detail,
+           "seq": seq, "history_entries": len(levels),
            "bad_lines": bad}
     return obj, (1 if decision == "trigger" else 0)
 
@@ -395,13 +417,20 @@ def main(argv=None):
     p.add_argument("--probe-history", help="探针样本历史 jsonl（追加写）")
     p.add_argument("--url", action="append",
                    help="探针目标 name=url，可重复")
+    p.add_argument("--skip-probe", action="store_true",
+                   help="仅 all：跳过 probe-summary（单写路切换，"
+                        "probe 只由 round_check2 写，见 #1320/#1323）")
     args = p.parse_args(argv)
     try:
+        if args.skip_probe and args.command != "all":
+            raise InputError("--skip-probe 仅适用于 all 子命令")
         if args.command == "all":
             if not args.out_dir:
                 raise InputError("all 需要 --out-dir")
             codes = []
             for name, filename in OUT_NAMES.items():
+                if args.skip_probe and name == "probe-summary":
+                    continue
                 try:
                     codes.append(run_one(name, args,
                                          os.path.join(args.out_dir, filename)))
