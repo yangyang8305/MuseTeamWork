@@ -45,7 +45,20 @@ def _load_fleet_send(tmpdir):
     spec = importlib.util.spec_from_file_location(
         "fleet_send_force_override_under_test", tmpdir / "fleet_send.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # 环境隔离（#1237）：凭证环境变量优先于脚本旁文件，加载前显式
+    # 指向临时凭证、加载后恢复，不受同进程其他测试污染。
+    cred_env = {"FLEET_BUS_KEY_FILE": str(tmpdir / "relay-key.txt"),
+                "FLEET_BUS_TOKEN_FILE": str(tmpdir / "chovy-agent-token.txt")}
+    saved = {k: os.environ.get(k) for k in cred_env}
+    os.environ.update(cred_env)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return mod
 
 

@@ -1325,14 +1325,35 @@ def dispatch_log_path():
         HERE, DISPATCH_LOG_FILENAME)
 
 
+_REDACT_CACHE = {"stamp": None, "secrets": ()}
+
+
+def _current_secrets():
+    """脱敏集合 = 导入期全局 (KEY, TOK) ∪ 按当前凭证文件重读值
+    （#1237 纵深：凭证轮换/环境切换后旧全局脱不掉新令牌）。
+    按凭证文件路径+mtime+大小缓存；重读失败只回全局，不抛异常。"""
+    secrets = {KEY, TOK}
+    try:
+        files = _bus_credential_files()
+        stamp = tuple(
+            (f, os.stat(f).st_mtime_ns, os.stat(f).st_size) for f in files)
+        if _REDACT_CACHE["stamp"] != stamp:
+            _REDACT_CACHE["secrets"] = _read_bus_credentials()
+            _REDACT_CACHE["stamp"] = stamp
+        secrets.update(_REDACT_CACHE["secrets"])
+    except Exception:
+        pass
+    return [s for s in secrets if s]
+
+
 def _redact_text(text):
     """把文本里出现的令牌原文替换掉。令牌只来自密钥文件、从不进
     命令参数；这里是纵深防御：万一正文/参数里夹带了令牌原文，
     也不让它落进日志。"""
     if not isinstance(text, str):
         return text
-    for secret in (KEY, TOK):
-        if secret and secret in text:
+    for secret in _current_secrets():
+        if secret in text:
             text = text.replace(secret, "[REDACTED]")
     return text
 

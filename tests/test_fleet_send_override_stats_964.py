@@ -28,8 +28,21 @@ _TMP = tempfile.mkdtemp(prefix="override-stats-964-")
 for _name in ("key.txt", "token.txt"):
     with open(os.path.join(_TMP, _name), "w", encoding="utf-8") as _f:
         _f.write("dummy-964-not-a-real-secret\n")
+# 环境隔离（#1237）：导入期写凭证环境变量会串扰同进程其他测试
+# （discover 先导入全部模块），故保存旧值、加载后立即恢复；
+# CliTest 子进程在 run_cli 里显式传 dummy 凭证环境。
+_CRED_ENV = ("FLEET_BUS_KEY_FILE", "FLEET_BUS_TOKEN_FILE")
+_SAVED_CRED_ENV = {v: os.environ.get(v) for v in _CRED_ENV}
 os.environ["FLEET_BUS_KEY_FILE"] = os.path.join(_TMP, "key.txt")
 os.environ["FLEET_BUS_TOKEN_FILE"] = os.path.join(_TMP, "token.txt")
+
+
+def _restore_cred_env():
+    for v in _CRED_ENV:
+        if _SAVED_CRED_ENV[v] is None:
+            os.environ.pop(v, None)
+        else:
+            os.environ[v] = _SAVED_CRED_ENV[v]
 
 
 def load_module():
@@ -41,6 +54,7 @@ def load_module():
 
 
 FS = load_module()
+_restore_cred_env()
 NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
 
 
@@ -155,6 +169,8 @@ class CliTest(unittest.TestCase):
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
             env = dict(os.environ)
             env["FLEET_OVERRIDES_FILE"] = path
+            env["FLEET_BUS_KEY_FILE"] = os.path.join(_TMP, "key.txt")
+            env["FLEET_BUS_TOKEN_FILE"] = os.path.join(_TMP, "token.txt")
             return subprocess.run(
                 [sys.executable, os.path.abspath(FLEET_SEND)] + args,
                 capture_output=True, text=True, env=env, timeout=60)
