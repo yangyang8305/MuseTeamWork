@@ -151,14 +151,29 @@ test("U2b fmtTs：空值返回空串而非破折号（与 jst 的约定不同）
 
 // ---------- U3. ago / secs：相对时间与秒数 ----------
 test("U3 ago：刚刚/分钟/小时三档，未来时间钳制为 0 秒前，空值破折号", () => {
-  assert.equal(sandbox.ago(null), "—");
-  assert.equal(sandbox.ago(""), "—");
-  assert.equal(sandbox.ago(NOW), "0 秒前");
-  assert.equal(sandbox.ago(new Date(Date.now() + 60000).toISOString()), "0 秒前");
-  assert.equal(sandbox.ago(new Date(Date.now() - 59 * 1000).toISOString()), "59 秒前");
-  assert.equal(sandbox.ago(new Date(Date.now() - 90 * 1000).toISOString()), "1 分钟前");
-  assert.equal(sandbox.ago(new Date(Date.now() - 2 * 3600 * 1000).toISOString()), "2 小时前");
-  assert.doesNotThrow(() => sandbox.ago("garbage"));
+  // 确定性：ago 内部读 Date.now() 并 Math.round 到秒。原写法用模块加载时
+  // 捕获的 NOW 与实时 Date.now() 构造输入，断言时刻跨过 500ms 边界即翻档
+  // （ago(NOW) 变「1 秒前」、59 秒输入变「1 分钟前」），全套偶发红。
+  // 这里冻结 Date.now 到固定时刻，输入全部相对该时刻构造，断言与真实
+  // 时钟无关；三档、钳制、空值断言保留，并补 60 秒/3600 秒整边界。
+  const FIXED_NOW = Date.parse("2026-12-14T00:00:00.000Z");
+  const realNow = Date.now;
+  Date.now = () => FIXED_NOW;
+  try {
+    const at = (offsetMs) => new Date(FIXED_NOW + offsetMs).toISOString();
+    assert.equal(sandbox.ago(null), "—");
+    assert.equal(sandbox.ago(""), "—");
+    assert.equal(sandbox.ago(at(0)), "0 秒前");
+    assert.equal(sandbox.ago(at(60000)), "0 秒前"); // 未来时间钳制
+    assert.equal(sandbox.ago(at(-59 * 1000)), "59 秒前");
+    assert.equal(sandbox.ago(at(-60 * 1000)), "1 分钟前"); // 秒/分边界
+    assert.equal(sandbox.ago(at(-90 * 1000)), "1 分钟前");
+    assert.equal(sandbox.ago(at(-3600 * 1000)), "1 小时前"); // 分/时边界
+    assert.equal(sandbox.ago(at(-2 * 3600 * 1000)), "2 小时前");
+    assert.doesNotThrow(() => sandbox.ago("garbage"));
+  } finally {
+    Date.now = realNow;
+  }
 });
 test("U3b secs：null 破折号，<60 秒直出，>=60 拆分分秒", () => {
   assert.equal(sandbox.secs(null), "—");
