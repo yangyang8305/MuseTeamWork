@@ -99,6 +99,7 @@ class ProbeSummaryTest(unittest.TestCase):
         out = io.StringIO()
         try:
             with redirect_stdout(out):
+                argv = list(argv) + ([] if '--no-timing-history' in argv else ['--no-timing-history'])
                 code = rc.main(argv)
         finally:
             rc.Checker, rc.read_secret = orig[0], orig[1]

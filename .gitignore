@@ -64,3 +64,6 @@ fleet_send_overrides.jsonl
 .mirror_sync_cache.json
 fleet-ws-admin-token.txt
 watch2.lock
+
+# round_check2 timing 历史台账（运行时生成，#1168）
+timing-history.jsonl

@@ -60,6 +60,8 @@ class SmokeFreshnessTest(unittest.TestCase):
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
+                # #1168: 测试不写真实 timing 台账
+                argv = list(argv) + ([] if '--no-timing-history' in argv else ['--no-timing-history'])
                 code = rc.main(argv)
         finally:
             rc.read_secret, rc.Checker = real_secret, real_checker
@@ -151,8 +153,10 @@ class SmokeFreshnessTest(unittest.TestCase):
              "--smoke-now", NOW])
         self.assertEqual(code, 0)
         lines = out.strip().splitlines()
-        self.assertTrue(lines[-1].startswith("round_check2 timing:"))
-        self.assertTrue(lines[-2].startswith(
+        # #1168 起 timing 后追加趋势行：smoke/timing/趋势为末三行。
+        self.assertTrue(lines[-1].startswith("round_check2 timing trend 24h:"))
+        self.assertTrue(lines[-2].startswith("round_check2 timing:"))
+        self.assertTrue(lines[-3].startswith(
             "smoke freshness: stale name=old age_hours=9.000"))
         # 既有 p95/jitter 行位置不回归（在 smoke 行之前）。
         joined = "\n".join(lines)

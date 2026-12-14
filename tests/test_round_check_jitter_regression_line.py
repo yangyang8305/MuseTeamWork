@@ -247,6 +247,7 @@ class MainIntegrationTest(unittest.TestCase):
         self._patch("probe_history_path", lambda env=None: self.history)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
+            argv = list(argv) + ([] if '--no-timing-history' in argv else ['--no-timing-history'])
             code = rc.main(argv)
         return code, buf.getvalue()
 

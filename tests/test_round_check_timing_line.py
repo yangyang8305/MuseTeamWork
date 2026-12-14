@@ -77,6 +77,8 @@ class TimingLineTest(unittest.TestCase):
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
+                # #1168: 测试不写真实 timing 台账
+                argv = list(argv) + ([] if '--no-timing-history' in argv else ['--no-timing-history'])
                 code = rc.main(argv)
         finally:
             rc.read_secret, rc.Checker = real_secret, real_checker
@@ -131,11 +133,13 @@ class TimingLineTest(unittest.TestCase):
         self.assertEqual(timing["total_seconds"], TOTAL)
 
     def test_main_text_timing_is_last_line_exit_pass(self):
+        # #1168 起 timing 行之后追加趋势行：timing 倒数第二、趋势末行。
         code, out = self.run_main(["--no-probe-history"])
         lines = out.strip().splitlines()
         self.assertEqual(code, rc.EXIT_PASS)
-        self.assertTrue(lines[-1].startswith("round_check2 timing: total="))
-        self.assertIn(f"total={TOTAL:.3f}s", lines[-1])
+        self.assertTrue(lines[-2].startswith("round_check2 timing: total="))
+        self.assertIn(f"total={TOTAL:.3f}s", lines[-2])
+        self.assertTrue(lines[-1].startswith("round_check2 timing trend 24h:"))
 
     def test_main_text_judgement_and_regression_lines_unchanged(self):
         _code, out = self.run_main(["--no-probe-history"])
@@ -174,8 +178,9 @@ class TimingLineTest(unittest.TestCase):
                                   fail_methods=("check_usage",))
         self.assertEqual(code, rc.EXIT_FAIL)
         self.assertIn("round_check2: FAIL 9/10", out)
-        self.assertTrue(out.strip().splitlines()[-1].startswith(
-            "round_check2 timing: total="))
+        lines = out.strip().splitlines()
+        self.assertTrue(lines[-2].startswith("round_check2 timing: total="))
+        self.assertTrue(lines[-1].startswith("round_check2 timing trend 24h:"))
 
 
 if __name__ == "__main__":

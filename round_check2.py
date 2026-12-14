@@ -49,6 +49,15 @@ smoke freshness: <ok|stale|fail|unknown> name=<name> age_hours=<小时>
 只报行：unknown/stale/fail 均不改十项判定与退出码；--json 同步带
 smoke_freshness 字段（status/name/at/age_hours/verdict/max_age_hours/line，
 unknown 时另带 error）。
+timing 历史落账与慢项趋势行（任务 #1168）：每轮把 timing（时刻、
+total_seconds、per_check、slowest）追加一行 JSON 到脚本同目录
+timing-history.jsonl（--timing-history-file / $TIMING_HISTORY_FILE 可覆盖，
+--no-timing-history 关闭落账，--timing-now 注入时刻供测试）；落账失败
+只在趋势行/字段注明，不改退出码。timing 行之后加趋势行：近 24h
+（含当轮）样本数、total 中位、最慢项 Top1（项名+次数），样本少于 3
+标 insufficient；--json 同步带 timing_trend 字段
+（samples/median_total_seconds/top_slow{name,count}/status/line）。
+趋势只报行，不改十项判定、p95/jitter/smoke freshness 行位置与退出码。
 落账成功后另把同一口径汇总写共享工作区 probe-summary.json（fleet-ws PUT，
 供控制台总览读取）并留本机副本（与 probe-history.jsonl 同目录，
 $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）；
@@ -63,6 +72,9 @@ $PROBE_SUMMARY_FILE 可覆盖本机副本路径，--no-probe-summary 关闭）�
                     [--fleet-ws-url http://100.126.115.63:8378]
                     [--smoke-latest-file smoke-latest.json]
                     [--smoke-max-age-hours 3] [--smoke-now ISO8601]
+                    [--no-timing-history]
+                    [--timing-history-file timing-history.jsonl]
+                    [--timing-now ISO8601]
 
 退出码：0 = 十项全 PASS；1 = 有 FAIL；2 = 无法执行（缺凭证、参数错）。
 
@@ -1610,6 +1622,144 @@ def timing_line(timing):
             f"slowest={slowest}")
 
 
+TIMING_HISTORY_DEFAULT_NAME = "timing-history.jsonl"
+TIMING_TREND_WINDOW_HOURS = 24
+TIMING_TREND_MIN_SAMPLES = 3
+
+
+def _timing_now(now=None):
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, datetime):
+        dt = now
+    else:
+        dt = datetime.fromisoformat(str(now).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def timing_history_path(path=None):
+    """历史文件路径：显式 path > $TIMING_HISTORY_FILE > 脚本同目录。"""
+    if path:
+        return path
+    env = os.environ.get("TIMING_HISTORY_FILE")
+    if env:
+        return env
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        TIMING_HISTORY_DEFAULT_NAME)
+
+
+def _timing_history_row(timing, now):
+    return {"at": now.isoformat(),
+            "total_seconds": timing["total_seconds"],
+            "per_check": timing["per_check"],
+            "slowest": timing["slowest"]}
+
+
+def record_timing_history(timing, path=None, now=None, enabled=True):
+    """追加一行 JSON 落账；返回 (ok, error)。失败只报，不抛异常。"""
+    if not enabled:
+        return False, None
+    row = _timing_history_row(timing, _timing_now(now))
+    try:
+        with open(timing_history_path(path), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    return True, None
+
+
+def _parse_timing_history(path):
+    rows = []
+    try:
+        with open(timing_history_path(path), encoding="utf-8") as f:
+            lines = f.readlines()
+    except Exception:
+        return rows
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+            at = _timing_now(row["at"])
+            total = float(row["total_seconds"])
+        except Exception:
+            continue
+        slowest = row.get("slowest") or []
+        top = None
+        if isinstance(slowest, list) and slowest:
+            first = slowest[0]
+            if isinstance(first, dict):
+                top = first.get("name")
+        elif isinstance(slowest, dict):
+            top = slowest.get("name")
+        rows.append({"at": at, "total_seconds": total, "top_slow": top})
+    return rows
+
+
+def timing_trend_status(path=None, now=None, current=None,
+                        history_error=None):
+    """近 24h（含当轮 current）趋势：样本数/total 中位/最慢项 Top1。
+
+    current 为本轮 timing dict（或 None）；落账成功时本轮已在文件里，
+    调用方不应再传 current 以免重复计数；落账关闭/失败时传 current
+    使趋势仍含当轮。样本少于 3 标 insufficient。永不抛异常。
+    """
+    now_dt = _timing_now(now)
+    start = now_dt - timedelta(hours=TIMING_TREND_WINDOW_HOURS)
+    rows = [r for r in _parse_timing_history(path)
+            if start <= r["at"] <= now_dt]
+    if current is not None:
+        top = None
+        slowest = current.get("slowest") or []
+        if slowest and isinstance(slowest[0], dict):
+            top = slowest[0].get("name")
+        rows.append({"at": now_dt,
+                     "total_seconds": float(current["total_seconds"]),
+                     "top_slow": top})
+    totals = sorted(r["total_seconds"] for r in rows)
+    if totals:
+        n = len(totals)
+        median = (totals[n // 2] if n % 2
+                  else (totals[n // 2 - 1] + totals[n // 2]) / 2)
+        median = round(median, 3)
+    else:
+        median = None
+    counts = {}
+    for r in rows:
+        if r["top_slow"]:
+            counts[r["top_slow"]] = counts.get(r["top_slow"], 0) + 1
+    if counts:
+        # Top1：次数最高；并列取先出现者（rows 按时间序，max 稳定）。
+        top_name = max(counts, key=lambda k: counts[k])
+        top_slow = {"name": top_name, "count": counts[top_name]}
+    else:
+        top_slow = {"name": None, "count": 0}
+    status = ("ok" if len(rows) >= TIMING_TREND_MIN_SAMPLES
+              else "insufficient")
+    median_text = f"{median:.3f}s" if median is not None else "unknown"
+    top_text = (f"{top_slow['name']}:{top_slow['count']}"
+                if top_slow["name"] else "unknown:0")
+    line = (f"round_check2 timing trend 24h: samples={len(rows)} "
+            f"median_total={median_text} top_slow={top_text} "
+            f"status={status}")
+    if history_error:
+        line += f" history_error={history_error}"
+    result = {"samples": len(rows), "median_total_seconds": median,
+              "top_slow": top_slow, "status": status, "line": line}
+    if history_error:
+        result["history_error"] = history_error
+    return result
+
+
+def timing_trend_line(path=None, now=None, current=None,
+                      history_error=None):
+    return timing_trend_status(path=path, now=now, current=current,
+                               history_error=history_error)["line"]
+
+
 def fmt_detail(detail):
     parts = []
     for k, v in detail.items():
@@ -1654,6 +1804,13 @@ def main(argv):
                     help="冒烟新鲜度阈值小时（默认 3，严格超判 stale）")
     ap.add_argument("--smoke-now", default=None,
                     help="注入冒烟新鲜度判定时刻（ISO 8601，供测试）")
+    ap.add_argument("--no-timing-history", action="store_true",
+                    help="关闭 timing 历史落账（趋势行仍含当轮）")
+    ap.add_argument("--timing-history-file", default=None,
+                    help="timing-history.jsonl 路径（缺省脚本同目录，"
+                         "或 $TIMING_HISTORY_FILE）")
+    ap.add_argument("--timing-now", default=None,
+                    help="注入 timing 落账/趋势时刻（ISO 8601，供测试）")
     ap.add_argument("--no-probe-summary", action="store_true",
                     help="关闭汇总写共享工作区 probe-summary.json"
                          "（本机副本与历史文件同目录，"
@@ -1706,6 +1863,16 @@ def main(argv):
     smoke_freshness = smoke_freshness_status(
         path=args.smoke_latest_file, now=args.smoke_now,
         max_age_hours=args.smoke_max_age_hours)
+    # timing 历史落账与趋势行（任务 #1168）：落账失败只报不改退出码；
+    # 落账成功时趋势读文件（含当轮），关闭/失败时当轮以内存计入。
+    timing_now = _timing_now(args.timing_now)
+    _appended, timing_history_error = record_timing_history(
+        timing, path=args.timing_history_file, now=timing_now,
+        enabled=not args.no_timing_history)
+    timing_trend = timing_trend_status(
+        path=args.timing_history_file, now=timing_now,
+        current=None if _appended else timing,
+        history_error=timing_history_error)
     report = {"tool": "round_check2.py", "passed": passed,
               "total": len(results),
               "ok": passed == len(results), "checks": results,
@@ -1715,7 +1882,8 @@ def main(argv):
               "probe_jitter_regression": jitter_regression,
               "probe_summary": probe_summary_line,
               "smoke_freshness": smoke_freshness,
-              "timing": timing}
+              "timing": timing,
+              "timing_trend": timing_trend}
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -1735,6 +1903,7 @@ def main(argv):
             print(probe_summary_line)
         print(smoke_freshness["line"])
         print(timing_line(timing))
+        print(timing_trend["line"])
     return EXIT_PASS if passed == len(results) else EXIT_FAIL
 
 

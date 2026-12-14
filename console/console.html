@@ -1333,6 +1333,50 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
 @media (max-width:720px){
   [data-pane="workspace"] .crumb{top:51px;display:flow-root}
 }
+
+/* #1167 窄屏顶部导航横滚边缘提示（控制台 v182 候选）：总管亲看
+   #1163 改后 390 截图，顶部标签导航横滚、右缘标签硬截断、
+   无可滚提示。量测 v181 同 stub 数据 390x844、共享工作区页：
+   导航容器 clientWidth=390、scrollWidth=1055、maxScroll=665，
+   scrollLeft=399（当前标签共享工作区居中 148.1-242.1 完整可读），
+   右缘「用量与动态」330.1-424.1 被视口截断 34.1px。既有
+   #389/#1112 渐隐仅 28px（362px 后才开始淡），被截标签主体
+   仍实色贴边，提示不明显。此处作用域仅窄屏顶部导航容器
+   .nav-list、追加在样式表末尾（#1163 块之后）、断点与现行
+   导航断点一致 max-width:767px：右缘（及中间态左缘）渐隐
+   加宽到 56px，334px 起渐淡，被截标签明显淡出即为可滚提示；
+   提示不再只依赖 is-scrollable 类（JS 未跑/类未加时
+   :not(.is-at-end) 仍有右缘渐隐），滚到终点 is-at-end 时
+   只留左缘渐隐、末标签不被盖。scroll-padding-inline:56px
+   使横滚定位时标签不贴渐隐区。mask 用既有 #000->transparent
+   同法（与 #389/#1112 一致），无新色值、不改导航 DOM/JS/接口、
+   不改其他页；1600 宽媒体查询外无此规则，桌面纵向导航无遮罩
+   无位移。当前选中标签居中定位，右缘 242.1 远离 334 渐隐起点，
+   文字主体不被遮罩盖住；导航仍可横滚，页面 overflowX=0。 */
+@media (max-width:767px){
+  .nav-list{scroll-padding-inline:56px}
+  .nav-list:not(.is-at-end){-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
+  .nav-list.is-scrollable:not(.is-at-start):not(.is-at-end){-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
+  .nav-list.is-scrollable:not(.is-at-start).is-at-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px);mask-image:linear-gradient(to right,transparent,#000 56px)}
+}
+
+/* #1169 总览诊断行收进卡片（控制台 v183 候选）：主人截图指出告警条与
+   「全部正常」卡片下方六行诊断文字裸露在页面背景上。根因：六行是
+   #910/#920/#972/#975/#1014/#978 历次增量各自在异常区 panel 之后
+   追加的裸 div.text-dim，从未有卡片容器。此处六行收进与总览其他
+   卡片同规格的 .panel（白底/边框/圆角/内边距全用既有 .panel 规则，
+   不另写背景色糊弄），标题「系统自检」，每行左标签右数值对齐；
+   窄屏标签与数值上下排、不溢出。只用既有令牌、无新色值。 */
+[data-pane="overview"] .panel.ov-diag{margin-bottom:14px}
+.ov-diag-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border-soft);line-height:1.52}
+.ov-diag-row:first-of-type{border-top:0;padding-top:0}
+.ov-diag-row:last-of-type{padding-bottom:0}
+.ov-diag-label{font-weight:600;color:var(--text-1);white-space:nowrap}
+.ov-diag-value{overflow-wrap:anywhere;text-align:right}
+@media (max-width:767px){
+  .ov-diag-row{grid-template-columns:minmax(0,1fr);gap:2px}
+  .ov-diag-value{text-align:left}
+}
 </style>
 </head>
 <body>
@@ -1372,12 +1416,14 @@ pre code{background:none;border:0;border-radius:0;padding:0;font-size:inherit}
           <div class="skel" data-skel="overview" role="status" aria-label="正在加载"><span class="skel-sr">正在加载…</span><section class="skel-panel skel-exc"><span class="skel-bar " style="width:58%"></span></section><span class="skel-bar skel-line" style="width:72%"></span><span class="skel-bar skel-line" style="width:64%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:56%"></span><div class="skel-kpis"><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div><div class="skel-kpi"><span class="skel-bar"></span><span class="skel-bar"></span></div></div><div class="skel-grid-ov"><section class="skel-panel"><span class="skel-bar skel-title"></span><div class=skel-members><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div><div class="skel-member"><span class="skel-bar skel-line" style="width:45%"></span><span class="skel-bar skel-line" style="width:80%"></span><span class="skel-bar skel-line" style="width:65%"></span></div></div></section><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:85%"></span><span class="skel-bar skel-line" style="width:70%"></span><span class="skel-bar skel-line" style="width:60%"></span><span class="skel-bar skel-line" style="width:75%"></span></section></div><section class="skel-panel"><span class="skel-bar skel-title"></span><span class="skel-bar skel-line" style="width:50%"></span></section></div>
                     <div id="ov-error"></div>
                     <section class="panel exc-zone" id="ov-exc-zone" aria-label="异常汇总"><span class="text-dim">异常汇总读取中…</span></section>
-          <div class="text-dim" id="ov-dep-cooldown" style="margin:0">依赖冷却判定读取中…</div>
-          <div class="text-dim" id="ov-boot-tunnel" style="margin:0">开机自检读取中…</div>
-          <div class="text-dim" id="ov-probe-summary" style="margin:0;overflow-wrap:anywhere">探针汇总读取中…</div>
-          <div class="text-dim" id="ov-archive-trigger" style="margin:0;overflow-wrap:anywhere">归档触发判定读取中…</div>
-          <div class="text-dim" id="ov-suite-duration-trend" style="margin:0;overflow-wrap:anywhere">测试耗时趋势读取中…</div>
-          <div class="text-dim" id="ov-forbidden-attempts" style="margin:0 0 16px;overflow-wrap:anywhere">越权尝试读取中…</div>
+          <section class="panel ov-diag" aria-label="系统自检"><h2 class="panel-title">系统自检</h2>
+            <div class="ov-diag-row"><span class="ov-diag-label">旧文件清理核查</span><span class="ov-diag-value text-dim" id="ov-dep-cooldown">读取中…</span></div>
+            <div class="ov-diag-row"><span class="ov-diag-label">开机自检</span><span class="ov-diag-value text-dim" id="ov-boot-tunnel">读取中…</span></div>
+            <div class="ov-diag-row"><span class="ov-diag-label">探针 24h p95/抖动</span><span class="ov-diag-value text-dim" id="ov-probe-summary">读取中…</span></div>
+            <div class="ov-diag-row"><span class="ov-diag-label">归档触发判定</span><span class="ov-diag-value text-dim" id="ov-archive-trigger">读取中…</span></div>
+            <div class="ov-diag-row"><span class="ov-diag-label">测试耗时趋势</span><span class="ov-diag-value text-dim" id="ov-suite-duration-trend">读取中…</span></div>
+            <div class="ov-diag-row"><span class="ov-diag-label">越权尝试</span><span class="ov-diag-value text-dim" id="ov-forbidden-attempts">读取中…</span></div>
+          </section>
           <div class="kpi-strip" id="kpis"></div>
           <div class="recent-row" id="ov-recent" aria-label="最近看过"><span class="text-dim">最近看过：</span><span class="text-dim">暂无</span></div>
           <div class="overview-grid">
@@ -5870,6 +5916,40 @@ function renderOvAlerts(){
    三数；待冷却>0 或缺依据>0 时进异常区计数（见下方异常区接线）。
    文件缺失/坏 JSON/字段缺失或类型不对一律按未知显示，不报错、
    不阻断总览其他部分。不新增服务端接口，不改判定脚本。 */
+/* #1169 系统自检卡片行渲染：左标签右数值（标签在 HTML），此处只产
+   数值部分——剥掉各行文本自带标签前缀；数据时间超 24 小时明确标
+   「数据过期」（保留数值与时间供追溯，不藏数）；读不到（文件缺失/
+   字段不完整）显示「读不到」及原因，不再永久停在「读取中…」
+   （另有 15 秒看门狗，请求挂起也落到读不到）。越权尝试的最近一次
+   时间是事件时间而非数据生成时间，不按过期标。 */
+const OV_DIAG_STALE_MS = 24 * 3600 * 1000;
+function ovDiagIsStale(iso, nowMs){
+  const ms = typeof iso === 'number' ? iso : Date.parse(iso);
+  if (!Number.isFinite(ms)) return false;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  return now - ms > OV_DIAG_STALE_MS;
+}
+function ovDiagValueHtml(label, lineHtml, iso, known, nowMs){
+  let v = String(lineHtml == null ? '' : lineHtml);
+  if (v.startsWith(label)) v = v.slice(label.length);
+  v = v.replace(/^（([^）]*)）\s*/, '$1 · ')
+       .replace(/(<span class="badge badge--bad">已过期<\/span>)：/, '$1 ')
+       .replace(/·\s*：\s*/g, '· ').replace(/^[：:\s]+/, '');
+  if (!known) {
+    if (!v || v === '未知' || v === 'unknown')
+      v = '文件缺失或字段不完整';
+    return '读不到：' + v;
+  }
+  if (ovDiagIsStale(iso, nowMs) && !/数据过期|已过期/.test(v))
+    v += ' <span class="badge badge--warn">数据过期</span>';
+  return v;
+}
+setTimeout(function(){
+  document.querySelectorAll('.ov-diag-value').forEach(function(el){
+    if (el.textContent.trim() === '读取中…')
+      el.textContent = '读不到：读取超时（15 秒未返回）';
+  });
+}, 15000);
 /* dep-cooldown-910:start */
 const DEP_COOLDOWN_PATH = 'dep-cooldown-latest.json';
 function depCooldownJst(iso){
@@ -5907,7 +5987,10 @@ let depCooldownRaw = null;
 let depCooldownReq = 0;
 function renderDepCooldownLine(){
   const box = $('ov-dep-cooldown');
-  if (box) box.textContent = depCooldownLineText(depCooldownModel(depCooldownRaw));
+  if (!box) return;
+  const m = depCooldownModel(depCooldownRaw);
+  box.innerHTML = ovDiagValueHtml('旧文件清理核查',
+    esc(depCooldownLineText(m)), m.checkedAt, m.known);
 }
 async function loadDepCooldown(){
   const req = ++depCooldownReq;
@@ -5976,7 +6059,10 @@ let bootTunnelRaw = null;
 let bootTunnelReq = 0;
 function renderBootTunnelLine(){
   const box = $('ov-boot-tunnel');
-  if (box) box.textContent = bootTunnelLineText(bootTunnelModel(bootTunnelRaw));
+  if (!box) return;
+  const m = bootTunnelModel(bootTunnelRaw);
+  box.innerHTML = ovDiagValueHtml('开机自检',
+    esc(bootTunnelLineText(m)), m.at, m.known);
 }
 async function loadBootTunnel(){
   const req = ++bootTunnelReq;
@@ -6080,7 +6166,10 @@ let probeSummaryRaw = null;
 let probeSummaryReq = 0;
 function renderProbeSummaryLine(){
   const box = $('ov-probe-summary');
-  if (box) box.innerHTML = probeSummaryLineHtml(probeSummaryModel(probeSummaryRaw));
+  if (!box) return;
+  const m = probeSummaryModel(probeSummaryRaw);
+  box.innerHTML = ovDiagValueHtml('探针 24h p95/抖动',
+    probeSummaryLineHtml(m), m.generatedAt, m.known);
 }
 async function loadProbeSummary(){
   const req = ++probeSummaryReq;
@@ -6163,7 +6252,10 @@ let archiveTriggerRaw = null;
 let archiveTriggerReq = 0;
 function renderArchiveTriggerLine(){
   const box = $('ov-archive-trigger');
-  if (box) box.innerHTML = archiveTriggerLineHtml(archiveTriggerModel(archiveTriggerRaw));
+  if (!box) return;
+  const m = archiveTriggerModel(archiveTriggerRaw);
+  box.innerHTML = ovDiagValueHtml('归档触发判定',
+    archiveTriggerLineHtml(m), m.at, m.known);
 }
 async function loadArchiveTrigger(){
   const req = ++archiveTriggerReq;
@@ -6291,8 +6383,12 @@ let suiteDurationTrendReq = 0;
 function renderSuiteDurationTrendLine(){
   const box = $('ov-suite-duration-trend');
   if (!box) return;
-  box.innerHTML = suiteDurationTrendLineHtml(
-    suiteDurationTrendModel(suiteDurationTrendRaw));
+  const m = suiteDurationTrendModel(suiteDurationTrendRaw);
+  box.innerHTML = (!m.known && m.stale && m.generatedAtJst)
+    ? m.generatedAtJst + ' <span class="badge badge--warn">数据过期</span>'
+      + '（超 48 小时，未显示数值）'
+    : ovDiagValueHtml('测试耗时趋势', suiteDurationTrendLineHtml(m),
+        m.generatedAt, m.known);
   const btn = box.querySelector('[data-suite-duration-goto]');
   if (btn) btn.onclick = () => switchTab('workspace');
 }
@@ -6375,8 +6471,11 @@ function forbiddenAttemptLineHtml(model){
 /* forbidden-overview-1049:end */
 function renderForbiddenAttemptLine(){
   const box = $('ov-forbidden-attempts');
-  if (box) box.innerHTML = forbiddenAttemptLineHtml(
-    forbiddenAttemptModel(state ? state.events : null));
+  if (!box) return;
+  const m = forbiddenAttemptModel(state ? state.events : null);
+  // 最近一次是事件时间不是数据生成时间，不传 iso、不标过期。
+  box.innerHTML = ovDiagValueHtml('越权尝试',
+    forbiddenAttemptLineHtml(m), null, m.known);
 }
 
 /* #838 总览异常优先区：四类业务异常汇总，与 #701「告警摘要区只留最高等级＋计数」不同——那项只汇总告警等级，本项汇总四类业务异常。

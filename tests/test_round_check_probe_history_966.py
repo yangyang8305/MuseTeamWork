@@ -114,6 +114,8 @@ class ProbeHistory966(unittest.TestCase):
         # #970 起 main 默认还会上传 probe-summary；本套只测落账，关掉汇总避免真发请求
         if "--no-probe-summary" not in argv:
             argv = list(argv) + ["--no-probe-summary"]
+        if "--no-timing-history" not in argv:
+            argv = list(argv) + ["--no-timing-history"]
         def fake_run_all(checker):
             checker.probe_results = list(RESULTS)
             return [{"num": str(i), "name": "x", "ok": True, "detail": {}}
@@ -143,12 +145,13 @@ class ProbeHistory966(unittest.TestCase):
         rows, bad = phs.load_history(self.path)
         self.assertEqual((len(rows), bad), (3, 0))
         lines = out.strip().splitlines()
-        # #1141/#1157/#1160/#1164 起汇总行后追加 p95、jitter、smoke freshness 判定行与 timing 行，汇总行在末六行内
-        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-6:]), lines[-6:])
-        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-6:]), lines[-6:])
-        self.assertTrue(any("probe jitter regression" in ln for ln in lines[-6:]), lines[-6:])
-        self.assertTrue(any("smoke freshness:" in ln for ln in lines[-6:]), lines[-6:])
-        self.assertTrue(any("round_check2 timing:" in ln for ln in lines[-6:]), lines[-6:])
+        # #1141/#1157/#1160/#1164/#1168 起汇总行后追加 p95、jitter、smoke freshness、timing 与趋势行，汇总行在末七行内
+        self.assertTrue(any("probe-history 24h:" in ln for ln in lines[-7:]), lines[-7:])
+        self.assertTrue(any("probe p95 regression" in ln for ln in lines[-7:]), lines[-7:])
+        self.assertTrue(any("probe jitter regression" in ln for ln in lines[-7:]), lines[-7:])
+        self.assertTrue(any("smoke freshness:" in ln for ln in lines[-7:]), lines[-7:])
+        self.assertTrue(any("round_check2 timing:" in ln for ln in lines[-7:]), lines[-7:])
+        self.assertTrue(lines[-1].startswith("round_check2 timing trend 24h:"), lines[-1])
 
     def test_07_append_failure_keeps_exit_code(self):
         # 路径指向目录 -> append 必失败，退出码仍为十项结果（0）
