@@ -6542,3 +6542,11 @@
 - 冒烟 ds 源总管双路放置：62B sha 134ab004…，smoke_source_gate 退出 0。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持 #1839（轮内已完成待下轮验收），补派 #1841 汇总更新至 1838、#1842 根 b64 第五批清单；worker-02 持 #1840，补派 #1843 冒烟 ds、#1844 #1835 三候选仓库布局判定，规格已消息复述。成员各持 3 件口径，验收交下一轮。交付清单 deliveries/v338.md。
 - 遗留：#1839-#1844 验收、console/杂项碎片候选合入判定、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+
+## 2026-12-16 08:29 轮（建造轮，收尾延长：验收1839-1845七件待审清零、全套退出1并行合入干扰受影响复跑绿、排满1846-1851）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 21611、待审 7、open 0、总数 1845）；FAIL ⑤ critical usage-line:chovy:89、usage-forecast:chovy:100、usage-forecast:worker-02:100（属实）。用量 age chovy 0.29/worker-01 0.25/worker-02 0.15 小时，1 小时内；派活守门 live worker-01 29% asof 08:15、worker-02 47% asof 08:21，低于 95% 停派线。
+- 验收并批准 7 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x7）：#1839 根 b64 第四批归档 40/40 删 A/A' 8/40（8217B a71bbee5…）；#1840 console 碎片五候选 43/43、71/56/0/15（7389B 79c80bf1…，只出候选）；#1841 汇总至 1838（2563B 5bbd9784…，summary 69438B 3b49a2d6…）；#1842 根 b64 第五批清单 40 件可删 A 15/40（20859B 928184b1…）；#1843 冒烟 ds 四格一致（1603B 01a4c281…，总管 smoke_dual_check 20261216ds 复跑退出 0）；#1844 杂项三候选判定真回归 0、分页前置（9304B 71b06a58…）；#1845 core+tools 分页补丁候选齐备 server_guard fail11→0（6091B 399846d2…，只出候选）。
+- 全套退出 1 不报绿（work/suite-20261216-0829.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2162/2164（failed 1、跳过 1、另 1 超时未计入）、node-verify 408/408、tests-stubs 1616/1664（failed 6、跳过 42、另 2 超时未计入）、probe-console-live 10/10 PASS。红因实查：套件运行中并行路合入后回退 tools 分页（提交 1e716fc、5355e4a）并移走 usage 碎片，总数由上轮 2173/1666 变 2164/1664；受影响复跑转绿：test_git_tracked_secret_scan_969 Ran 12 OK、test_console_channels_routes 1/1。CDP 高度 4 项红未单独复跑，下轮全套整跑确认。套件生成物三件已还原。
+- 冒烟 dt 源总管双路放置：62B sha 8186014d…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1846 根 b64 第五批归档执行、#1847 汇总更新至 1845、#1848 core+tools 分页合入判定；worker-02 #1849 冒烟 dt、#1850 杂项碎片剩余 29/59 合并、#1851 console 碎片合入判定，规格已消息复述（#2449/#2450）。成员各持 3 件，验收交下一轮。交付清单 deliveries/v339.md。
+- 遗留：#1846-#1851 验收、全套整跑转绿、console/杂项碎片与分页补丁合入判定、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
