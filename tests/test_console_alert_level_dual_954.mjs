@@ -37,5 +37,12 @@ check('覆盖:告警当前/历史表级别列', /alertLevelHtml\(h\.level\)/.tes
 check('覆盖:用量突增行', /alertLevelHtml\('warning'\)\} <strong>用量突增/.test(html));
 check('无旧纯文字级别单元格残留', !html.includes(`\${h.level === 'critical' ? '严重' : '注意'}`));
 check('无旧 notice-level 纯文字残留', !html.includes('class="notice-level"'));
+// 补强（#1596 审计）：未知/畸形等级一律回落注意级双编码，
+ // 只有精确 'critical' 才严重（大小写/空白不误升严重）。
+for (const bad of ['', null, undefined, 'CRITICAL', ' critical ', 'crit', 0]) {
+  const out = fn ? fn(bad) : '';
+  check(`畸形等级 ${String(bad)} 回落注意`, out.includes('alert-level--warning') && out.includes('>注意<') && !out.includes('严重'), out);
+}
+check('色点在文字之前（双编码顺序）', crit.indexOf('alert-level__dot') < crit.indexOf('alert-level__text'));
 console.log(`target=${target} pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);

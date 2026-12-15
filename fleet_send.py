@@ -800,6 +800,11 @@ TOPIC_SYNONYMS = {
     "恢复": {"restore"}, "演练": {"drill"}, "核对": {"verify"},
     "瘦身": {"slim"}, "压力": {"stress"}, "协同": {"collab"},
     "演示": {"demo"}, "偶发": {"flaky"}, "失败": {"failure"},
+    # 任务 #1586：扫描是 #724 注释明列的核心词（非通用），但此前
+    # 无英文同义词，中文标题撞不上 scan 文件名（共享区 1956 件中
+    # 17 件文件名含 scan token，与核心词心跳 heartbeat 5 件同量级）；
+    # 补映射后「控制台扫描」对 console-scan.html 以 scan 命中。
+    "扫描": {"scan"},
 }
 # 主题词里剔掉的通用英文 token：扩展名、通用词，留着会误撞一片。
 TOPIC_GENERIC_EN = {

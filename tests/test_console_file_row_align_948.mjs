@@ -71,3 +71,25 @@ test('version button and new-upload tag are retained without shrinking', () => {
   assert.match(rule('.file-row .btn'), /flex-shrink:0/);
   assert.match(rule('.file-row .new-tag'), /flex-shrink:0/);
 });
+
+// 补强（#1596 审计）：容器与窄屏顺序的负面边界。
+test('file-row container is a centered flex row with gap', () => {
+  const css = rule('.file-row');
+  assert.match(css, /display:flex/);
+  assert.match(css, /align-items:center/);
+  assert.match(css, /gap:8px/);
+});
+
+test('file-size pushes right with auto margin and themed color, no hex', () => {
+  const css = rule('.file-row .file-size');
+  assert.match(css, /margin-left:auto/);
+  assert.match(css, /color:var\(--text-3\)/);
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}/);
+});
+
+test('720px media keeps name/tag/button/size order 1-2-3-4', () => {
+  const media = html.match(/@media \(max-width:720px\)\{\s*\/\* #948[\s\S]*?\n\}/);
+  assert.ok(media, 'missing #948 narrow-screen media block');
+  assert.match(media[0], /\.file-row \.new-tag\{order:2\}/);
+  assert.match(media[0], /\.file-row \.btn\{order:3\}/);
+});

@@ -150,5 +150,72 @@ class TestSuiteDurationTrend(unittest.TestCase):
         self.assertNotIn("verdict=warning", out_broken)
 
 
+class TestSuiteDurationTrendSpecBoundaries(unittest.TestCase):
+    """Task 1591 spec additions, hand-derived from the module docstring:
+    exit 0 no warning / 1 warning / 2 usage-or-read error; warning needs
+    pct > 30 AND diff > 20s (strict); bad lines skipped and counted."""
+
+    def test_missing_file_and_negative_window_exit_2(self):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, "/nonexistent/run-summary.jsonl"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 2)
+        rc, out = run_script(suite_rows("python", [100, 100, 100, 110]),
+                             extra_args=("--window", "-1"))
+        self.assertEqual(rc, 2, out)
+
+    def test_zero_prior_median(self):
+        # Median 0, latest 25s: pct is infinite, diff 25 > 20 -> warning.
+        rc, out = run_script(suite_rows("python", [0, 0, 0, 25]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("verdict=warning", out)
+        self.assertIn("change_pct=inf", out)
+        # Latest exactly 20s: diff is not > 20 -> ok despite infinite pct.
+        rc, out = run_script(suite_rows("python", [0, 0, 0, 20]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("verdict=ok", out)
+        # All zero: pct 0, diff 0 -> ok.
+        rc, out = run_script(suite_rows("python", [0, 0, 0, 0]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("change_pct=0.000", out)
+
+    def test_bool_empty_suite_and_non_dict_lines_are_bad(self):
+        rows = suite_rows("python", [100, 100, 100, 110])
+        rows += ['{"suite": "python", "elapsed_seconds": true}',
+                 '{"suite": "", "elapsed_seconds": 5}',
+                 '[1, 2, 3]', '"just a string"', '42']
+        rc, out = run_script(rows)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("bad_lines=5", out)
+        self.assertIn("valid_records=4", out)
+        self.assertIn("verdict=ok", out)
+
+    def test_big_decrease_is_not_warning(self):
+        # -90% and -90s: a speedup is not a regression.
+        rc, out = run_script(suite_rows("python", [100, 100, 100, 10]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("verdict=ok", out)
+        self.assertIn("change_pct=-90.000", out)
+        self.assertIn("diff_seconds=-90.000", out)
+
+    def test_window_zero_uses_all_prior_and_interleaved_latest(self):
+        # 25 priors (22x100 then 3x1000 interleaved with another suite):
+        # --window 0 median of all 25 = 100 -> latest 200 warns, and the
+        # per-suite latest is that suite's last record, not the file's.
+        rows = []
+        for _ in range(22):
+            rows.append({"suite": "python", "elapsed_seconds": 100})
+            rows.append({"suite": "probe", "elapsed_seconds": 5})
+        rows += suite_rows("python", [1000, 1000, 1000])
+        rows.append({"suite": "python", "elapsed_seconds": 200})
+        rows.append({"suite": "probe", "elapsed_seconds": 5})
+        rc, out = run_script(rows, extra_args=("--window", "0"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("suite=python latest_seconds=200.000", out)
+        self.assertIn("prior_samples=25", out)
+        self.assertIn("prior_median_seconds=100.000", out)
+        self.assertIn("window=all", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

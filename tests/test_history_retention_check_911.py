@@ -221,5 +221,103 @@ class RetentionCheckTest(unittest.TestCase):
         self.assertEqual(by_cat["probe"]["status"], "ok")
 
 
+class RetentionSpecBoundaryTest(unittest.TestCase):
+    """Task 1591 spec additions: boundaries the original suite missed.
+
+    Expectations hand-derived from the module docstring/spec (exit codes
+    0/1/2/10, over takes precedence over missing/unknown, retention is
+    'older than' so exactly-at-retention is still ok), not from output.
+    """
+
+    # Reuse the original class's fixtures by composition (not inheritance,
+    # so the original 13 methods are not collected twice).
+    def setUp(self):
+        self._h = RetentionCheckTest()
+        self._h.setUp()
+        self.dir = self._h.dir
+
+    def tearDown(self):
+        self._h.tearDown()
+
+    def run_cli(self, *a, **kw):
+        return self._h.run_cli(*a, **kw)
+
+    def args_for(self, paths):
+        return self._h.args_for(paths)
+
+    def recent_files(self):
+        return self._h.recent_files()
+
+    def _by_cat(self, proc):
+        return {c["category"]: c
+                for c in json.loads(proc.stdout)["categories"]}
+
+    def test_exactly_at_retention_ok_one_second_older_over(self):
+        # probe retention 30d, now 2026-12-11T00:00:00Z: oldest exactly
+        # 2026-11-11T00:00:00Z is 30.0 days old -> not older -> ok.
+        paths = self.recent_files()
+        write(paths["probe"], '{"ts": "2026-11-11T00:00:00Z"}\n')
+        proc = self.run_cli(self.args_for(paths) + ["--json"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._by_cat(proc)["probe"]["status"], "ok")
+        self.assertEqual(self._by_cat(proc)["probe"]["age_days"], 30.0)
+        # One second older crosses the line -> over, exit 10.
+        write(paths["probe"], '{"ts": "2026-11-10T23:59:59Z"}\n')
+        proc = self.run_cli(self.args_for(paths) + ["--json"])
+        self.assertEqual(proc.returncode, 10)
+        self.assertEqual(self._by_cat(proc)["probe"]["status"], "over")
+
+    def test_over_takes_precedence_over_missing_exit_10(self):
+        paths = self.recent_files()
+        write(paths["probe"], '{"ts": "2026-10-01T00:00:00Z"}\n')  # over
+        paths["audit"] = os.path.join(self.dir, "nope.jsonl")       # missing
+        proc = self.run_cli(self.args_for(paths) + ["--json"])
+        self.assertEqual(proc.returncode, 10)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["summary"]["over"], 1)
+        self.assertEqual(data["summary"]["missing"], 1)
+
+    def test_bool_timestamp_is_unknown_not_epoch(self):
+        # JSON true is not epoch 1: no parseable timestamp -> unknown, exit 1.
+        paths = self.recent_files()
+        write(paths["events"], '{"ts": true}\n')
+        proc = self.run_cli(self.args_for(paths) + ["--json"])
+        self.assertEqual(proc.returncode, 1)
+        events = self._by_cat(proc)["events"]
+        self.assertEqual(events["status"], "unknown")
+        self.assertEqual(events["unknown_records"], 1)
+        self.assertIsNone(events["oldest_time"])
+
+    def test_future_timestamp_ok_negative_age(self):
+        paths = self.recent_files()
+        write(paths["events"], '{"ts": "2026-12-12T00:00:00Z"}\n')
+        proc = self.run_cli(self.args_for(paths) + ["--json"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        events = self._by_cat(proc)["events"]
+        self.assertEqual(events["status"], "ok")
+        self.assertEqual(events["age_days"], -1.0)
+
+    def test_env_beats_config_and_bad_retention_exit_2(self):
+        # Env override wins over config retention (documented priority
+        # env > config > default): config says 100d, env says 3d, probe
+        # oldest is 5d old -> over with retention_days=3.
+        paths = self.recent_files()
+        config = write(os.path.join(self.dir, "config.json"), json.dumps({
+            "paths": paths, "retention_days": {"probe": 100}}))
+        proc = self.run_cli(["--config", config, "--json"],
+                            env_extra={"HISTORY_RETENTION_PROBE_DAYS": "3"})
+        self.assertEqual(proc.returncode, 10)
+        self.assertEqual(self._by_cat(proc)["probe"]["retention_days"], 3)
+        # Negative env retention and bool config retention are param errors.
+        proc = self.run_cli(self.args_for(paths),
+                            env_extra={"HISTORY_RETENTION_PROBE_DAYS": "-1"})
+        self.assertEqual(proc.returncode, 2)
+        bad = write(os.path.join(self.dir, "bad2.json"), json.dumps({
+            "paths": paths, "retention_days": {"probe": True}}))
+        proc = self.run_cli(["--config", bad])
+        self.assertEqual(proc.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
+
