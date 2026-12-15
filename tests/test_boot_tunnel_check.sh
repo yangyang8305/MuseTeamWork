@@ -60,8 +60,10 @@ printf '# fake tunnel.py persistent copy\n' > "$FLEET_DIR/tunnel.py"
 printf 'echo $SSHPW\n' > "$FLEET_DIR/askpass.sh"
 
 run_wrapper() {
+    # 包装脚本会打印日志行到 stdout；退出码取命令替换的末行，
+    # 不把日志行混进 rc（#1546 修脆弱断言，规格不变：仍断言退出 0）。
     (cd "$REPO" && FLEET_DIR="$FLEET_DIR" FLEET_TMPDIR="$TMPDIR_SBX" \
-        ./boot-tunnel-check.sh)
+        ./boot-tunnel-check.sh >/dev/null)
     echo "$?"
 }
 
