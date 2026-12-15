@@ -121,28 +121,24 @@ function makeDeps(reportText, { nowMs = NOW } = {}) {
 const REPORT = (asofText) =>
   `#717 用量自报（${asofText}）：本周已用 35%，额外池已用 0%，剩余 1B tokens；重置时间 Dec 13 at 11:11 PM JST`;
 
-test("写回入口：未来 asof 的回报拒绝写入，成员行与 history 不动并记日志", () => {
+// 主人 2026-12-15 19:46 令用量上报取消：写回入口停用，任何回报都不写台账。
+test("写回入口停用：未来 asof 的回报不写入，成员行与 history 不动", () => {
   const t = makeDeps(REPORT("2026-12-09 10:49 JST 查"));
   const r = wb.runUsageNudgeWriteback(t.deps);
   assert.equal(r.updated, 0);
-  assert.equal(t.written, null, "拒绝写入时不得调用 writeUsage");
+  assert.equal(r.skipped, "disabled");
+  assert.equal(t.written, null, "停用时不得调用 writeUsage");
   assert.equal(t.usage.members[0].asof, "2026-12-09 08:00 任务 690 回报");
   assert.equal(t.usage.members[0].week_pct, 15);
   assert.equal(t.usage.history.length, 0);
-  assert.equal(r.results[0].status, "skipped");
-  assert.equal(r.results[0].skipped, "invalid-asof");
-  assert.equal(r.results[0].reason, "future-asof");
-  assert.match(t.logs.join("\n"), /invalid asof/);
 });
 
-test("写回入口：正常东京墙钟回报照常写回，asof 含任务后缀原样落盘", () => {
+test("写回入口停用：正常东京墙钟回报也不写回，台账只由总管自查写入", () => {
   const t = makeDeps(REPORT("2026-12-09 08:15 JST 查"));
   const r = wb.runUsageNudgeWriteback(t.deps);
-  assert.equal(r.updated, 1);
-  assert.equal(r.results[0].status, "updated");
-  assert.equal(t.usage.members[0].asof, "2026-12-09 08:15 任务 717 回报");
-  assert.equal(t.usage.members[0].week_pct, 35);
-  assert.equal(t.usage.history.length, 1);
-  assert.equal(t.usage.history[0].asof, "2026-12-09 08:15 任务 717 回报");
-  assert.notEqual(t.written, null);
+  assert.equal(r.updated, 0);
+  assert.equal(r.skipped, "disabled");
+  assert.equal(t.usage.members[0].week_pct, 15);
+  assert.equal(t.usage.history.length, 0);
+  assert.equal(t.written, null);
 });

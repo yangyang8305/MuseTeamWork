@@ -70,7 +70,7 @@ const WRITE_PROBES = [
   { id: "W6", method: "POST", path: "/api/channel/nope/thread/1/reply", body: {}, exp: [400, "need body"] },
   { id: "W7", method: "POST", path: "/api/auto-reassign/toggle", body: {}, exp: [200, null] },
   { id: "W8", method: "POST", path: "/api/auto-reassign/run", body: {}, exp: [200, null] },
-  { id: "W9", method: "POST", path: "/api/usage/nudge", body: {}, exp: [400, "need member"] },
+  { id: "W9", method: "POST", path: "/api/usage/nudge", body: {}, exp: [410, "usage-nudge-disabled"] }, // 主人2026-12-15令用量催报取消，手动催报停用回410,
   { id: "W10", method: "POST", path: "/api/usage/auto-nudge/run", body: {}, exp: [200, null] },
   { id: "W11", method: "POST", path: "/api/claim-silence-nudge/run", body: {}, exp: [200, null] },
   { id: "W12", method: "POST", path: "/api/alerts/silence", body: {}, exp: [400, "need non-empty kind"] },

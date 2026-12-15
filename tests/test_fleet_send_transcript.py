@@ -246,8 +246,8 @@ class TestTranscriptRecords(TranscriptTestBase):
 
     def test_token_values_never_enter_log(self):
         # 验收 5：令牌值不进日志——标题/正文里夹带令牌原文也被清洗。
-        bus_key = self.fleet_send.KEY
-        chovy_token = self.fleet_send.TOK
+        bus_key = self.fleet_send._secrets()[0]
+        chovy_token = self.fleet_send._secrets()[1]
         self.headseq_plan = [400, 401]
         sneaky_title = f"演练标题 {chovy_token}"
         sneaky_body = f"正文夹带 {bus_key} 与 {chovy_token}"

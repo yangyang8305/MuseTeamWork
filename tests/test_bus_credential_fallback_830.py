@@ -165,8 +165,8 @@ class FleetSendFallbackTest(EnvGuard, unittest.TestCase):
         self.assertNotIn(FAKE_TOKEN, msg)
 
     def test_module_credentials_match_fixture_files(self):
-        self.assertEqual(self.mod.KEY, FAKE_KEY)
-        self.assertEqual(self.mod.TOK, FAKE_TOKEN)
+        self.assertEqual(self.mod._secrets()[0], FAKE_KEY)
+        self.assertEqual(self.mod._secrets()[1], FAKE_TOKEN)
 
 
 class FleetFileFallbackTest(EnvGuard, unittest.TestCase):

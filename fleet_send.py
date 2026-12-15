@@ -256,7 +256,17 @@ def _read_bus_credentials():
     return key, token
 
 
-KEY, TOK = _read_bus_credentials()
+_KEY = None
+_TOK = None
+
+
+def _secrets():
+    """延迟读凭证（#1557 合入）：导入/--help/纯查重路径不读凭证，
+    首次真正调用 mcp 时才读并缓存；错误口径沿用 _read_bus_credentials。"""
+    global _KEY, _TOK
+    if _KEY is None or _TOK is None:
+        _KEY, _TOK = _read_bus_credentials()
+    return _KEY, _TOK
 USAGE_FILE = os.environ.get("FLEET_USAGE_FILE",
                             os.path.join(HERE, "console", "usage.json"))
 CONSOLE = os.environ.get("FLEET_CONSOLE_URL", "http://100.126.115.63:8380")
@@ -396,7 +406,7 @@ def liveness_guard(assignee):
     """派发前在岗预检：读中转成员名单，lastSeen 超 30 分钟就停派。
     返回 (blocked, info)。成员查无此人或中转读失败时只告警、不拦截。"""
     try:
-        agents = mcp("bus_agents", {"agent": "chovy", "token": TOK})["agents"]
+        agents = mcp("bus_agents", {"agent": "chovy", "token": _secrets()[1]})["agents"]
     except Exception as ex:
         return False, {"warning": f"bus_agents unreadable ({ex}), liveness guard skipped"}
     for a in agents:
@@ -501,7 +511,7 @@ def check_deliverables(deliverables, work_root, shared_names):
 def list_shared_files():
     """读中转共享区文件列表，返回路径名集合（任务 #465）。
     失败时抛异常，由调用方按 fail closed 处理（不建任务）。"""
-    data = mcp("workspace_list_files", {"token": TOK})
+    data = mcp("workspace_list_files", {"token": _secrets()[1]})
     return {f["path"] for f in data.get("files", [])}
 
 
@@ -722,14 +732,14 @@ def refresh_baseline(baseline_name, work_root, put_shared_b64,
 
 def read_shared_baseline(baseline_name):
     """读共享区基线 .b64 文件原文（base64 文本）。失败抛异常。"""
-    data = mcp("workspace_get_file", {"token": TOK, "path": baseline_name})
+    data = mcp("workspace_get_file", {"token": _secrets()[1], "path": baseline_name})
     return data["text"]
 
 
 def put_shared_baseline(baseline_name, b64_text):
     """把 base64 文本写进共享区同名 .b64 文件。失败抛异常。"""
     return mcp("workspace_put_file",
-               {"agent": "chovy", "token": TOK, "path": baseline_name,
+               {"agent": "chovy", "token": _secrets()[1], "path": baseline_name,
                 "text": b64_text})
 
 
@@ -1050,7 +1060,7 @@ TOPIC_RECENT_DAYS = 30
 def list_recent_tasks(days=TOPIC_RECENT_DAYS, now=None):
     """读中转任务列表，返回近 days 天内、未取消的任务
     [(id, title, createdAt)]。读不到抛异常，由调用方 fail closed。"""
-    data = mcp("bus_list_tasks", {"token": TOK})
+    data = mcp("bus_list_tasks", {"token": _secrets()[1]})
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     recent = []
@@ -1149,7 +1159,7 @@ def confirm_created_task(title, assignee, since, now=None):
     返回最新的一条匹配任务 dict，无匹配返回 None；读不到任务表
     时抛异常，由调用方按“读回失败、请人工核对”处理。
     """
-    data = mcp("bus_list_tasks", {"token": TOK})
+    data = mcp("bus_list_tasks", {"token": _secrets()[1]})
     now = now or datetime.now(timezone.utc)
     window_start = since - timedelta(seconds=CREATE_CONFIRM_SKEW_S)
     # 窗口上限以 since 为锚（300 秒），同时不超出读回时间 + 60 秒
@@ -1207,7 +1217,7 @@ def create_task(title, body, assignee, since=None, transcript=None):
         transcript.setdefault("task_id", None)
         transcript.setdefault("status", None)
     try:
-        result = mcp("bus_create_task", {"agent": "chovy", "token": TOK,
+        result = mcp("bus_create_task", {"agent": "chovy", "token": _secrets()[1],
                                          "title": title, "body": body,
                                          "assignee": assignee})
         if transcript is not None:
@@ -1320,7 +1330,7 @@ def mcp(name, args, timeout=30):
     req = urllib.request.Request(BASE + "/mcp", data=body, headers={
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
-        "x-bus-key": KEY, "x-agent-token": TOK})
+        "x-bus-key": _secrets()[0], "x-agent-token": _secrets()[1]})
     try:
         with OPENER.open(req, timeout=timeout) as r:
             raw = r.read().decode(errors="replace")
@@ -1393,10 +1403,10 @@ _REDACT_CACHE = {"stamp": None, "secrets": ()}
 
 
 def _current_secrets():
-    """脱敏集合 = 导入期全局 (KEY, TOK) ∪ 按当前凭证文件重读值
+    """脱敏集合 = 延迟读缓存 _secrets() ∪ 按当前凭证文件重读值
     （#1237 纵深：凭证轮换/环境切换后旧全局脱不掉新令牌）。
     按凭证文件路径+mtime+大小缓存；重读失败只回全局，不抛异常。"""
-    secrets = {KEY, TOK}
+    secrets = set(_secrets())
     try:
         files = _bus_credential_files()
         stamp = tuple(
@@ -1444,7 +1454,7 @@ def read_head_seq():
     try:
         req = urllib.request.Request(
             BASE + "/api/events?limit=1&agent=chovy",
-            headers={"x-bus-key": KEY, "x-agent-token": TOK})
+            headers={"x-bus-key": _secrets()[0], "x-agent-token": _secrets()[1]})
         with OPENER.open(req, timeout=HEADSEQ_TIMEOUT_S) as r:
             data = json.loads(r.read().decode())
         head = data.get("headSeq")
@@ -2062,7 +2072,7 @@ def main(argv):
         raise SystemExit(run_override_stats(argv[2:]))
     if cmd == "msg":
         to, body = argv[2], " ".join(argv[3:])
-        print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": TOK, "to": to, "body": body}),
+        print(json.dumps(mcp("bus_send", {"agent": "chovy", "token": _secrets()[1], "to": to, "body": body}),
                          ensure_ascii=False))
     elif cmd == "task":
         # 任务 #628：参数解析（含防串位）抽到 parse_task_args，
