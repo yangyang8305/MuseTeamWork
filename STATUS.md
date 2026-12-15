@@ -6343,3 +6343,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1696 docs 更新、#1699 diag_bundle 期望集同步候选、#1700 写按钮令牌路线只读核查、#1701 收尾汇总草稿至 1697；worker-02 #1697 冒烟 cv、#1698 B 组四对处置、#1702 冒烟 cw、#1703 重复副本 33 组处置清单核查。轮末成员各持 3 件（01 #1699-#1701、02 #1698/#1702/#1703），验收交下一轮。
 - 遗留：#1698-#1703 验收、run_tests 合入后全套复跑、diag_bundle 合入、写按钮令牌路线、docs 定稿、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 01:09 轮（建造轮，收尾延长：验收1698-1708十一件待审清零、diag/archive/mirror_sync合并版与docs三件合入、全套带红单跑转绿、排满1709-1714）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19401、待审 3、open 4、总数 1703）；FAIL ⑤ critical usage-line:chovy:82 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.47/worker-01 0.43/worker-02 0.32 小时，1 小时内、低于 95% 停派线。轮中隧道断连两次，ensure_tunnel 恢复 PASS 后复核。
+- 验收并批准 11 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×11）：#1698 B组四对处置（7355B a48bddac…，未处置两件另派 #1706）、#1699 diag期望集（4380B bef4365c…）、#1700 写令牌核查（8501B 5a645349…，结论无免令牌路线、须主人三选一，见遗留）、#1701 汇总草稿（2341B adb53d5c…）、#1702 冒烟cw（1603B 6bc19e8e…）、#1703 重复副本33组清单（43249B 2fc1a633…，现存31组+已消解2组）、#1704 archive合并候选（7576B 957ed21f…）、#1705 冒烟cx（1603B 7ec7b14f…，报告标题误写cu正文cx正确）、#1706 未处置两件处置（4288B 8c8c990b…，根目录385旧副本已删、silence已再生）、#1707 docs三件更新至1703（4606B 1ebfb7a5…）、#1708 mirror_sync合并候选（7548B bc8c74d5…）。
+- 候选合入仓库（总管亲手，编码纪律已读卡）：tests/test_diag_bundle.py 以 #1699 版入库并补 forbidden-attempts.json 期望节（仓库 diag_bundle.py 76030B 版文档头所列固定节，共享区被测件 66965B 旧版未含，本地首跑 46/47 定位后补节转 47/47），删 5 件原件；tests/test_archive.py 以 #1704 版入库仓库真源 51/51，删 3 件原件；tests/test_mirror_sync.py 以 #1708 版入库仓库真源 69/69，删 dedup/perf 2 件原件；docs/delivery 三件以 #1707 版为准（23555/24000/32744B sha 核一致）。
+- 全套带红（work/suite-20261216-0109.log，SUITE_EXIT=1，TMPDIR 仓库外，合入 archive/mirror_sync/docs 前树）：Python 2110/2112（1 红 secret_scan_969、1 超时 height_check）、node-verify 408/408、tests-stubs 1646/1654（5 红 CDP 高度类、2 超时 test_408/410、1 跳过）、probe-console-live 10/10 PASS。红件单跑复核：secret_scan_969 12/12 OK、height_check 9/9 OK，判并行负载干扰；stubs CDP 五红待下轮全套复跑确认，不报全绿。套件生成物三件已还原。
+- 冒烟 cx 源总管双路放置：62B sha eb85849f…，smoke_source_gate 退出 0，#1705 回写完成 latest 指 cx。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1704/#1707/#1708（轮内完成验收）、#1710 watch2批、#1712 alert批、#1713 audit批；worker-02 #1705/#1706（轮内完成验收）、#1709 probe批、#1711 ghostbus_core批、#1714 latency批。轮末成员各持 3 件，验收交下一轮。
+- 遗留：#1709-#1714 验收、合入后全套复跑转绿、写按钮令牌须主人三选一（自点/下发令牌一次/主机改数据文件，#1700 报告）、docs 定稿、重复副本31组处置、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
