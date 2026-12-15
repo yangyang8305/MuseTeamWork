@@ -191,7 +191,7 @@ async function main() {
       check("11a 服务端 node --check 通过", true);
     } catch { check("11a 服务端 node --check 通过", false); }
     try {
-      execSync("python3 -c \"import re; html=open('console-fix406.html',encoding='utf-8').read(); open('console-fix406.html.inline.js','w',encoding='utf-8').write('\\n'.join(re.findall(r'<script>(.*?)</script>', html, re.S)))\"",
+      execSync("python3 -c \"import re; html=open('tests/fixtures/console-fix406.html',encoding='utf-8').read(); open('tests/fixtures/console-fix406.html.inline.js','w',encoding='utf-8').write('\\n'.join(re.findall(r'<script>(.*?)</script>', html, re.S)))\"",
         { cwd: WORK, stdio: "pipe" });
       execSync(`node --check ${path.join(WORK, "tests/fixtures/console-fix406.html.inline.js")}`, { stdio: "pipe" });
       check("11b 界面内联 JS node --check 通过", true);

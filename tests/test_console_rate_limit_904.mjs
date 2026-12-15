@@ -142,8 +142,8 @@ check("U1 限速清单覆盖全部 34 个写接口、排除读接口",
   && !unit.isRateLimitedWriteRoute("OPTIONS", "/api/review"),
   has("isRateLimitedWriteRoute") ? `routes=${unit.RATE_LIMIT_WRITE_ROUTES?.length}` : "导出缺失");
 
-check("U2 常量 RATE_LIMIT_MAX=10、RATE_LIMIT_WINDOW_MS=60000",
-  unit.RATE_LIMIT_MAX === 10 && unit.RATE_LIMIT_WINDOW_MS === 60000,
+check("U2 常量 RATE_LIMIT_MAX=30、RATE_LIMIT_WINDOW_MS=60000（#1495规格：实测峰值14/分钟，默认10改30）",
+  unit.RATE_LIMIT_MAX === 30 && unit.RATE_LIMIT_WINDOW_MS === 60000,
   `${unit.RATE_LIMIT_MAX}/${unit.RATE_LIMIT_WINDOW_MS}`);
 
 {
@@ -198,8 +198,8 @@ check("U2 常量 RATE_LIMIT_MAX=10、RATE_LIMIT_WINDOW_MS=60000",
     const b = unit.resolveRateLimitConfig({ CONSOLE_RATE_LIMIT_MAX: "abc", CONSOLE_RATE_LIMIT_WINDOW_MS: "-1" });
     const c = unit.resolveRateLimitConfig({ CONSOLE_RATE_LIMIT_MAX: "2.5", CONSOLE_RATE_LIMIT_WINDOW_MS: "" });
     const d = unit.resolveRateLimitConfig({});
-    ok = a.max === 3 && a.windowMs === 5000 && b.max === 10 && b.windowMs === 60000
-      && c.max === 10 && c.windowMs === 60000 && d.max === 10 && d.windowMs === 60000;
+    ok = a.max === 3 && a.windowMs === 5000 && b.max === 30 && b.windowMs === 60000
+      && c.max === 30 && c.windowMs === 60000 && d.max === 30 && d.windowMs === 60000;
     detail = JSON.stringify({ a, b, c, d });
   }
   check("U6 环境变量覆盖阈值、非法值回退默认", ok, detail);
@@ -257,25 +257,25 @@ check("U2 常量 RATE_LIMIT_MAX=10、RATE_LIMIT_WINDOW_MS=60000",
   const dir = makeRunDir(serverSrc);
   const srv = await startServer(dir);
   try {
-    // 读请求不计数：先连打 15 次读，再打写，前 10 次写仍放行到业务（400）
+    // 读请求不计数：先连打 15 次读，再打写，前 30 次写仍放行到业务（400）
     let readsOk = true;
     for (let i = 0; i < 15; i++) {
       const r = await req(srv.base, "GET", "/api/alerts/silence");
       if (r.status !== 200) readsOk = false;
     }
     const writes = [];
-    for (let i = 0; i < 11; i++) writes.push(await req(srv.base, "POST", "/api/review", {}));
-    check("T1 读请求不计数（15 次读后写仍可打满 10 次）且第 10 次写放行到业务 400",
-      readsOk && writes.slice(0, 10).every((r) => r.status === 400),
+    for (let i = 0; i < 31; i++) writes.push(await req(srv.base, "POST", "/api/review", {}));
+    check("T1 读请求不计数（15 次读后写仍可打满 30 次）且第 30 次写放行到业务 400",
+      readsOk && writes.slice(0, 30).every((r) => r.status === 400),
       writes.map((r) => r.status).join(","));
     let body11 = {};
-    try { body11 = JSON.parse(writes[10].text); } catch { /* not json */ }
-    check("T2 第 11 次写回 429，体含 error 与 retryAfterSec、带 Retry-After 头",
-      writes[10].status === 429 && typeof body11.error === "string"
+    try { body11 = JSON.parse(writes[30].text); } catch { /* not json */ }
+    check("T2 第 31 次写回 429，体含 error 与 retryAfterSec、带 Retry-After 头",
+      writes[30].status === 429 && typeof body11.error === "string"
       && body11.error.includes("rate limit")
       && Number.isInteger(body11.retryAfterSec) && body11.retryAfterSec >= 1
-      && writes[10].retryAfter === String(body11.retryAfterSec),
-      `${writes[10].status} ${writes[10].text}`);
+      && writes[30].retryAfter === String(body11.retryAfterSec),
+      `${writes[30].status} ${writes[30].text}`);
     const readAfter = await req(srv.base, "GET", "/api/alerts/silence");
     check("T3 超限后读请求仍不受限（200）", readAfter.status === 200, `${readAfter.status}`);
     const audit = readAudit(dir).filter((e) => String(e.action).includes("rate-limit"));
@@ -283,7 +283,7 @@ check("U2 常量 RATE_LIMIT_MAX=10、RATE_LIMIT_WINDOW_MS=60000",
       audit.length === 1 && audit[0].action === "write.rate-limit"
       && String(audit[0].detail).includes("127.0.0.1")
       && String(audit[0].detail).includes("/api/review")
-      && String(audit[0].detail).includes("11"),
+      && String(audit[0].detail).includes("31"),
       JSON.stringify(audit));
   } finally { await stopServer(srv); }
 }
