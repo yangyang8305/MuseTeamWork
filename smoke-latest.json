@@ -1,10 +1,1 @@
-{
-  "member": "worker-02",
-  "at": "2026-12-15T08:17:16+09:00",
-  "name": "20261215bg",
-  "sourceBytes": 51,
-  "sourceSha256": "91e3368a840321ebf2df8dc5545d80c4583094529dc0d464d879dd6e9de3fea4",
-  "replyBytes": 145,
-  "replySha256": "b8d379342938da348245987b0e4f334829a51d3280b18e906f3f4f3a3deaa276",
-  "verdict": "pass"
-}
+{"at":"2026-12-15T08:43:07+09:00","member":"worker-02","name":"20261215bh","replyBytes":145,"replySha256":"858d488f99e9dcb7c25432d749e74ffa123051f153ca553591d6c87ab54f3634","sourceBytes":51,"sourceSha256":"41662c44649c1ef919474c47d58d63edef5eb1622e537fe666070812fae4f799","verdict":"pass"}
