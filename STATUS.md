@@ -5981,3 +5981,11 @@
 - 本轮新派5件排满（成员各持3件，验收交下一轮）：worker-02 #1416 冒烟 bn（源57B sha f6b24477…双路放置 smoke_source_gate 退出0）、#1417 伪测试重写第三十一批、#1418 配额清理第七轮；worker-01 #1419 汇总数据表至1415、#1420 node-verify分母395/408核查，另持 #1219 claimed。
 - 遗留：#1219/#1416-#1420 验收、收尾汇总交主人（12-15 24:00前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 10:29 轮（建造轮，收尾日：验收1416/1417/1419/1420、全套全绿、排满1421-1424）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 16561、seq 差 0、critical 0、待审 4、open 2、任务总数 1420）；唯一 FAIL ⑧ #1219 alert-only。用量 age chovy 14.88/worker-01 14.94/worker-02 13.44 小时，低于 95% 停派线。交付清单审计：v278 未勾 #1219/#1416-#1420 验收、收尾汇总，本轮接手验收四件（#1418 在途），写 v279。
+- 验收并批准待审 4 件，待审清零（A7A 本机 fleet-console/review_task.py 评审 200×4，报告取回核 sha 存 work/accept-1029/）：#1416 冒烟 bn smoke_dual_check 四格一致退出 0（源 57B f6b24477…、回写 145B ba579289…），smoke-latest.json 更新为 bn；#1417 伪测试重写第三十一批 state_delta/state_relayfiles 各 6 项总管本地复跑 12/12 合入 tests/（合入时订正缺省路径 ../server/server.mjs→../console/server.mjs 两件），变异 2 红/1 红证据在报告，队列其后 state_slim/table_rows_864；#1419 汇总数据表至 1415 草稿（6835B 9e26064d…）；#1420 node-verify 分母核查闭合：总管实查 suite-20261215-0929.log，395 系 test_console_task_reassign.mjs 单文件 180 秒超时排除计数（标题 395/396、13 项未计入），非文件缺失。
+- 全套测试全绿含新合入两件（work/suite-20261215-1029.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2096/2096、node-verify 408/408、tests-stubs 1579/1580（1 跳过、0 红）、probe-console-live 10/10 PASS。
+- 本轮新派 4 件排满（成员各持 3 件，验收交下一轮）：worker-02 #1421 冒烟 bo（源 58B sha 0ca06cf0…双路放置 smoke_source_gate 退出 0）、#1422 伪测试重写第三十二批，另持 #1418 配额清理第七轮 claimed；worker-01 #1423 汇总数据表至 1420、#1424 文档回填 node-verify 超时分母口径三件，另持 #1219 claimed。
+- 遗留：#1219/#1418/#1421-#1424 验收、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
