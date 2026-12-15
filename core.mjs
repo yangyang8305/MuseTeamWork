@@ -800,6 +800,34 @@ export class GhostBus {
 
   _agent(name) { return this.state.agents.find(a => a.name === name) || null; }
 
+  // Forbidden-attempt counting (task #976): the approve / cancel / archive
+  // gates record one 'forbidden.attempt' event in the existing events stream
+  // before refusing, so the console overview can count overreach attempts.
+  // The summary carries ONLY the caller, the tool name (approve / cancel /
+  // archive), the target task id or member name, and the time — never a task
+  // title/body or any token. The event is persisted through the normal
+  // _touch('events') (inside _event) + _save() path, like every other event,
+  // so it survives a restart. Recording is best-effort by design: if
+  // recording or saving fails, the original FORBIDDEN is still thrown —
+  // a counting failure must never mask the refusal, change its error, or
+  // let the call through. The refusal itself is unchanged: the target task
+  // is not mutated and no task is created. This method always throws.
+  async _rejectForbidden(caller, tool, target, message) {
+    try {
+      const at = now();
+      // The approve/archive gates run before target lookup, so the target
+      // string is caller-supplied: only a plain task id / member name may
+      // enter the summary, anything else is recorded as unknown.
+      const safeTarget = /^(task #\d+|agent [a-zA-Z0-9][a-zA-Z0-9._-]{0,63})$/.test(target)
+        ? target : 'unknown target';
+      this._event('forbidden.attempt', caller,
+        `${caller} forbidden ${tool} attempt on ${safeTarget} at ${at}`,
+        { tool, target: safeTarget, at });
+      await this._save();
+    } catch { /* counting failure: still throw the original FORBIDDEN below */ }
+    throw fail(message, 'FORBIDDEN');
+  }
+
   // ---- direct-message visibility (v0.6.0) ----
   // With tokens enforced, an agent's identity is only proven by its token. Read paths that
   // return message content (search, thread, sync, events, SSE, long-poll) used to ignore
@@ -934,7 +962,7 @@ export class GhostBus {
   async _archiveAgent({ agent, target, archived = true, token = null }) {
     await this.init();
     const caller = this._requireAgent(agent, token);
-    if (caller.role !== 'coordinator') throw fail(`only the coordinator can archive agents (caller ${agent} has role ${caller.role || 'agent'})`, 'FORBIDDEN');
+    if (caller.role !== 'coordinator') await this._rejectForbidden(agent, 'archive', `agent ${target}`, `only the coordinator can archive agents (caller ${agent} has role ${caller.role || 'agent'})`);
     const a = this._existsAgent(target);
     const want = !!archived;
     a.archived = want;
@@ -1121,7 +1149,15 @@ export class GhostBus {
   async approveTask(...args) { return this._serialized(() => this._approveTask(...args), 'bus_approve_task'); }
   async _approveTask(id, { by, token = null }) {
     await this.init();
-    this._requireAgent(by, token);
+    const caller = this._requireAgent(by, token);
+    // Approval gate (task #927): only the coordinator may approve tasks,
+    // mirroring _archiveAgent. The role check runs before the task lookup
+    // and status check, so a non-coordinator gets FORBIDDEN for every task
+    // (own, assigned-to-self, or another member's) and learns nothing about
+    // its existence or status; the task itself is not mutated and gains no
+    // history — the only trace is the forbidden.attempt counting event (#976),
+    // whose summary names only caller/tool/target id/time, never the title.
+    if (caller.role !== 'coordinator') await this._rejectForbidden(by, 'approve', `task #${id}`, `only the coordinator can approve tasks (caller ${by} has role ${caller.role || 'agent'})`);
     const task = this._task(id);
     if (task.status !== 'needs-approval') throw fail(`task #${id} is not awaiting approval (status: ${task.status})`, 'CONFLICT');
     task.status = 'queued'; task.approvedBy = by; task.updatedAt = now();
@@ -1172,8 +1208,19 @@ export class GhostBus {
   async cancelTask(...args) { return this._serialized(() => this._cancelTask(...args), 'bus_cancel_task'); }
   async _cancelTask(id, { by, token = null }) {
     await this.init();
-    this._requireAgent(by, token);
+    const caller = this._requireAgent(by, token);
     const task = this._task(id);
+    // Cancel ownership gate (task #938): only the task's creator
+    // (task.from), the coordinator, or the console system identity may
+    // cancel. The console exception is required because auto-reassign and
+    // the console cancel button both call bus_cancel_task as 'console';
+    // blocking it would break live reassign. The gate runs before the
+    // status check (same footing as the #927 approval gate): a refused
+    // cancel mutates nothing on the task — no status change, no history;
+    // the only trace is the forbidden.attempt counting event (#976).
+    // Being the assignee alone does not grant cancel rights.
+    if (caller.role !== 'coordinator' && by !== task.from && by !== 'console')
+      await this._rejectForbidden(by, 'cancel', `task #${id}`, `only the task creator, the coordinator, or the console can cancel task #${id} (caller ${by}, creator ${task.from})`);
     if (['done', 'cancelled'].includes(task.status)) throw fail(`task #${id} already ${task.status}`, 'CONFLICT');
     task.status = 'cancelled'; task.updatedAt = now();
     this._touch('tasks');
