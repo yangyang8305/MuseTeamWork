@@ -2172,6 +2172,12 @@ function computeUsageForecast(usage, nowMs) {
     base.forecast = Math.min(100, Math.round((base.current + rate * ((resetMs - now) / 3600000)) * 10) / 10);
     base.willHit80 = base.forecast >= warnAt;
     base.willHit95 = base.forecast >= stopAt;
+    // 设定依据（主人2026-12-15令）：critical须48小时内触线才成立。
+    // 场景：预测告警用途是给总管留调整派活的提前量；触线在48小时外，
+    // 增速外推误差大且有足够时间靠日常调度消化，报critical是误报
+    // （#1444实测外推79小时仍报critical）。48小时外降warning。
+    base.hoursTo95 = base.willHit95
+      ? Math.round(((stopAt - base.current) / rate) * 10) / 10 : null;
     base.note = base.willHit95 ? `按当前增速，重置前将触 ${stopAt}% 线`
       : base.willHit80 ? `按当前增速，重置前将触 ${warnAt}% 线` : "按当前增速，重置前不触线";
     out.push(base);
@@ -3602,7 +3608,7 @@ function computeAlertsFromData(d, usage, nowMs) {
       if (!f.willHit80 && !f.willHit95) continue;
       const is95 = f.willHit95;
       const line = is95 ? fc.stopPct : fc.warnPct;
-      alerts.push({ level: is95 ? "critical" : "warning", kind: "usage-forecast",
+      alerts.push({ level: is95 && f.hoursTo95 !== null && f.hoursTo95 <= 48 ? "critical" : "warning", kind: "usage-forecast",
         agent: f.member, forecastPct: f.forecast, ratePerHour: f.ratePerHour,
         hoursToReset: f.hoursToReset, reset: f.reset,
         title: `成员 ${f.member} 按当前增速，重置前用量预计到 ${f.forecast}%，将触 ${line}% 线`,
