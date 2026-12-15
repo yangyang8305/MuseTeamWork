@@ -244,5 +244,64 @@ class TestGenericTermsUnit(Generic2TestBase):
         self.assertGreater(len(report["task_generic"]), 0)
 
 
+
+class TestGeneric3StrengthenedBoundaries(Generic2TestBase):
+    """补强（#1578 审计）：规格负面边界，原件未覆盖。"""
+
+    def test_version_token_boundaries(self):
+        # 规格：v+纯数字是版本号跳过（大小写不敏感）；带字母后缀
+        # 的 token 不是纯版本号，是可定位主题的词，必须保留。
+        self.assertEqual(
+            self.fleet_send.extract_topic_words("V99"), set())
+        terms = self.fleet_send.extract_topic_words("v82x 扫描")
+        self.assertIn("v82x", terms)
+        self.assertIn("扫描", terms)
+        self.assertIn(
+            "version82",
+            self.fleet_send.extract_topic_words("version82"))
+
+    def test_digits_single_letter_and_stopwords_only(self):
+        # 纯数字、单字母、停用词（测试/自动）都不构成主题词。
+        self.assertEqual(
+            self.fleet_send.extract_topic_words("714 a"), set())
+        self.assertEqual(
+            self.fleet_send.extract_topic_words("测试自动"), set())
+        self.assertEqual(self.fleet_send.extract_topic_words(""), set())
+        self.assertEqual(
+            self.fleet_send.extract_topic_words(None), set())
+
+    def test_version_only_title_never_hits(self):
+        # 只有版本号的标题无主题词：共享区与旧任务里都有 v82
+        # 也不命中、不记 generic。
+        report = self.fleet_send.run_topic_check(
+            "v82", str(self.work),
+            shared_names={"server-v82.mjs"},
+            recent=[(2, "升级 v82", "")])
+        self.assertEqual(report["repo_hits"], [])
+        self.assertEqual(report["task_hits"], [])
+        self.assertEqual(report["repo_generic"], [])
+        self.assertEqual(report["task_generic"], [])
+
+    def test_multi_generic_only_still_allow(self):
+        # 多个通用词组合仍只是 generic，不升级为命中。
+        report = self.fleet_send.run_topic_check(
+            "控制台预检夹具", str(self.work),
+            shared_names={"console-precheck.html"},
+            recent=[(1, "夹具预检", "")])
+        self.assertEqual(report["repo_hits"], [])
+        self.assertEqual(report["task_hits"], [])
+        self.assertGreater(len(report["repo_generic"]), 0)
+        self.assertGreater(len(report["task_generic"]), 0)
+
+    def test_generic_plus_core_word_still_hit(self):
+        # 通用词+核心词（周报/report）组合：核心词使匹配成为
+        # 真命中，仓库与任务两路都拦。
+        report = self.fleet_send.run_topic_check(
+            "控制台周报", str(self.work),
+            shared_names={"console-weekly-report.py"},
+            recent=[(3, "用量周报", "")])
+        self.assertEqual(len(report["repo_hits"]), 1)
+        self.assertEqual(len(report["task_hits"]), 1)
+
 if __name__ == "__main__":
     unittest.main()

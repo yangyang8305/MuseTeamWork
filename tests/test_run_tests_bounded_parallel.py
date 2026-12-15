@@ -280,5 +280,83 @@ class TestBoundedParallel(_TempRepo):
         self.assertEqual(probe.timeouts, [0.5, 0.5])
 
 
+
+class TestBoundedParallelStrengthened(_TempRepo):
+    """补强（#1578 审计）：规格负面边界，原件未覆盖。"""
+
+    def test_workers_config_more_invalid_values(self):
+        # 空白/空串按未设置回默认；小数串不是整数回默认；
+        # 带空格的整数可解析；命令行负数回默认。
+        with mock.patch.dict(os.environ, {"RUN_TESTS_WORKERS": ""}):
+            self.assertEqual(run_tests.resolve_workers(), 4)
+        with mock.patch.dict(os.environ, {"RUN_TESTS_WORKERS": "2.5"}):
+            self.assertEqual(run_tests.resolve_workers(), 4)
+        with mock.patch.dict(os.environ, {"RUN_TESTS_WORKERS": " 3 "}):
+            self.assertEqual(run_tests.resolve_workers(), 3)
+        self.assertEqual(run_tests.resolve_workers(-2), 4)
+
+    def test_workers_more_than_files_is_bounded_by_files(self):
+        # workers 大于文件数：并发不超过文件数，计数照常。
+        for name in ("test_a.mjs", "test_b.mjs"):
+            self._write("tests/" + name, OK_MJS)
+        probe = _ConcurrencyProbe(delay=0.1)
+        with mock.patch.object(run_tests, "_run_command",
+                               side_effect=probe):
+            record, _output = run_tests.run_suite(
+                "tests-stubs", str(self.root),
+                timeout=60, file_timeout=30, workers=8)
+        self.assertLessEqual(probe.max_active, 2)
+        self.assertEqual(record["total"], 2)
+        self.assertEqual(record["exit_code"], 0)
+
+    def test_first_nonzero_exit_code_by_file_order(self):
+        # 首个非零退出码按文件顺序取，不按完成顺序：
+        # a 慢且码 2，b 快且码 3，套件码应为 2。
+        for name in ("test_a.mjs", "test_b.mjs"):
+            self._write("tests/" + name, OK_MJS)
+
+        def staggered(cmd, cwd, timeout=None):
+            name = os.path.basename(cmd[-1])
+            if name == "test_a.mjs":
+                time.sleep(0.2)
+                return 2, NODE_OK, 0.2, False
+            return 3, NODE_OK, 0.01, False
+
+        with mock.patch.object(run_tests, "_run_command",
+                               side_effect=staggered):
+            record, _output = run_tests.run_suite(
+                "tests-stubs", str(self.root),
+                timeout=60, file_timeout=30, workers=4)
+        self.assertEqual(record["exit_code"], 2)
+        self.assertEqual(record["total"], 2)
+
+    def test_empty_suite_is_explicit_skip_not_pass(self):
+        # 无匹配文件：exit 2、计数 0、note 明说 skipped，
+        # 不许假绿成通过。
+        record, output = run_tests.run_suite(
+            "tests-stubs", str(self.root),
+            timeout=60, file_timeout=30, workers=4)
+        self.assertEqual(record["exit_code"], 2)
+        self.assertEqual(record["total"], 0)
+        self.assertIn("no matching test files", record.get("note", ""))
+        self.assertIsNone(output)
+
+    def test_effective_timeout_capped_by_suite_remaining(self):
+        # 整套剩余时间小于单文件超时：每文件分到的超时
+        # 不超过整套上限（min 口径的另一侧）。
+        for name in ("test_a.mjs", "test_b.mjs"):
+            self._write("tests/" + name, OK_MJS)
+        probe = _ConcurrencyProbe(delay=0.01)
+        with mock.patch.object(run_tests, "_run_command",
+                               side_effect=probe):
+            record, _output = run_tests.run_suite(
+                "tests-stubs", str(self.root),
+                timeout=5, file_timeout=30, workers=4)
+        self.assertEqual(record["total"], 2)
+        self.assertEqual(len(probe.timeouts), 2)
+        for t in probe.timeouts:
+            self.assertLessEqual(t, 5)
+            self.assertGreater(t, 4)
+
 if __name__ == "__main__":
     unittest.main()
