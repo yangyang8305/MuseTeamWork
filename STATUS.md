@@ -6305,3 +6305,12 @@
 - 本轮新派排满（正文不要求用量行，含编码纪律与code-review-skill）：worker-02另持#1671伪97批/#1672汇总至1668，补派#1675冒烟cr；worker-01另持#1673 core核查/#1674全站死数据审计（并行路派），补派#1676 pause_guard畸形agents修复候选。成员各持3件，验收交下一轮。
 - 遗留：#1671-#1676验收、core/949/liveness候选合入、写按钮实点令牌、usage_asof合入待移植F-14五hunk、docs/delivery真源主机diff、双重编码误放件清理、收尾汇总交主人（24:00前做不完延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 23:49 轮（建造轮，收尾日延长：验收1671-1677七件待审清零、全套stubs4红已定位、排满1678-1683）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19130、待审 7、open 0、总数 1677）；FAIL ⑤ critical usage-line:chovy:81 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.33/worker-01 0.30/worker-02 0.18 小时，1 小时内。冒烟 cm age 1.478 小时 pass。交付清单审计：v317 未勾 #1671-1676 验收等，本轮接手，写 v318。
+- 验收并批准 7 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×7）：#1671 伪97批（5213B 7e3f911c…，原件20/20候选28/28变异4红，发现 confirm_created_task naive时间抛TypeError）；#1672 汇总至1668（13102B 2d9158fd…，缺口六项明列）；#1673 core合入前核查（16818B 0cbd7824…，候选91603B afe55549双路一致）；#1674 全站死数据审计（13093B e7ee386b…，GET34口活25陈旧7）；#1675 冒烟cr（1443B 711f2804…与回报一致，四格一致 latest指cr）；#1676 pause_guard畸形修复候选（5639B 119a52d4…，补强21项变异15红，建议 liveness_guard 同法修）；#1677 死数据整改第一批（5588B 8ae90deb…，探针告警残留已清现网 alerts 7→4、前端候选530266B未部署）。
+- 全套带 4 红（work/suite-20261215-2349.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2125/2125、node-verify 408/408、tests-stubs 1644/1649（1 跳过、4 红）、probe-console-live 10/10 PASS。4 红均为 tests/test_ghostbus_cancel_guard_938.mjs 守卫用例对仓库旧 core.mjs（88255B）——并行路已合入 938 测试、core 同步 #1678 在途，属预期中间态；core 合入后下轮全套复跑确认，不报全绿。套件生成物三件已还原。
+- 冒烟 cs 源总管双路放置：62B sha 2bfae1f0…，fleet-ws PUT 与中转 .b64 在位，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill）：并行路已派 worker-01 #1678 core候选合入仓库、#1679 死数据整改第二批，worker-02 #1680 test consolidation、#1681 usage asof F14；本轮补派 worker-02 #1682 冒烟cs、worker-01 #1683 liveness_guard畸形修复候选（含 confirm_created_task naive时间核查）。成员各持 3 件，验收交下一轮。
+- 遗留：#1678-#1683 验收、全套复跑转绿（待 core 合入）、949/liveness/pause_guard/1677前端候选合入、写按钮实点令牌、docs/delivery 真源主机 diff、双重编码误放件清理、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
