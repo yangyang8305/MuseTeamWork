@@ -94,6 +94,30 @@
 // found 数/阈值口径，成员侧据实再定位，不猜新规格、不凑绿。
 // 预期计数 tests 134 / pass 89 / fail 0 / skipped 45（分母 134）。
 //
+// #1796 spec 独有断言并入（依据 #1792 清单）：card_asof/freshness/
+// template_manual 三件 spec 碎文件独有断言并入对应节（新增 8 项），
+// template 节旧 80 线退役用例 1/4/5/11 按现行 pause_at_pct 缺省 95
+// 口径（#558，使用场景：停派线与 fleet_send 派活守门同口径，alert
+// 80 仅告警不拦派活）改写复活，handler 回归保留。预期计数 tests
+// 142 / pass 101 / fail 0 / skipped 41（分母 142，仓库布局）。
+//
+// #1802 spike_spec 独有断言并入（依据 task-1798/report.md）：
+// test_console_usage_spike_spec.mjs 独有 16/20 处并入下方 spike 节，
+// 以 16 处新增 check() 落地（来源优先级 6、过滤/空态 3、detail
+// 去重 5、成员名回退 2）；与 spike 节等价重复的 detail 解析、
+// 转义（现严版为准）不重复并入，空态保留现文案「本周用量无突增」。
+// 装载沿现行口径 console/console.html（spike 节 UI_FILE），不引入
+// spec 的 loadHtml、不钉任何版本文件名。spike 节 check 静态
+// 13 -> 29 处（其中 v25 diff 1 处退役 skip，实际执行 28 处）；
+// 框架 test 分母不变仍 134（spike 仍为单个包裹 test）。
+// 只出候选、不删原件、不合入；原件删除须待并入合入后另行处置。
+// #1808 双候选合并：上两段分别为候选 A（task-1796）与候选 B
+// （task-1802）头注，逐字保留；B 段「分母不变仍 134」是相对
+// 基线 task-1788 的口径。合并后预期计数以 A 段为准：tests 142 /
+// pass 101 / fail 0 / skipped 41（分母 142，仓库布局），B 的 16 处
+// check 在 spike 单个包裹 test 内，不另增分母。只出合并候选，
+// 不删碎文件、不合入。
+//
 // 运行：node --test tests/test_console_usage.mjs
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -411,6 +435,68 @@ check('HTML 转义：成员名与 detail 里的标签原文输出，不执行',
   !evil.includes('<img src=x') && !evil.includes('<b>加粗</b>')
   && evil.includes('&lt;img src=x') && evil.includes('&lt;b&gt;加粗&lt;/b&gt;'));
 
+
+// ---------- 10. #1802 并入 spike_spec 独有断言 16/20 处 ----------
+// 来源 test_console_usage_spike_spec.mjs（#1798 核查独有清单）；
+// 重复的 detail 解析与转义不并入（转义以本节第 9 项现严版为准），
+// 空态文案保留本节现文案「本周用量无突增」。装载沿本节 UI_FILE
+// 现行 console/console.html 口径，不引入 spec 的 loadHtml。
+const specSpike = (over = {}) => ({ level: 'warning', kind: '用量突增',
+  agent: 'worker-01', title: '用量突增', detail: '', ...over });
+// 来源优先级与文本解析独有 6 处（无数字与 null 入参同处计 1）
+check('#1802 spikePoints points 优先于 rise 与 detail 文本',
+  spikePoints(specSpike({ points: 15, rise: 9, detail: '上涨 12 个百分点' })) === 15);
+check('#1802 spikePoints rise 优先于 delta',
+  spikePoints(specSpike({ rise: 9, delta: 7 })) === 9);
+check('#1802 spikePoints delta 单独来源',
+  spikePoints(specSpike({ delta: 7 })) === 7);
+check('#1802 spikePoints title 文本解析小数点数',
+  spikePoints(specSpike({ title: '突增 3.5 个百分点' })) === 3.5);
+check('#1802 spikePoints 无数字 detail 与 null 入参均回 null',
+  spikePoints(specSpike({ detail: '无数字' })) === null && spikePoints(null) === null);
+check('#1802 spikePoints points=0 是有效点数不作 falsy 误判',
+  spikePoints(specSpike({ points: 0 })) === 0);
+// 过滤与空态独有 3 类
+const specMixed = usageSpikeHtml([
+  specSpike({ agent: '甲员', points: 12 }),
+  specSpike({ level: 'critical', agent: '乙员', points: 20 }),
+  specSpike({ kind: '用量告警', agent: '丙员', points: 9 }),
+]);
+check('#1802 混合列表逐名不漏：critical 与用量告警成员名不出现',
+  specMixed.includes('甲员') && specMixed.includes('12 个百分点')
+  && !specMixed.includes('乙员') && !specMixed.includes('丙员'));
+const specWithNull = usageSpikeHtml([null, specSpike({ agent: '甲员', points: 12 })]);
+check('#1802 数组含 null 元素不崩且正常渲染',
+  specWithNull.includes('甲员') && specWithNull.includes('12 个百分点'));
+check('#1802 null/undefined/只有其他 kind 入参空态保留现文案且不漏成员名',
+  usageSpikeHtml(null).includes('本周用量无突增')
+  && usageSpikeHtml(undefined).includes('本周用量无突增')
+  && usageSpikeHtml([specSpike({ kind: '其他', agent: '丁员' })]).includes('本周用量无突增')
+  && !usageSpikeHtml([specSpike({ kind: '其他', agent: '丁员' })]).includes('丁员'));
+// detail 去重整项独有 5 处
+const specSame = usageSpikeHtml([specSpike({ points: 12, detail: '本周用量上涨 12 个百分点' })]);
+check('#1802 detail 与派生行相同时该句只出现一次',
+  (specSame.match(/本周用量上涨 12 个百分点/g) || []).length === 1);
+const specHas = usageSpikeHtml([specSpike({ points: 12, detail: '本周用量上涨 12 个百分点（10% → 22%）' })]);
+check('#1802 detail 包含派生行时该句只出现一次',
+  (specHas.match(/本周用量上涨 12 个百分点/g) || []).length === 1);
+check('#1802 detail 包含派生行时补充信息保留',
+  specHas.includes('10% → 22%'));
+const specPlain = usageSpikeHtml([specSpike({ points: 12, detail: '上一记录点 10%，最新 22%' })]);
+check('#1802 detail 与派生行无关时派生行照旧显示',
+  specPlain.includes('本周用量上涨 12 个百分点'));
+check('#1802 detail 与派生行无关时 detail 照旧显示（防去重误伤）',
+  specPlain.includes('上一记录点 10%'));
+// 成员名回退独有 2 处（转义重复不并入，以第 9 项现严版为准）
+const specFallback = usageSpikeHtml([
+  { level: 'warning', kind: '用量突增', member: '戊员', points: 1 },
+  { level: 'warning', kind: '用量突增', points: 2 },
+]);
+check('#1802 agent 缺失时回退 member 字段显示',
+  specFallback.includes('戊员'));
+check('#1802 agent 与 member 全缺失时占位「—」不崩',
+  specFallback.includes('—'));
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed, ' + rejections + ' unhandled rejections');
 assert.equal(fail + rejections, 0, 'spike 脚本型 check 全过（合并版适配：原 process.exitCode）');
 });
@@ -650,6 +736,45 @@ test("usageCardAsof 纯函数：新鲜/过期/未知三态", () => {
   const unknown = run({ asof: "暂无" });
   assert.match(unknown, /数据时间 暂无/);
   assert.doesNotMatch(unknown, /数据过期/);
+});
+
+// #1796 并入 card_asof spec 独有断言：未来/恰 24h/非法日期/注入转义。
+test("spec并入：未来时刻与恰 24 小时不误报过期，非法日期 unknown", () => {
+  const ctx = { Date, Math };
+  vm.createContext(ctx);
+  vm.runInContext([
+    extractConst(HTML, "USAGE_STALE_MS"),
+    extractConst(HTML, "esc"),
+    extractFunction(HTML, "usageFreshness"),
+    USAGE_CARD_ASOF_SRC,
+  ].join("\n"), ctx);
+  const NOW = Date.UTC(2027, 0, 15, 3, 0, 0); // 东京墙钟 2027-01-15 12:00
+  const f = (asof) => vm.runInContext(`usageFreshness(${JSON.stringify(asof)}, ${NOW})`, ctx);
+  assert.equal(f("2027-01-14 12:00"), "fresh", "恰 24 小时不算过期");
+  assert.equal(f("2027-01-14 11:59:59"), "stale", "24 小时多 1 秒过期");
+  assert.equal(f("2027-01-15 13:00"), "fresh", "未来时刻不误报过期");
+  for (const bad of ["2027-02-30 10:00", "2027-13-01 10:00", "2027-01-15 24:00", "2027/01/15 10:00", "", null]) {
+    assert.equal(f(bad), "unknown", `非法 asof 应 unknown：${String(bad)}`);
+  }
+  const evil = vm.runInContext(
+    `usageCardAsof({ asof: '<img src=x onerror="pwn()">' })`, ctx);
+  assert.ok(!evil.includes("<img"), "asof 注入不得落地");
+  assert.ok(evil.includes("&lt;img src=x onerror=&quot;pwn()&quot;&gt;"), "手算转义");
+  const missing = vm.runInContext(`usageCardAsof({})`, ctx);
+  assert.ok(missing.includes("—") && !missing.includes("数据过期"), "缺失显占位符不加标记");
+});
+
+// #1796 并入 card_asof spec 独有断言：负数/非数值条宽与无用量行。
+test("spec并入：负数/非数值 week_pct 条宽夹到 0，无用量成员不渲染用量行", () => {
+  const asof = realAsof(new Date(nowMs - 1 * HOUR));
+  const html = renderAgentsHtml(
+    [member("delta"), member("epsilon"), member("zeta")],
+    [{ name: "delta", week_pct: -5, extra: "x", reset: "y", asof },
+     { name: "epsilon", week_pct: "abc", extra: "x", reset: "y", asof }],
+  );
+  assert.ok(cardOf(html, "delta").includes("width:0%"), "负数条宽下限 0");
+  assert.ok(cardOf(html, "epsilon").includes("width:0%"), "非数值条宽 0 不崩");
+  assert.ok(!cardOf(html, "zeta").includes("本周用量"), "无用量数据不编造用量行");
 });
 
 // —— 高度不回归（CDP 真实浏览器）：无头 chrome 打开交付 HTML（file://），
@@ -989,6 +1114,34 @@ test("高度不回归：无新增行、无块级徽标（结构断言）", () =>
 // 一致（worker-01 过期 50 小时、worker-02 新鲜 1 小时）。
 const CHROME = "/opt/meta-chromium/chrome";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// #1796 并入 freshness spec 独有断言：阈值量级与徽标三态。
+test("spec并入：USAGE_STALE_MS 阈值量级与徽标三态可区分", () => {
+  const ctx = pureSandbox();
+  const staleMs = vm.runInContext("USAGE_STALE_MS", ctx);
+  assert.ok(staleMs >= 12 * 3600000 && staleMs <= 48 * 3600000,
+    "过期阈值应为 24 小时量级（使用场景：成员卡/用量页数据过期弱提示）");
+  const badge = (asof) => vm.runInContext(
+    `usageFreshnessBadge(${JSON.stringify(asof)}, ${nowMs})`, ctx);
+  assert.match(badge(realAsof(new Date(nowMs - 1 * HOUR))), /新鲜/);
+  assert.match(badge(realAsof(new Date(nowMs - 48 * HOUR))), /过期/);
+  assert.match(badge(realAsof(new Date(nowMs - 48 * HOUR))), /badge--bad/);
+  assert.match(badge(""), /未知/);
+  assert.match(badge(""), /badge--warn/);
+});
+
+// #1796 并入 freshness spec 独有断言：自由文本前后缀与非法日期组。
+test("spec并入：asof 带自由文本仍取时间，非法日期 unknown", () => {
+  const ctx = pureSandbox();
+  const NOW = Date.UTC(2027, 1, 2, 0, 0, 0); // 东京墙钟 2027-02-02 09:00
+  const f = (asof) => vm.runInContext(`usageFreshness(${JSON.stringify(asof)}, ${NOW})`, ctx);
+  assert.equal(f("2027-02-01 08:00（手动更新）"), "stale", "后缀自由文本仍取开头时间");
+  assert.equal(f("数据时间 2027-02-02 08:00"), "fresh", "前缀自由文本仍取时间");
+  for (const bad of [null, undefined, "", "昨天", "2027-13-01 09:00",
+      "2027-02-30 09:00", "2027-02-01 25:00", "2027-02-01"]) {
+    assert.equal(f(bad), "unknown", String(bad));
+  }
+});
 
 test("高度不回归：CDP 实测用量页 scrollHeight 不超过 1350px", { timeout: 120000 }, async (t) => {
   if (!fs.existsSync(CHROME)) {
@@ -3943,7 +4096,8 @@ function setUsage(members, alertAt) {
   const freshReset = new Date(Date.now() + 72 * 3600e3).toISOString();
   const usage = { members: Object.entries(members)
     .map(([name, week_pct]) => ({ name, week_pct, asof: freshAsof, reset: freshReset })) };
-  if (alertAt !== undefined) usage.alert_at_pct = alertAt;
+  if (typeof alertAt === "number") usage.alert_at_pct = alertAt;
+  else if (alertAt && typeof alertAt === "object") Object.assign(usage, alertAt); // #1796 pause_at_pct 等顶层字段
   fs.writeFileSync(usageFile, JSON.stringify(usage, null, 2));
 }
 function removeUsage() {
@@ -4168,18 +4322,18 @@ function setup(id, agentOverrides = {}) {
   seedBusTask(t);
 }
 
-test("1 模板派发给本周用量 81% 的成员回 409，无新任务、无审计成功记录", { skip: "#558 守门阈值已由 alert 80 改 pause 95，本节旧阈值断言退役（95 口径由 auto_reassign 节覆盖，#1753）" }, async () => {
+test("1 模板派发给本周用量 96% 的成员回 409，无新任务、无审计成功记录（#1796 按 pause 95 口径复活）", async () => {
   setup(701);
-  setUsage({ "worker-01": 10, "worker-02": 81, "worker-03": 10 }, 80);
+  setUsage({ "worker-01": 10, "worker-02": 96, "worker-03": 10 });
   const before = busCalls.length;
   const r = await dispatchTemplate("worker-02");
   assert.equal(r.status, 409, JSON.stringify(r.json));
   assert.equal(r.json.error, "member-usage-over-limit", JSON.stringify(r.json));
   assert.equal(r.json.agent, "worker-02", JSON.stringify(r.json));
-  assert.equal(r.json.week_pct, 81, JSON.stringify(r.json));
-  assert.equal(r.json.alert_at_pct, 80, JSON.stringify(r.json));
-  assert.match(r.json.reason, /81%/, JSON.stringify(r.json));
-  assert.match(r.json.reason, /80%/, JSON.stringify(r.json));
+  assert.equal(r.json.week_pct, 96, JSON.stringify(r.json));
+  assert.equal(r.json.pause_at_pct, 95, JSON.stringify(r.json));
+  assert.match(r.json.reason, /96%/, JSON.stringify(r.json));
+  assert.match(r.json.reason, /95%/, JSON.stringify(r.json));
   // 中转上无新任务：不建任务（也不留言/取消）。
   assert.deepEqual(writeCallsSince(before), [], JSON.stringify(busCalls.slice(before)));
   assert.equal(busTasks.size, 1, "只有原任务，无新任务");
@@ -4187,7 +4341,7 @@ test("1 模板派发给本周用量 81% 的成员回 409，无新任务、无审
   const audit = readAudit();
   assert.ok(!audit.some((a) => a.action === "template.dispatch"), JSON.stringify(audit));
   assert.ok(audit.some((a) => a.action === "task.dispatch-refused"
-    && /81%/.test(a.detail) && /80%/.test(a.detail)), JSON.stringify(audit));
+    && /96%/.test(a.detail) && /95%/.test(a.detail)), JSON.stringify(audit));
 });
 
 test("2 模板派发给本周用量 79% 的成员回 200 建出", async () => {
@@ -4215,40 +4369,40 @@ test("3 模板派发 usage.json 缺失时按原有行为放行，并记一条可
     "usage 读失败应记 console.error 可见日志; log: " + childLog.slice(logBefore));
 });
 
-test("4 模板派发恰好到线/自定义警戒线：80%=线回 409，线 50 时 60% 回 409、49% 放行", { skip: "#558 守门阈值已由 alert 80 改 pause 95，本节旧阈值断言退役（95 口径由 auto_reassign 节覆盖，#1753）" }, async () => {
+test("4 模板派发恰好到线/自定义停派线：95%=缺省线回 409，pause 50 时 60% 回 409、49% 放行，81% 旧线放行（#1796）", async () => {
   setup(704);
-  setUsage({ "worker-01": 10, "worker-02": 80, "worker-03": 10 }, 80);
+  setUsage({ "worker-01": 10, "worker-02": 95, "worker-03": 10 });
   let r = await dispatchTemplate("worker-02");
   assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.equal(r.json.pause_at_pct, 95, JSON.stringify(r.json));
   setup(705);
-  setUsage({ "worker-01": 10, "worker-02": 60, "worker-03": 10 }, 50);
+  setUsage({ "worker-01": 10, "worker-02": 60, "worker-03": 10 }, { pause_at_pct: 50 });
   r = await dispatchTemplate("worker-02");
   assert.equal(r.status, 409, JSON.stringify(r.json));
   assert.match(r.json.reason, /60%/, JSON.stringify(r.json));
   assert.match(r.json.reason, /50%/, JSON.stringify(r.json));
   setup(706);
-  setUsage({ "worker-01": 10, "worker-02": 49, "worker-03": 10 }, 50);
+  setUsage({ "worker-01": 10, "worker-02": 49, "worker-03": 10 }, { pause_at_pct: 50 });
   r = await dispatchTemplate("worker-02");
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  // alert_at_pct 缺失缺省 80：81% 仍拒绝。
+  // #558 回归：81% 超旧 alert 80 警戒线但未到 pause 95 停派线，放行。
   setup(707);
-  setUsage({ "worker-01": 10, "worker-02": 81, "worker-03": 10 });
+  setUsage({ "worker-01": 10, "worker-02": 81, "worker-03": 10 }, 80);
   r = await dispatchTemplate("worker-02");
-  assert.equal(r.status, 409, JSON.stringify(r.json));
-  assert.equal(r.json.alert_at_pct, 80, JSON.stringify(r.json));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
 });
 
-test("5 手动改派给本周用量 81% 的成员回 400，原任务不取消、无新任务", { skip: "#558 守门阈值已由 alert 80 改 pause 95，本节旧阈值断言退役（95 口径由 auto_reassign 节覆盖，#1753）" }, async () => {
+test("5 手动改派给本周用量 96% 的成员回 400，原任务不取消、无新任务（#1796 按 pause 95 口径复活）", async () => {
   setup(708);
-  setUsage({ "worker-01": 10, "worker-02": 81, "worker-03": 10 }, 80);
+  setUsage({ "worker-01": 10, "worker-02": 96, "worker-03": 10 });
   const before = busCalls.length;
   const r = await reassign(708, "worker-02");
   assert.equal(r.status, 400, JSON.stringify(r.json));
   assert.equal(r.json.error, "member-usage-over-limit", JSON.stringify(r.json));
-  assert.equal(r.json.week_pct, 81, JSON.stringify(r.json));
-  assert.equal(r.json.alert_at_pct, 80, JSON.stringify(r.json));
-  assert.match(r.json.reason, /81%/, JSON.stringify(r.json));
-  assert.match(r.json.reason, /80%/, JSON.stringify(r.json));
+  assert.equal(r.json.week_pct, 96, JSON.stringify(r.json));
+  assert.equal(r.json.pause_at_pct, 95, JSON.stringify(r.json));
+  assert.match(r.json.reason, /96%/, JSON.stringify(r.json));
+  assert.match(r.json.reason, /95%/, JSON.stringify(r.json));
   // 不留言、不取消原任务、不建新任务。
   assert.deepEqual(writeCallsSince(before), [], JSON.stringify(busCalls.slice(before)));
   assert.equal(busTasks.get(708).status, "queued", "原任务未取消");
@@ -4319,15 +4473,79 @@ test("10 既有拒绝不冲突回归：手动改派给 console/桩号仍回 400"
   assert.equal(busTasks.get(713).status, "queued", "原任务未取消");
 });
 
-test("11 自动改派超线排除不回归：共用 readUsageGate 后 81% 仍被排除", { skip: "#558 守门阈值已由 alert 80 改 pause 95，本节旧阈值断言退役（95 口径由 auto_reassign 节覆盖，#1753）" }, async () => {
+test("11 自动改派超线排除不回归：共用 readUsageGate 后 96% 仍被排除（#1796 按 pause 95 口径复活）", async () => {
   // 原指派 worker-01 静默 50 分钟、排队 20 分钟（member-silent）；
-  // worker-02 用量 81%、worker-03 用量 10%，自动改派应选 worker-03。
+  // worker-02 用量 96%、worker-03 用量 10%，自动改派应选 worker-03。
   setup(714, { "worker-01": { lastSeenAt: mins(50) } });
-  setUsage({ "worker-01": 10, "worker-02": 81, "worker-03": 10 }, 80);
+  setUsage({ "worker-01": 10, "worker-02": 96, "worker-03": 10 });
   const r = await req("POST", "/api/auto-reassign/run", {});
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.reassigned, 1, JSON.stringify(r.json));
   assert.equal(r.json.results[0].to, "worker-03", JSON.stringify(r.json));
+});
+
+// #1796 并入 template_manual spec 独有断言（handler 级，保留既有回归）。
+function setUsageRaw(members, extra = {}) {
+  fs.writeFileSync(usageFile, JSON.stringify({ members, ...extra }, null, 2));
+}
+function freshRow(name, week_pct, extra = {}) {
+  const freshAsof = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ") + " 自查";
+  const freshReset = new Date(Date.now() + 72 * 3600e3).toISOString();
+  return { name, week_pct, asof: freshAsof, reset: freshReset, ...extra };
+}
+
+test("13 spec并入：usage 坏 JSON/形状不对 fail-open 放行并记日志", async () => {
+  for (const [id, content] of [[720, "{bad"], [721, JSON.stringify({ members: "nope" })],
+      [722, JSON.stringify(null)]]) {
+    setup(id);
+    fs.writeFileSync(usageFile, content);
+    const logBefore = childLog.length;
+    const r = await dispatchTemplate("worker-02");
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.ok(await waitLogSince(logBefore, "usage gate"),
+      "读失败应记可见日志; log: " + childLog.slice(logBefore));
+  }
+});
+
+test("14 spec并入：无记录/非数字/坏成员行不拦，正常超线行照常拦", async () => {
+  setup(723);
+  setUsageRaw([freshRow("worker-02", "99"), { name: "worker-03" },
+    { week_pct: 99 }, null, "junk", freshRow("worker-01", 10)]);
+  let r = await dispatchTemplate("worker-02");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  setup(724);
+  setUsageRaw([freshRow("worker-02", 96), null, "junk"]);
+  r = await dispatchTemplate("worker-02");
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+});
+
+test("15 spec并入：过期用量行不拦派活，新鲜超线行仍拦", async () => {
+  const oldAsof = new Date(Date.now() - 48 * 3600e3 + 9 * 3600e3)
+    .toISOString().slice(0, 16).replace("T", " ") + " 旧报";
+  setup(725);
+  setUsageRaw([freshRow("worker-02", 99, { asof: oldAsof })]);
+  let r = await dispatchTemplate("worker-02");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  setup(726);
+  setUsageRaw([freshRow("worker-02", 99)]);
+  r = await dispatchTemplate("worker-02");
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+});
+
+test("16 spec并入：pause_at_pct 非法值回缺省 95", async () => {
+  for (const [i, bad] of [0, -5, "50", null].entries()) {
+    setup(730 + i);
+    setUsage({ "worker-01": 10, "worker-02": 60, "worker-03": 10 },
+      { pause_at_pct: bad });
+    const r = await dispatchTemplate("worker-02");
+    assert.equal(r.status, 200, `非法 pause_at_pct=${JSON.stringify(bad)} 应回缺省 95 放行 60%`);
+  }
+  setup(734);
+  setUsage({ "worker-01": 10, "worker-02": 95, "worker-03": 10 },
+    { pause_at_pct: "50" });
+  const r = await dispatchTemplate("worker-02");
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.equal(r.json.pause_at_pct, 95, JSON.stringify(r.json));
 });
 
 test("12 diff 范围：相对 v58 基线只动两处派发目标选择相关处", async (t) => {
