@@ -3521,7 +3521,11 @@ function quotaEnv(name, fallback) {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? v : fallback;
 }
-const QUOTA_MAX_FILES = quotaEnv("GHOSTBUS_MAX_FILES", 2000);
+// 设定依据（主人2026-12-15令）：共享区日增约300文件，保留约60天任务产出
+// 需约18000，现网GHOSTBUS_MAX_FILES=20000，磁盘余100G、数据文件71MB，
+// 文件数上限只防失控堆积不做日常清理闸门。旧默认2000无场景依据且与
+// 服务端3000不一致，天天误报critical，已废。
+const QUOTA_MAX_FILES = quotaEnv("GHOSTBUS_MAX_FILES", 20000);
 const QUOTA_WARN_PCT = quotaEnv("GHOSTBUS_QUOTA_WARN_PCT", 80);
 const QUOTA_CRIT_PCT = quotaEnv("GHOSTBUS_QUOTA_CRIT_PCT", 95);
 const SILENT_MS = 40 * 60 * 1000;
