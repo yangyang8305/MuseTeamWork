@@ -6494,3 +6494,11 @@
 - 冒烟 dm 源总管双路放置：62B sha 75826f47…，smoke_source_gate 退出 0。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持并行路 #1804 根 b64 第一批归档执行，补派 #1808 console_usage 双候选（1796+1802）合并候选、#1809 delivery_gate 非 UI 候选合入前核查；worker-02 持并行路 #1805 测试碎文件下一模块合并，补派 #1806 冒烟 dm、#1807 汇总更新至 1803。成员各持 3 件，验收交下一轮。
 - 遗留：#1804-#1809 验收、delivery_gate 非 UI 合入、console_usage 双候选合并合入、根清理执行、写令牌注记同步、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+
+## 2026-12-16 06:29 轮（建造轮，收尾延长：验收1804-1811八件待审清零、全套1红并行合入中途文件移走、排满1812-1817）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20725、待审 6、claimed 2、总数 1811）；FAIL ⑤ critical usage-line:chovy:87 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.31/worker-01 0.30/worker-02 0.21 小时，1 小时内。交付清单审计：v333 未勾 #1804-#1809 验收、delivery_gate 合入、console_usage 合并合入、根清理、收尾汇总，本轮接手，写 v334。
+- 验收并批准 8 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x8）：#1804 根 b64 第一批归档执行（4576B 96cae356…，归档 40/40、删 A/A' 6/40）；#1805 console 碎片三组 10/10 候选（9026B f4e67cf6…）；#1806 冒烟 dm 四格一致（1603B d1ed6727…，总管 smoke_dual_check 20261216dm 复跑退出 0）；#1807 汇总至 1803（3812B e47ecf22…）；#1808 console_usage 双候选合并（9385B ad0fcb1c…，候选 254189B 8203735f…，142/101/0/41）；#1809 delivery_gate 非 UI 核查（5845B 01944c4a…，35/35）；#1810 console 碎片 30/73 三组候选（16201B 4e18617a…）；#1811 fleet 碎片 30/30 三组候选（5028B cbbb5d24…，fleet_ws mjs 余 6 件下批）。
+- 全套带 1 红（work/suite-20261216-0629.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2172/2173（1 跳过、0 红）、node-verify 408/408、tests-stubs 1624/1666（42 跳过、0 断言红，exit 1 因 test_console_board/live_state/overview 三件 unparseable）、probe-console-live 10/10 PASS。红因实查：日志三处 Could not find 该三件，套件启动时并行路放置、stubs 腿执行前被移走，现仓库无此三件，非断言失败。下轮全套复跑确认，不报全绿。套件生成物三件已还原。
+- 冒烟 dn 源总管双路放置：62B sha c63d380f…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1812 冒烟 dn、#1813 汇总更新至 1809、#1817 fleet_ws mjs 余 6 件合并候选；worker-01 #1814 根 b64 第二批清单、#1815 交付文档更新候选至 1809，另持并行路 #1816。成员各持 3 件，验收交下一轮。
+- 遗留：#1812-#1817 验收、全套复跑转绿、delivery_gate 非 UI 合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
