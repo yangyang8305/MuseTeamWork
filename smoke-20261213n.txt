@@ -1,4 +1,0 @@
-smoke 20261213n source
-round 2026-12-13 14:49 JST
-coordinator chovy to worker-02
-read this file from both routes, write reply with byte count and sha256 of source, plus your name and time

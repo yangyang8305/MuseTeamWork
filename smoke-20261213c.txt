@@ -1,3 +1,0 @@
-smoke 20261213c
-check: 41 + 1 = ?
-reply with source sha256 and answer

@@ -1,1 +1,0 @@
-{"generatedAt": "2026-12-15T01:30:56.096257+00:00", "windowHours": 24, "services": {"ghostbus": {"count": 46, "p95Ms": 372.2, "jitterMs": 116.2, "insufficient": false}, "fleet-ws": {"count": 46, "p95Ms": 418.8, "jitterMs": 159.2, "insufficient": false}, "fleet-console": {"count": 46, "p95Ms": 370.8, "jitterMs": 117.8, "insufficient": false}}}

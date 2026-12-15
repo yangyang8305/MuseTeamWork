@@ -50,7 +50,7 @@ def wait_http(port, timeout=15):
 
 
 def main():
-    base_html = os.path.join(ROOT, "console.html")
+    base_html = os.path.join(ROOT, "console/console.html")
     fixed_html = os.path.join(ROOT, "console-v42-fix.html")
     stubs = [start_stub(base_html, BASE_PORT),
              start_stub(fixed_html, FIXED_PORT)]

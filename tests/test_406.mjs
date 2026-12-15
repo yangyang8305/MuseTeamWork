@@ -54,7 +54,7 @@ function readClearsFile() {
 let fleetws, server;
 async function start() {
   execSync("node tests/gen-fixture406.mjs", { cwd: WORK, stdio: "pipe" });
-  fs.copyFileSync(path.join(WORK, "console-fix406.html"), path.join(LIVE, "console.html"));
+  fs.copyFileSync(path.join(WORK, "tests/fixtures/console-fix406.html"), path.join(LIVE, "console.html"));
   fs.copyFileSync(path.join(WORK, "server-fix406.mjs"), path.join(LIVE, "server.mjs"));
   for (const f of ["alerts-history.json", "alerts-cleared.json", "alerts-silence.json"])
     try { fs.unlinkSync(path.join(LIVE, f)); } catch { /* 不存在 */ }
@@ -193,13 +193,13 @@ async function main() {
     try {
       execSync("python3 -c \"import re; html=open('console-fix406.html',encoding='utf-8').read(); open('console-fix406.html.inline.js','w',encoding='utf-8').write('\\n'.join(re.findall(r'<script>(.*?)</script>', html, re.S)))\"",
         { cwd: WORK, stdio: "pipe" });
-      execSync(`node --check ${path.join(WORK, "console-fix406.html.inline.js")}`, { stdio: "pipe" });
+      execSync(`node --check ${path.join(WORK, "tests/fixtures/console-fix406.html.inline.js")}`, { stdio: "pipe" });
       check("11b 界面内联 JS node --check 通过", true);
     } catch { check("11b 界面内联 JS node --check 通过", false); }
 
     // 12. 界面改动范围：diff 只动告警相关行（diff 有差异时退出码为 1，需接住）
     const diff = (() => {
-      try { return execSync(`diff -U0 ${path.join(WORK, "console-v40-live.html")} ${path.join(WORK, "console-fix406.html")}`, { encoding: "utf8" }); }
+      try { return execSync(`diff -U0 ${path.join(WORK, "console-v40-live.html")} ${path.join(WORK, "tests/fixtures/console-fix406.html")}`, { encoding: "utf8" }); }
       catch (e) { return e.stdout?.toString() || ""; }
     })();
     const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/gm)]
@@ -213,7 +213,7 @@ async function main() {
         && !l.startsWith("+++") && !l.startsWith("---") && l.includes("silence")),
       `${diff.split("\n").filter((l) => l.startsWith("@@")).join(" ")}`);
     // 12c 空态文案保持
-    const html = fs.readFileSync(path.join(WORK, "console-fix406.html"), "utf8");
+    const html = fs.readFileSync(path.join(WORK, "tests/fixtures/console-fix406.html"), "utf8");
     check("12c 无告警空态文案保持", html.includes("当前没有未清除的告警")
       && html.includes("当前没有未清除的告警。"), "空态文案缺失");
     // 12d 服务端 diff：删除行只限预期的几处（其余全是新增）

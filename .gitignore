@@ -80,3 +80,18 @@ inputs-*/
 *.log
 console-v*.html
 server-v*.mjs
+
+# 运行态数据不进Git
+usage.json
+usage-history-live.json
+smoke-latest.json
+probe-*.json*
+latency-*.json*
+stress-results*.json
+t6-results.json
+t8-*.json
+browsers.json
+deps.json
+archive-dryrun-*.json
+restore-drill-results.json
+/console.html

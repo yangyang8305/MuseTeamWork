@@ -39,7 +39,7 @@ function readClearsFile() {
 let fleetws, server;
 async function start(serverFile) {
   execSync("node tests/gen-fixture406.mjs", { cwd: WORK, stdio: "pipe" });
-  fs.copyFileSync(path.join(WORK, "console-fix406.html"), path.join(LIVE, "console.html"));
+  fs.copyFileSync(path.join(WORK, "tests/fixtures/console-fix406.html"), path.join(LIVE, "console.html"));
   fs.copyFileSync(serverFile, path.join(LIVE, "server.mjs"));
   for (const f of ["alerts-history.json", "alerts-cleared.json", "alerts-silence.json"])
     try { fs.unlinkSync(path.join(LIVE, f)); } catch { /* 不存在 */ }

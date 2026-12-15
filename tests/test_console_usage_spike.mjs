@@ -20,7 +20,7 @@ process.on('unhandledRejection', () => { rejections++; });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = path.join(HERE, '..');
 const UI_FILE = path.join(WORK, 'console-usage-spike.html');
-const BASE_FILE = path.join(WORK, 'console-base.html'); // 中转共享区取回的 v25 基线原文（已核 sha256），勿用被改过的 console.html
+const BASE_FILE = path.join(WORK, 'tests/fixtures/console-base.html'); // 中转共享区取回的 v25 基线原文（已核 sha256），勿用被改过的 console.html
 
 let pass = 0, fail = 0;
 function check(name, cond, extra = '') {
