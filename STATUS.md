@@ -6459,3 +6459,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1783 补齐五项（轮内完成验收）、#1784 冒烟 di、#1785 汇总更新至 1782、#1789 docs 三件合入事实更新；worker-01 #1786 交付门截图证据、#1787 仓库根过程文件清理清单、#1788 console_usage v6。成员各持 3 件，验收交下一轮。
 - 遗留：#1784-#1789 验收、console_usage 合入、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 05:09 轮（建造轮，收尾延长：验收1784/1785/1788/1789四件、console_usage合入删14原件、全套退出0、排满1790-1793）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20378、待审 3、claimed 3、总数 1789）；FAIL ⑤ critical usage-line:chovy:86 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.56/worker-01 0.54/worker-02 0.44 小时，1 小时内、成员低于 95% 停派线（台账 chovy 86% asof 04:42、worker-01 26% asof 04:43、worker-02 42% asof 04:49）。
+- 验收并批准 4 件（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x4）：#1784 冒烟 di 四格一致（1603B 23c2bbb7…，smoke_dual_check 复跑退出 0）；#1785 汇总至 1782（报告 5600B b20d2c0a…、summary 24876B 6e323585…）；#1788 console_usage v6（报告 5578B 1ca85d51…、候选 241965B 52768931…，仓库真源复跑 134 项 pass89/fail0/skipped45）；#1789 docs 三件更新（报告 7058B a47c4305…，三件 sha 与仓库 docs/delivery 逐字一致）。
+- 合入：console_usage 合并件提交 9eabae0、docs 三件提交 f282742（并行路合入，本轮核 sha 与复跑）；本轮删被合并原件 14 件（console_usage 12 件 + auto_reassign_usage_gate + template_manual_usage_gate）。交付清单 deliveries/v330.md。
+- 全套退出 0（work/suite-20261216-0509.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2157/2158（1 跳过、0 红）、node-verify 408/408、tests-stubs 1630/1676（46 跳过含 console_usage 退役 45、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟 dj 源总管双路放置：62B sha 8eec4b86…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1790 冒烟 dj、#1791 汇总更新至 1789、#1792 console_usage spec 碎文件处置清单；worker-01 持 #1786 交付门截图、#1787 根目录清理清单，补派 #1793 更新日志现网核查。成员各持 3 件，验收交下一轮。
+- 遗留：#1786/#1787/#1790-#1793 验收、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
