@@ -4996,8 +4996,8 @@ function memberWeekPct(name, opts = {}) {
 // 为 coordinator、或名单 chovy）的行；总管用量改由轮次人工刷新。
 // 成员行行为不变，其余守门一律不动。
 const USAGE_AUTO_NUDGE_FILE = path.join(DIR, "usage-auto-nudge.json");
-const USAGE_AUTO_NUDGE_STALE_MS = 24 * 60 * 60 * 1000;
-const USAGE_AUTO_NUDGE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const USAGE_AUTO_NUDGE_STALE_MS = 30 * 60 * 1000; // 主人2026-12-15令：30分钟未更新自动催报
+const USAGE_AUTO_NUDGE_COOLDOWN_MS = 30 * 60 * 1000; // 主人2026-12-15令：催报冷却30分钟
 // 任务 #581：解析用量台账 asof。自由文本取开头的 YYYY-MM-DD HH:MM
 // （可带秒），按 Asia/Tokyo（UTC+9，无夏令时）计；带 Z 或 ±HH:MM 时区
 // 标记的 ISO 时间仍走 Date.parse；其余解析不到返回 NaN（调用方记 no-asof）。

@@ -351,7 +351,7 @@ def usage_guard(assignee, fetch_live=None, now=None):
                 if ref is None and file_mtime:
                     ref = datetime.fromisoformat(file_mtime)
                 age_s = (now - ref).total_seconds() if ref else None
-                if age_s is not None and age_s > 24 * 3600:
+                if age_s is not None and age_s > 3600:
                     info["stale"] = True
                     info["warning"] = ("local usage data over 24h old, "
                                        "guard not blocking on stale data")

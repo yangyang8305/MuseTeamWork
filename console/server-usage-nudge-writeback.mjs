@@ -311,7 +311,7 @@ function parseUsageResetMs(value) {
   return Number.isFinite(t) ? t : NaN;
 }
 
-const USAGE_STALE_MS = 24 * 60 * 60 * 1000;
+const USAGE_STALE_MS = 60 * 60 * 1000; // 主人2026-12-15令：超1小时算过期
 // 任务 #1172：台账行是否过期——asof 解析不了、asof 距今超 24 小时、
 // 或已过重置时间且 asof 在重置之前（重置后旧周值失效），任一成立
 // 即过期。过期行不触发用量告警、不自动停派（服务端共用本判定）。
