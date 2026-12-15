@@ -5331,14 +5331,33 @@ function applyApprovedUsageReport(usage, task, nowMs) {
   const parsed = parseApprovedUsageReport(text);
   if (!parsed) return { ...base, status: "parse-failed" };
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  // asof 只认查时：优先带「查/查询」标记的时刻；无标记时认带时区
+  // 时刻，但重置时间本身也带时区、且原始输出常把重置写在自报行
+  // 之前（#1469 事故：重置 2026-12-20 15:46 UTC 被当 asof 写成
+  // 2026-12-21 00:46，台账 age 为负、后续写回全被 stale 挡住），
+  // 故排除「重置」前缀的时刻。取到的时刻再按 #717 口径校验：
+  // 晚于当前 1 小时以上（成员时钟偏差至多分钟级，1 小时为容差
+  // 上限）或早于 7 天前（周用量周期 7 天，更旧不可能是本轮查时）
+  // 一律不认，回落任务更新时间。
   let asofMs = NaN;
-  const tm = text.match(/\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s*(?:UTC|JST|查|查询)/);
-  if (tm) {
-    const raw = tm[0];
-    if (/UTC/.test(raw)) asofMs = Date.parse(raw.replace(/\s*UTC$/, "Z").replace(" ", "T"));
-    else asofMs = parseUsageAsof(raw.replace(/\s*(JST|查|查询)$/, ""));
+  const candRe = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(UTC|JST)?\s*(查询|查)?/g;
+  const cands = [];
+  for (const cm of text.matchAll(candRe)) {
+    if (!cm[2] && !cm[3]) continue; // 裸日期不认，避免误认重置
+    const before = text.slice(Math.max(0, cm.index - 8), cm.index);
+    cands.push({ raw: cm[1], tz: cm[2] || null, checked: !!cm[3],
+      isReset: /重置(?:时间)?[：:\s]*$/.test(before) });
   }
-  if (!Number.isFinite(asofMs)) asofMs = Date.parse(task.updatedAt || task.completedAt || "");
+  const pick = cands.find((c) => c.checked && !c.isReset)
+    || cands.find((c) => !c.isReset);
+  if (pick) {
+    asofMs = pick.tz === "UTC"
+      ? Date.parse(pick.raw.replace(" ", "T") + "Z")
+      : parseUsageAsof(pick.raw);
+  }
+  if (!Number.isFinite(asofMs) || asofMs > now + 60 * 60 * 1000
+      || asofMs < now - 7 * 24 * 60 * 60 * 1000)
+    asofMs = Date.parse(task.updatedAt || task.completedAt || "");
   if (!Number.isFinite(asofMs)) asofMs = now;
   const pad = (n) => String(n).padStart(2, "0");
   const jt = new Date(asofMs + 9 * 3600 * 1000);

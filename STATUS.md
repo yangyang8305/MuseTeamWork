@@ -6073,3 +6073,12 @@
 - 全套测试全绿（work/suite-20261215-1409.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2096/2096、node-verify 408/408、tests-stubs 1630/1631（1 跳过、0 红）、probe-console-live 10/10 PASS。冒烟新鲜度 ok（bs，age 1.898 小时），bt 冒烟 #1476 在途。
 - 遗留：#1470-#1476 验收、worker-01 用量回传、worker-02 用量 asof 负 age 异常核对、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 14:29 轮（建造轮，收尾日：待审0成员排满、worker-02用量asof负age根因修复部署、全套全绿）
+- 轮初 ensure_tunnel PASS，round_check2 7/10（headSeq 17259、seq 差 0、待审 0、open 7、总数 1476）；FAIL ④ worker-01 用量 age 1.87 小时超 1 小时过期线、worker-02 age -130.26 小时异常，⑤ 预测 critical:usage-forecast:chovy:100（48h 内触线属实），⑧ alert-only #1471-#1476（claimed 在途）与 #1219（已取消）。交付清单审计：v290 未勾 #1470-#1476 验收、worker-01 用量回传、worker-02 asof 异常核对、收尾汇总，本轮接手 asof 异常，写 v291。
+- asof 异常根因查实并修复（编码纪律已读卡）：台账 worker-02 asof 被写成 2026-12-21 00:46（重置 2026-12-20 15:46 UTC 的东京换算）。history 两点为证：13:50:53 定时写回正确点 asof 13:48，13:54:01 评审过审写回（source_task 1469）覆盖成未来值。缺陷在 console/server.mjs applyApprovedUsageReport：取文中第一个带时区时刻当 asof，原始输出里的重置时间先出现即误认，且无 #717 的未来校验。修复：优先带查/查询标记时刻、排除重置前缀时刻、超当前 1 小时或早于 7 天回落任务更新时间（依据写在代码注释）。新测试 tests/test_usage_approved_asof_future.mjs 旧代码 3 红 1 绿、修后 4/4，相关 test_console_usage_history_932 与 test_usage_asof_validation 合跑 21/21。
+- 部署与台账修复：server.mjs 传 A7A 核 sha e6ad9edd…、node --check 过、备份 server.mjs.bak-1429-asof、原子替换、fleet-console 重启 active。台账 usage.json 备份 .bak-1429-asof 后 worker-02 asof 恢复 2026-12-15 13:48 任务 1469 回报，删未来 history 坏点 1 条（77→76）。轮末 round_check2 复查 worker-02 age 0.92 小时（负 age 消除），worker-01 age 2.09 小时仍过期、催报由用量 cron 在发。
+- 验收：待审 0，无可验收件。成员各持 claimed 3 件排满（worker-01 #1471/#1474/#1476 加 #1470 queued，worker-02 #1472/#1473/#1475），本轮不新派；轮末总数 1477、open 8（新增 queued 1 件）、待审 0。
+- 全套测试全绿含新 4 项（work/suite-20261215-1429.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2096/2096、node-verify 408/408、tests-stubs 1634/1635（1 跳过、0 红）、probe-console-live 10/10 PASS。冒烟新鲜度 ok（bs，age 2.237 小时），bt 冒烟 #1476 在途。
+- 遗留：#1470-#1477 验收、worker-01 用量回传、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
