@@ -5986,7 +5986,8 @@ function requireSameOriginWrite(req, res, pathname) {
 // 任务 #904：控制台写接口尝试限速。覆盖全部写接口。
 // #1194 F-03：两条回收站写路由已并入 WRITE_ROUTES（W33/W34），
 // 限速清单与鉴权清单同步为同一份 34 条，不再分开维护防漏。
-const RATE_LIMIT_MAX = 10;
+// 30 次/60 秒/IP：合法成批交付实测峰值 14 件/分钟（2026-12-15 #1494），取峰值约 2 倍余量；限速在鉴权前防令牌猜测，30/min 对强令牌猜测面可忽略（#1495）。
+const RATE_LIMIT_MAX = 30;
 const RATE_LIMIT_WINDOW_MS = 60000;
 const RATE_LIMIT_WRITE_ROUTES = [...WRITE_ROUTES];
 function isRateLimitedWriteRoute(method, pathname) {
