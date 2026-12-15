@@ -556,3 +556,14 @@
 2. **fleet-selfcheck 周期/Type/ExecStart（第204/205/213项）：候选已部署，判定保留**。真源：用户单元 `~/.config/systemd/user/fleet-selfcheck.timer` OnCalendar 每日 00:00 UTC，service Type=oneshot，ExecStart 为 selfcheck_generators.py all --skip-probe（带 out-dir/deps/history/run-summary 路径）。量：自检产物日粒度（归档/冷却/历史），每日一跑与数据变化速度匹配。定错一倍：12 小时生成成本翻倍无新信息；48 小时归档判定延迟一天。区间 12–48 小时，24 小时居中保留。--skip-probe 保留：probe 有独立冒烟链路，自检不重复打现网。
 3. **systemd drop-in（第206项）：真源已查清，保留现状**。A7A 仅 3 个 drop-in 目录：fleet-console.service.d、ghostbus.service.d（maxfiles.conf，配额 20000 已对齐）、fleet-ws.service.d（鉴权配置，不打印内容）。无未知覆盖改间隔/用户；覆盖项与审计结论一致。定错：删 drop-in 则配额回落代码默认，与现网 20000 口径脱节。判定：保留，新增 drop-in 须同步登记审计。
 4. **crontab 真源（第214项）：无用户 crontab，判定关闭**。A7A 无 crontab 命令、/etc/cron.d 仅系统自带 e2scrub_all/sysstat；舰队周期任务全走 systemd timer（browser-sync 10 分、fleet-browser-status 2 分、fleet-trash-cleanup 每日 03:30 UTC、ghostbus-backup 每日 00:00 UTC、fleet-selfcheck 每日 00:00 UTC）。无未知周期任务。判定：此项关闭，周期真源以 systemd timer 为准。
+
+## 未查清项收尾实测（2026-12-15 17:46 JST，总管侧实测，目标清零）
+
+样本：watch2.py 真源（129 行重试元组、328 行 sleep 5）；归档测试本机实跑计时；任务史 15.5 天、文件年龄分布（旧样本）。
+
+1. **fleet-watch2 领取重试 (0,2,3,3) 秒（第57项）：保留**。量：同批派发落地延迟中位 0.82 秒（#1498），四轮总窗 8 秒约为落地延迟 10 倍；bus_list_tasks 单次 5.6–6.1 秒（旧样本），轮间隔 2–3 秒与单次调用耗时同量级，再密只会叠请求。谁读：auto_claim 多轮领取防同批稍后落地漏领，上限 MAX_HELD=3。定错一倍：间隔翻倍总窗 16 秒，领取延迟升、漏领降幅有限；减半总窗 4 秒，同批未落地即放弃等下轮看门狗（20 分钟级），漏领代价大。区间总窗 6–12 秒，现值 8 秒居中保留。
+2. **fleet-watch2 sleep delay / sleep 5 秒（第58/63项）：保留**。量：sleep 5 在 /api/wait 长轮询（timeout=55 秒）异常后触发，5 秒为长轮询周期约 1/11；组网瞬断恢复无样本，但重试对象是长轮询重连不是高频请求。谁读：守听重连节奏。定错一倍：10 秒事件感知多延迟 5 秒，相对于 55 秒长轮询可忽略但无收益；2.5 秒瞬断未恢复时空转请求翻倍。区间 3–10 秒，5 秒保留。
+3. **归档 --days=30（第18/24项，archive-cold-data.py DEFAULT_DAYS=30）：保留，现非约束**。量：任务史 15.5 天、文件年龄 max 15.03 天，30 天窗当前触发数 0；近 1 天更新 787 件，热数据以天计。谁读：归档脚本决定超龄条目本体外置。定错一倍：15 天现已有 32 件 >14 天文件被外置，常查旧件走间接访问；60 天主文件瘦身推迟一月，数据文件 71MB 量级无压力。区间 21–45 天，30 保留；历史满 30 天、首次真触发后按旧件查询频率复核——这是唯一留待未来数据的一项，当前无数据可查，不编造。
+4. **归档测试 subprocess 超时 60/120/180 秒（第156/164/176项）：现行测试无此设定，判定关闭**。量：旧文件 test_ghostbus_archive*.py 已不在仓库；现行归档测试实跑计时 test_archive_apply 3.77 秒、test_archive_cold_data 1.32 秒、test_archive_trigger_893 0.18 秒，均 rc=0，且 subprocess.run 未设 timeout，靠套件层超时兜底。谁读：测试运行器判红。定错：给单测加 60 秒超时为实跑 16 倍余量，无收益；不加则真挂死靠套件超时发现，延迟以套件上限计。判定：不新增单测超时，此三项随旧文件消失关闭。
+
+**剩余未查清：0 项。** 唯一留待未来复核的是归档 --days=30 首次真触发后（历史满 30 天时）的旧件查询频率，当前历史 15.5 天无此数据。
