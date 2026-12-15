@@ -36,7 +36,7 @@ def asof_str(hours_ago):
         "%Y-%m-%d %H:%M JST")
 
 
-class DeliveryGateTest(unittest.TestCase):
+class GateFixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -60,6 +60,7 @@ class DeliveryGateTest(unittest.TestCase):
     def validate(self, m):
         return gate.validate_manifest(m, base_dir=self.tmp.name, now=NOW)
 
+class DeliveryGateTest(GateFixture, unittest.TestCase):
     def test_valid_manifest_passes(self):
         self.assertEqual(self.validate(self.manifest()), [])
 
@@ -174,6 +175,156 @@ class DeliveryGateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("过期", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+
+
+class DeliveryTypeBranchTest(GateFixture, unittest.TestCase):
+    """#1797 规格：delivery_type 分支。
+
+    non_ui（别名 non_ui_test_candidate，#1786 候选清单口径）校验
+    screenshots_current 存在、实际 bytes>=1024 且与清单声明一致、
+    sha256 与清单一致、data_asof 24h 内、tests failed=0；
+    ui 仍强制 before/after 同页同视口且 sha 不同（显式 ui 须声明
+    page/viewport）；缺 delivery_type 按旧清单走 ui 旧口径；
+    未知 delivery_type 拒绝。期望值来自 #1797 任务规格，非实现输出。
+    """
+
+    def setUp(self):
+        super().setUp()
+        import hashlib
+        self.current = b"C" * 2048
+        self._write("shots/current.png", self.current)
+        self.current_sha = hashlib.sha256(self.current).hexdigest()
+
+    def non_ui_manifest(self, **over):
+        m = {"delivery_type": "non_ui",
+             "screenshots_current": [{
+                 "path": "shots/current.png",
+                 "viewport": "1600x900",
+                 "bytes": len(self.current),
+                 "sha256": self.current_sha}],
+             "data_asof": asof_str(1),
+             "max_data_age_hours": 24,
+             "tests": {"passed": 39, "failed": 0, "timed_out": 0}}
+        m.update(over)
+        return m
+
+    def test_non_ui_valid_passes_without_before_after(self):
+        self.assertEqual(self.validate(self.non_ui_manifest()), [])
+
+    def test_non_ui_alias_1786_passes(self):
+        m = self.non_ui_manifest(delivery_type="non_ui_test_candidate")
+        self.assertEqual(self.validate(m), [])
+
+    def test_non_ui_missing_current_rejected(self):
+        for bad in (None, [], "shots/current.png", [{}],
+                    [{"path": "shots/current.png"}]):
+            m = self.non_ui_manifest(screenshots_current=bad)
+            self.assertTrue(self.validate(m), bad)
+
+    def test_non_ui_current_file_missing_rejected(self):
+        m = self.non_ui_manifest(screenshots_current=[{
+            "path": "shots/nope.png", "bytes": 2048,
+            "sha256": self.current_sha}])
+        errors = self.validate(m)
+        self.assertTrue(any("不存在" in e for e in errors), errors)
+
+    def test_non_ui_sha_mismatch_rejected(self):
+        m = self.non_ui_manifest(screenshots_current=[{
+            "path": "shots/current.png", "bytes": 2048,
+            "sha256": "0" * 64}])
+        errors = self.validate(m)
+        self.assertTrue(any("sha256" in e for e in errors), errors)
+
+    def test_non_ui_bytes_mismatch_and_tiny_rejected(self):
+        m = self.non_ui_manifest(screenshots_current=[{
+            "path": "shots/current.png", "bytes": 9999,
+            "sha256": self.current_sha}])
+        self.assertTrue(any("bytes" in e
+                            for e in self.validate(m)))
+        import hashlib
+        tiny = b"T" * 100
+        self._write("shots/tiny.png", tiny)
+        m = self.non_ui_manifest(screenshots_current=[{
+            "path": "shots/tiny.png", "bytes": len(tiny),
+            "sha256": hashlib.sha256(tiny).hexdigest()}])
+        errors = self.validate(m)
+        self.assertTrue(any("过小" in e for e in errors), errors)
+
+    def test_non_ui_stale_over_24h_rejected_even_if_max_age_48(self):
+        m = self.non_ui_manifest(data_asof=asof_str(25),
+                                 max_data_age_hours=48)
+        errors = self.validate(m)
+        self.assertTrue(any("24" in e or "过期" in e
+                            for e in errors), errors)
+
+    def test_non_ui_failed_tests_rejected(self):
+        m = self.non_ui_manifest(
+            tests={"passed": 39, "failed": 1, "timed_out": 0})
+        self.assertTrue(self.validate(m))
+
+    def test_unknown_delivery_type_rejected(self):
+        for bad in ("docs", "non-ui", "UI", "", 1, True, None):
+            m = self.non_ui_manifest(delivery_type=bad)
+            errors = self.validate(m)
+            self.assertTrue(any("delivery_type" in e
+                                for e in errors), bad)
+
+    def test_ui_explicit_same_page_viewport_passes(self):
+        m = self.manifest(delivery_type="ui", screenshots={
+            "before": {"path": "shots/before.png", "page": "usage",
+                       "viewport": "1600x900"},
+            "after": {"path": "shots/after.png", "page": "usage",
+                      "viewport": "1600x900"}})
+        self.assertEqual(self.validate(m), [])
+
+    def test_ui_missing_before_rejected(self):
+        m = self.manifest(delivery_type="ui", screenshots={
+            "after": {"path": "shots/after.png", "page": "usage",
+                      "viewport": "1600x900"}})
+        self.assertTrue(self.validate(m))
+        m = self.manifest(delivery_type="ui",
+                          screenshots_current=[{
+                              "path": "shots/current.png",
+                              "bytes": 2048,
+                              "sha256": self.current_sha}])
+        del m["screenshots"]
+        self.assertTrue(self.validate(m))
+
+    def test_ui_page_or_viewport_mismatch_rejected(self):
+        for field, other in (("page", "overview"),
+                             ("viewport", "390x844")):
+            after = {"path": "shots/after.png", "page": "usage",
+                     "viewport": "1600x900"}
+            after[field] = other
+            m = self.manifest(delivery_type="ui", screenshots={
+                "before": {"path": "shots/before.png",
+                           "page": "usage",
+                           "viewport": "1600x900"},
+                "after": after})
+            errors = self.validate(m)
+            self.assertTrue(any(field in e or "同页" in e
+                                or "视口" in e for e in errors),
+                            (field, errors))
+
+    def test_ui_explicit_without_page_viewport_rejected(self):
+        m = self.manifest(delivery_type="ui")
+        errors = self.validate(m)
+        self.assertTrue(any("page" in e or "viewport" in e
+                            or "同页" in e for e in errors), errors)
+
+    def test_legacy_no_delivery_type_still_passes(self):
+        self.assertEqual(self.validate(self.manifest()), [])
+
+    def test_screenshot_path_escape_rejected(self):
+        m = self.non_ui_manifest(screenshots_current=[{
+            "path": "../outside.png", "bytes": 2048,
+            "sha256": self.current_sha}])
+        errors = self.validate(m)
+        self.assertTrue(any("路径" in e for e in errors), errors)
+        m = self.manifest(screenshots={
+            "before": "/etc/hostname", "after": "shots/after.png"})
+        errors = self.validate(m)
+        self.assertTrue(any("路径" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
