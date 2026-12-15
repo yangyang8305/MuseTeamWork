@@ -1,0 +1,3 @@
+#!/bin/sh
+# 提交前仓库卫生门：暂存区有过程文件/生成物则拦截提交（主人2026-12-15令）
+exec python3 "$(git rev-parse --show-toplevel)/repo_hygiene_gate.py" --staged
