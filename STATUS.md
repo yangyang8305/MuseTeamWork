@@ -6333,3 +6333,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1690 test consolidation diag_bundle 批、#1691 docs delivery 三件回填候选、#1692 误放件 A 组五件重编码处置；worker-02 #1693 冒烟 cu 双路回写、#1694 test consolidation run_tests 批、#1695 版本漂移 B 组四对定真源核查。成员各持 3 件，验收交下一轮。
 - 遗留：#1690-#1695 验收、合入后全套复跑、写按钮令牌路线（模板 3 件清理、档案空字段）、docs/delivery 主机真源 diff 与定稿、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 00:49 轮（建造轮，收尾延长：验收1690-1697八件待审清零、docs与run_tests合并版合入、全套全绿、排满1698-1703）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19298、待审 2、open 4、总数 1695）；FAIL ⑤ critical usage-line:chovy:82 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.22/worker-01 0.19/worker-02 0.07 小时，1 小时内、低于 95% 停派线。交付清单审计：v320 未勾 #1690-#1695 验收、合入后全套复跑等，本轮接手，写 v321。
+- 验收并批准 8 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×8）：#1691 docs 三件回填候选（报告 5685B a423cdc1…，三件 20506/20958/29552B sha 与报告一致，总管合入 docs/delivery/）；#1693 冒烟 cu（1603B 0c2ccbc2…，四格一致 latest 指 cu）；轮内完成 #1695 B 组四对定真源（9457B f1ea405b…，四对均可判定）；#1690 diag_bundle 合并候选（6014B a42f65fb…，47 例/239 断言对账相等，唯一红为 901 期望集未同步 archive-trigger.json、原件已有，未合入）；#1692 A 组五件重编码（5701B 294a66e7…，双路读回解码 sha 逐件相等）；#1694 run_tests 合并候选（5294B 5a04a0da…，94 例/322 断言对账相等、变异 12 红恢复绿）；#1696 docs 三件更新至 1695（5043B a0cb81a8…，三件 20583/21022/29772B sha 核一致，总管合入 docs/delivery/ 覆盖 1691 版）；#1697 冒烟 cv（1603B fd61fa7d…，四格一致 latest 指 cv，报告标题误写 cu、正文 cv 口径正确）。
+- 候选合入仓库（总管亲手，编码纪律已读卡）：docs/delivery 三件以 #1696 版为准；tests/test_run_tests.py 以 #1694 合并版入库（112500B d592d142…，仓库布局 unittest 实跑退出 0），删对应 9 件原件，保留不在本批的 fixture_git_1003 与 toplevel_exit_996 两件。
+- 全套全绿（work/suite-20261216-0049.log，SUITE_EXIT=0，TMPDIR 仓库外，合入 docs 前树、含 00:29 合入件）：Python 2125/2125、node-verify 408/408、tests-stubs 1653/1654（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。run_tests 合并版合入后全套复跑交下一轮（本轮定向实跑退出 0）。
+- 冒烟 cv 源 62B d02d1ced…、cw 源 62B 73111535…先后双路放置，smoke_source_gate 均退出 0；cv 已由 #1697 回写完成。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1696 docs 更新、#1699 diag_bundle 期望集同步候选、#1700 写按钮令牌路线只读核查、#1701 收尾汇总草稿至 1697；worker-02 #1697 冒烟 cv、#1698 B 组四对处置、#1702 冒烟 cw、#1703 重复副本 33 组处置清单核查。轮末成员各持 3 件（01 #1699-#1701、02 #1698/#1702/#1703），验收交下一轮。
+- 遗留：#1698-#1703 验收、run_tests 合入后全套复跑、diag_bundle 合入、写按钮令牌路线、docs 定稿、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
