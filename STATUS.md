@@ -6382,3 +6382,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1727 console_review 按仓库真源重合并、#1728 汇总至 1723 与收尾汇总更新（另持并行路在途件以中转为准）；worker-02 #1729 冒烟 da、#1730 console_ws v3 按 403 口径改断言、#1731 重复副本余组处置（第 4/7/16 组与 alert 别名组总管已逐组判定，第 1 组定保留两件）。成员各持 3 件口径，验收交下一轮。
 - 遗留：#1727-#1731 验收、console_review/console_ws 合入待候选转绿、写按钮令牌须主人三选一（#1700 报告）、docs 定稿、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 02:29 轮（建造轮，收尾延长：验收1727-1735/1737九件、console_review合并版合入、全套全绿、排满1733/1736/1738-1741）
+- 轮初 round_check2 9/10（headSeq 19757、待审 7、claimed 3、总数 1735）；FAIL ⑤ critical usage-line:chovy:84 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.3/worker-01 0.27/worker-02 0.17 小时，1 小时内、低于 95% 停派线。/tmp/tunnel.py 与 askpass.sh 本轮缺失，已从仓库持久副本 cp 回 /tmp 后 A7A SSH 通。
+- 验收并批准 9 件（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×9）：#1727 console_review v2 候选（7017B 28260078…，候选 132844B 57ebb76d…）；#1728 汇总至 1723（3694B 9730e12e…）；#1729 冒烟 da（1655B 964bc047…，四格一致 latest 指 da）；#1730 console_ws v3（5505B 1949d5a0…，候选 38454B 055f3dd1…；总管仓库布局实跑 37/39 红 2 例：779 节缺省绑历史快照 server-trash-779.mjs 非现行 console/server.mjs，restore 无令牌回 200 非 401、DELETE 回 200 非 403，未合入，修复 #1733 在途）；#1731 重复余组处置（9187B 03a5e1aa…，中转实删 4 件）；#1734 剩余重复 6 组终局保留（8839B 815b0d14…，实删 0、member-protocol fleet 残件未动）；轮内并行路 #1732 review 仓库布局 70/70（6155B 8c08ef36…）、#1735 docs 终核（13957B e3334c43…）、#1737 review 最终合并件（3533B 900bca2b…）一并验收批准。
+- 候选合入仓库（总管亲手，编码纪律与 code-review 卡已读）：tests/test_console_review.mjs 以 #1727/#1737 版入库（132844B 57ebb76d…），总管仓库布局实跑 70/70，删原件 9 件。console_ws 未合入（见上红 2 例）。
+- 全套全绿（work/suite-20261216-0229.log，SUITE_EXIT=0，TMPDIR 仓库外，含 console_review 合入）：Python 2138/2138、node-verify 408/408、tests-stubs 1652/1653（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟 db 源总管双路放置：64B sha fc497644…，fleet-ws PUT 与中转 .b64 在位，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1733 console_ws 403 修复（并行路）、#1738 收尾汇总至 1737（并行路）、#1741 汇总至 1737（与 #1738 同题重复派，下轮验收对账只取一份）；worker-02 #1736 docs 修正落实（并行路）、#1739 冒烟 db、#1740 member-protocol fleet 残件处置（总管判定删残件、根目录保留件不动）。成员各持 3 件，验收交下一轮。
+- 遗留：#1733/#1736/#1738-#1741 验收、console_ws 合入待 #1733 转绿、docs 定稿待 #1736、写按钮令牌须主人三选一（#1700 报告）、重复 6 组保留判定、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
