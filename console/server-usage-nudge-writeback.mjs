@@ -468,12 +468,18 @@ function runUsageNudgeWriteback(deps) {
   let stateDirty = false;
   const members = Array.isArray(usage.members) ? usage.members : [];
   for (const task of data.tasks || []) {
-    if (!task || task.title !== USAGE_NUDGE_TITLE) continue;
-    if (task.status !== "done") continue;
+    if (!task || task.status !== "done") continue;
+    // 主人2026-12-15令：每完成一个任务回报一次用量。非催报任务只要
+    // 回报文本含「用量自报」标记同样写回台账，不再只认催报标题。
+    const isNudge = task.title === USAGE_NUDGE_TITLE;
+    if (!isNudge) {
+      const rt = typeof task.result === "string" ? task.result : "";
+      if (!rt.includes("用量自报")) continue;
+    }
     const member = task.assignee;
     const base = { taskId: task.id ?? null, member: member ?? null };
     const creator = task.createdBy ?? task.agent ?? task.creator ?? null;
-    if (creator !== null && creator !== CONSOLE_AGENT) {
+    if (isNudge && creator !== null && creator !== CONSOLE_AGENT) {
       results.push({ ...base, status: "skipped", skipped: "not-console", creator });
       continue;
     }
