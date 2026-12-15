@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Tokyo")
-STALE_HOURS = 24
+STALE_HOURS = 1
 
 _ASOF_RE = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?"

@@ -114,7 +114,7 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TZ = ZoneInfo("Asia/Tokyo")
-STALE_HOURS = 24
+STALE_HOURS = 1
 
 DEFAULT_BUS_URL = "http://100.126.115.63:8377"
 DEFAULT_CONSOLE_URL = "http://100.126.115.63:8380"

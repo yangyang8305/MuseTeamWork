@@ -5075,7 +5075,7 @@ async function runUsageAutoNudge(nowMs) {
         continue;
       }
       const cooldownMs = resetPassed
-        ? 6 * 60 * 60 * 1000 : USAGE_AUTO_NUDGE_COOLDOWN_MS;
+        ? USAGE_AUTO_NUDGE_COOLDOWN_MS : USAGE_AUTO_NUDGE_COOLDOWN_MS;
       const last = state.lastNudgedAt[member];
       if (last && Number.isFinite(Date.parse(last))
         && now - Date.parse(last) < cooldownMs) {
