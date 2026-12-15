@@ -6502,3 +6502,11 @@
 - 冒烟 dn 源总管双路放置：62B sha c63d380f…，smoke_source_gate 退出 0。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1812 冒烟 dn、#1813 汇总更新至 1809、#1817 fleet_ws mjs 余 6 件合并候选；worker-01 #1814 根 b64 第二批清单、#1815 交付文档更新候选至 1809，另持并行路 #1816。成员各持 3 件，验收交下一轮。
 - 遗留：#1812-#1817 验收、全套复跑转绿、delivery_gate 非 UI 合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+
+## 2026-12-16 06:49 轮（建造轮，收尾延长：验收1812-1818七件待审清零、全套被并行文件移走打断、排满1819-1823）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20842、待审 6、claimed 1、总数 1818）；FAIL ⑤ critical usage-line:chovy:87 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.64/worker-01 0.62/worker-02 0.54 小时，1 小时内。冒烟新鲜度 dh age 2.21 小时 pass（dn 已回写，见验收）。
+- 验收并批准 7 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x7）：#1812 冒烟 dn 四格一致（1603B 2f3b92e9…，总管 smoke_dual_check 20261216dn 复跑退出 0）；#1813 汇总至 1809（2311B 34dc535c…，summary 44905B 2fb781a3…）；#1814 根 b64 第二批清单（14928B f4ce3aaf…，40/303 件、可删 A/A' 7/40、manifest 42962B 4122c853…）；#1815 交付文档三件更新候选（6017B 03ac30ff…，并行路已合入仓库提交 de0ac2d）；#1816 console 碎片退役过时断言 25 项候选（11217B 2365e20d…，三候选 sha 与 node --check 3/3 总管复核，asof 误写 12-15 明说）；#1817 fleet 碎片仓库口径修复候选（3495B b16a7382…，三候选已入 tests/ 且 sha 与回报一致）；#1818 fleet_ws mjs 余 6 件合并候选（3676B 52ec6295…，候选 63501B f22456bf… node --check 过）。
+- 全套未跑完，不报绿：首跑进程被终止（work/suite-20261216-0649.log，1839 行）；重跑夹具预检失败退出 2（work/suite-20261216-0649b.log，server-v105.mjs 预检时被并行路移走、现已在位）。工作区有并行合入改动（tests/test_fleet_send.py、test_fleet_ws.py/.mjs），下轮复跑确认。
+- 冒烟 do 源总管双路放置：62B sha f5a81856…，smoke_source_gate 退出 0。/tmp/tunnel.py 一度被清，ensure_tunnel 已恢复 PASS。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1819 冒烟 do、#1820 汇总更新至 1818，另持无（1817 本轮验收）；worker-01 #1821 根 b64 第二批归档执行、#1822 delivery_gate 非 UI 合入判定、#1823 console 碎片 1816 仓库口径核对。成员各持 2-3 件，验收交下一轮。
+- 遗留：#1819-#1823 验收、全套复跑转绿、delivery_gate 非 UI 合入、根清理后续批次、碎片候选合入、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
