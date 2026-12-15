@@ -40,10 +40,12 @@ function bareDefaults(src) {
 
 // 该裸名是否有优先分支：console.html/server.mjs 须有
 // path.join(..., "console", "<同名>") 字面量且文件用 existsSync 选择；
-// core.mjs 须有 ghostbus-core-938.mjs 字面量且用 existsSync 选择。
+// core.mjs 须有版本化 ghostbus-core-<数字>.mjs 字面量且用 existsSync
+// 选择（原钉 938，2026-12-16 现行真源已演进到 976/core.mjs 同 sha，
+// 改认任意版本化名，防守卫把新真源误判为无优先分支）。
 function hasPriorityBranch(src, name) {
   if (!/existsSync\s*\(/.test(src)) return false;
-  if (name === "core.mjs") return src.includes("ghostbus-core-938.mjs");
+  if (name === "core.mjs") return /ghostbus-core-\d+\.mjs/.test(src);
   const esc = name.replace(".", "\\.");
   return new RegExp(
     `path\\.join\\([^)]*["']console["']\\s*,\\s*["']${esc}["']`).test(src)

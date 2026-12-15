@@ -14,8 +14,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// #949 缺省路径守卫：版本化真源优先（ghostbus-core-976.mjs 与现行
+// core.mjs 同 sha afe55549），仓库根裸名 core.mjs 仅作回落。
+const core976Path = path.join(HERE, "..", "ghostbus-core-976.mjs");
 const siblingCorePath = path.join(HERE, "..", "core.mjs");
-const CORE_SRC = process.env.TEST_CORE_SRC || siblingCorePath;
+const CORE_SRC = process.env.TEST_CORE_SRC
+  || (fs.existsSync(core976Path) ? core976Path : siblingCorePath);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "task938-"));
 fs.copyFileSync(path.resolve(CORE_SRC), path.join(tmp, "core-under-test.mjs"));
 const { GhostBus, MemoryStore } = await import(

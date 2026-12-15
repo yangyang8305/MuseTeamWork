@@ -6314,3 +6314,12 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill）：并行路已派 worker-01 #1678 core候选合入仓库、#1679 死数据整改第二批，worker-02 #1680 test consolidation、#1681 usage asof F14；本轮补派 worker-02 #1682 冒烟cs、worker-01 #1683 liveness_guard畸形修复候选（含 confirm_created_task naive时间核查）。成员各持 3 件，验收交下一轮。
 - 遗留：#1678-#1683 验收、全套复跑转绿（待 core 合入）、949/liveness/pause_guard/1677前端候选合入、写按钮实点令牌、docs/delivery 真源主机 diff、双重编码误放件清理、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 00:09 轮（建造轮，收尾延长：验收1678-1683六件待审清零、全套1红已修stubs复跑绿、排满1684-1689）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19191、待审 6、open 0、总数 1683）；FAIL ⑤ critical usage-line:chovy:81 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.55/worker-01 0.52/worker-02 0.40 小时，1 小时内、低于 95% 停派线。冒烟 cs 已完成 latest 指向 cs（round_check2 冒烟行仍报 cm age 1.695 小时 pass，cs 更新在其后）。交付清单审计：v318 未勾 #1678-#1683 验收等，本轮接手，写 v319。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×6）：#1678 core 合入件（5417B 00962527…，候选 afe55549 与现网逐字节一致、cancel 守卫 17/17，并行路已合入仓库提交 e216310）；#1679 死数据第二批（5317B 6293632b…，模板/档案/候选部署三项卡控制台写令牌如实报未伪造，1677 前端候选并行路已部署现网首页 530266B sha 0b73fe7f…、channelStale 6 处，总管本轮 A7A 本机 curl 复核一致）；#1680 test consolidation 计划（6083B d21bb76e…，共享区 tests 实查 241 件与 #1669 一致）；#1681 usage asof F14 核查（5085B 5373c4be…，五 hunk 齐、asof 15/15，仓库版 queueAudit 为 0 未合入）；#1682 冒烟 cs（1404B cad03adb…，四格一致 latest 指 cs）；#1683 liveness_guard 候选（3235B 2e93cc4c…，含 pause 修复叠加、19/19、基线 13 红、变异 4 红）。
+- 全套带 1 红（work/suite-20261216-0009.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2125/2125、node-verify 408/408、tests-stubs 1647/1649（1 跳过、1 红）、probe-console-live 10/10 PASS。红件 test_test_default_paths_guard_949：938 守卫测试缺省路径指向仓库根裸名 core.mjs 无优先分支（e216310 合入时带入）。总管当轮修：938 测试改版本化 ghostbus-core-976.mjs 优先（与现行 core.mjs 同 sha afe55549）、裸名仅回落；949 守卫原钉死 938 字面量已过时，改认任意 ghostbus-core-<数字>.mjs。两件单跑 20/20，tests-stubs 复跑全绿 1648/1649（跳 1、0 红，work/stubs-20261216-0009.log）。套件生成物三件已还原。
+- 冒烟 ct 源总管双路放置：69B sha d8d2575b…，fleet-ws PUT 读回核 sha 一致且 A7A 本机 fleet-workspace 在位，中转 .b64 在位；smoke_source_gate 的 fleet-ws GET 两次断连判 unknown 如实记录，执行成员先双路实取核 sha。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill；仓库现行版输入已放 task-1684-input/、task-1685-input/ 双路）：worker-01 #1684 fleet_send 三方合入候选、#1685 F14 写回合入候选、#1686 test consolidation fleet_file 批；worker-02 #1687 冒烟 ct、#1688 docs/delivery 真源 diff 核查、#1689 双重编码误放件清单核查。派活中途服务重启打断，查中转确认已建 5 件后只补派第 6 件，未重复。成员各持 3 件，验收交下一轮。
+- 遗留：#1684-#1689 验收、候选合入（fleet_send/F14/consolidation）、写按钮令牌路线（模板 3 件清理、档案空字段）、949/liveness/pause_guard 已并入 #1684、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
