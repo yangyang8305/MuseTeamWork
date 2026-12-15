@@ -6402,3 +6402,12 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：并行路 worker-01 #1745、worker-02 #1746 test consolidation 下一批；本轮 worker-02 #1747 冒烟 dc、#1748 docs 定稿前置复核、#1749 重复副本 7 组终局清单（worker-02 持 4 件含并行路，队列按上限 3 顺延）；worker-01 #1750 收尾汇总至 1744、#1751 交付门与 console_ws 合入后核查。验收交下一轮。
 - 遗留：#1745-#1751 验收、docs 定稿前置、重复 7 组处置、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 03:09 轮（建造轮，收尾延长：验收1745-1751七件待审清零、全套全绿、排满1752-1757）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19932、待审 7、open 0、总数 1751）；FAIL ⑤ critical usage-line:chovy:84 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.47/worker-01 0.44/worker-02 0.34 小时；派活守门 live worker-01 23% asof 02:44、worker-02 40% asof 02:50（总管看浏览器用量页强制刷新），低于 95% 停派线。
+- 验收并批准 7 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×7）：#1745 console_usage 合并候选 225040B fee83b89…（134 项对账、模拟布局 4pass/15fail/72cancelled 因历史夹具不在场、变异验红，未合入）；#1746 usage/fleet_misc 三候选（对账齐、红为预存、未合入）；#1747 冒烟 dc 四格一致 latest 指 dc；#1748 docs 前置复核（C3/C12 可关闭、版本改 sha 口径、C14/C15 主机项、cutoff 刷新、写令牌仍主人决定）；#1749 重复 7 组/16 件清单零删除；#1750 汇总至 1744；#1751 交付门核查（截图缺失干跑退出 1 门未过，如实报）。
+- 全套全绿（work/suite-20261216-0309.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2138/2138、node-verify 408/408、tests-stubs 1675/1676（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟 dd 源总管双路放置：64B sha 98d42a73…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1752 冒烟 dd、#1754 usage/fleet_misc 仓库布局核查、#1756 重复 7 组归档清单；worker-01 #1753 console_usage 夹具处置、#1755 docs C3/C12 关闭文本候选、#1757 交付门截图与清单补齐。成员各持 3 件，验收交下一轮。
+- 遗留：#1752-#1757 验收、console_usage/usage 合并合入待夹具与布局核查、docs 定稿、重复 7 组删除待归档后批准、写按钮令牌须主人三选一（#1700 报告）、交付门截图、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
