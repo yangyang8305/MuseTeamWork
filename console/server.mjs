@@ -3608,7 +3608,7 @@ function computeAlertsFromData(d, usage, nowMs) {
       if (!f.willHit80 && !f.willHit95) continue;
       const is95 = f.willHit95;
       const line = is95 ? fc.stopPct : fc.warnPct;
-      alerts.push({ level: is95 && f.hoursTo95 !== null && f.hoursTo95 <= 48 ? "critical" : "warning", kind: "usage-forecast",
+      alerts.push({ level: is95 && ((f.hoursTo95 !== null && f.hoursTo95 <= 48) || f.current >= 80) ? "critical" : "warning", kind: "usage-forecast",
         agent: f.member, forecastPct: f.forecast, ratePerHour: f.ratePerHour,
         hoursToReset: f.hoursToReset, reset: f.reset,
         title: `成员 ${f.member} 按当前增速，重置前用量预计到 ${f.forecast}%，将触 ${line}% 线`,
