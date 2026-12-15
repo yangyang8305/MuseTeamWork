@@ -6411,3 +6411,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1752 冒烟 dd、#1754 usage/fleet_misc 仓库布局核查、#1756 重复 7 组归档清单；worker-01 #1753 console_usage 夹具处置、#1755 docs C3/C12 关闭文本候选、#1757 交付门截图与清单补齐。成员各持 3 件，验收交下一轮。
 - 遗留：#1752-#1757 验收、console_usage/usage 合并合入待夹具与布局核查、docs 定稿、重复 7 组删除待归档后批准、写按钮令牌须主人三选一（#1700 报告）、交付门截图、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 03:29 轮（建造轮，收尾延长：验收1752/1754-1757五件、docs三件合入、全套全绿、排满1760-1762）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20011、待审 5、claimed 3、总数 1759）；FAIL ⑤ critical usage-line:chovy:85 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.32/worker-01 0.29/worker-02 0.19 小时，1 小时内；派活守门 live worker-01 24% asof 03:14、worker-02 41% asof 03:20（总管看浏览器用量页强制刷新），低于 95% 停派线。
+- 验收并批准 5 件（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×5）：#1752 冒烟 dd 四格一致 latest 指 dd（1603B a7b9785e…）；#1754 usage/fleet_misc 布局核查（3568B 5bbada5a…，三候选合并引入红 0、预存红逐项对账、变异验红）；#1755 docs C3/C12 关闭候选（6721B 63946bea…）；#1756 重复 7 组 14 件归档 archive-20261216 双路核 sha 零删除（4979B 99c7da4a…）；#1757 交付门 manifest 候选 618B、门干跑 exit1 仅缺改前/改后截图（9277B fd1bd345…）。#1753 仍 claimed worker-01；#1758 删除被 worker-02 安全检查阻断未删、#1759 worker-01 接手 claimed。
+- docs 三件合入仓库 docs/delivery（候选 sha 与 #1755 报告逐字一致，旧措辞 grep 0）：功能 27166B 3e61b778…、设计 28608B 0dd5efb2…、技术 37458B fe8daff9…；并行路提交 34e1d84/958e5ec/bf844b1（docs 合入、delivery_gate 候选测试 20/20 合入）。
+- 全套全绿（work/suite-20261216-0329.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2138/2138、node-verify 408/408、tests-stubs 1675/1676（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟 de 源总管双路放置：64B sha 161a96de…，smoke_source_gate 退出 0；误放 smoke-20261216de.txt.b64.b64 一件在共享区，待清理。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1760 冒烟 de、#1761 收尾汇总至 1757 与 docs 合入核查（另持 #1758 阻断件）；worker-01 #1762 delivery_gate 正本对照与时间绑定测试修复候选（另持 #1753/#1759）。成员各持 3 件，验收交下一轮。
+- 遗留：#1753/#1758-#1762 验收、console_usage/usage 合并合入、重复 7 组删除执行、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
