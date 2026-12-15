@@ -4152,7 +4152,7 @@ const AUTO_REASSIGN_RECENT_PROGRESS_EVENT_TYPES = new Set(["file.put", "message.
 // N 条事件；INQUIRY_EVENT_PAGES：分页次数上限（防中转一直回 truncated 空转）。
 const INQUIRY_EVENT_PAGE = 100;
 const INQUIRY_EVENT_MAX = 200;
-const INQUIRY_EVENT_PAGES = 8;
+const INQUIRY_EVENT_PAGES = 2; // 依据：每页100、总量上限200，最多翻2页，旧值8与PAGE×MAX不自洽（设定值实测#1461）
 // 任务 #449：租约到期自动改派常量与 lineage 计数。
 // LEASE_EXPIRY_WINDOW_MS：租约到期前 15 分钟进入改派窗口（到期后仍在
 // 窗口内：now >= expiry - window 含已过期情形）；窗口外的卡住改派产物
