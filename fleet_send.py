@@ -1132,8 +1132,8 @@ def run_topic_check(title, work_root, shared_names=None, recent=None,
 # 重派，靠人记、会漏。本层只动派发调用与超时处理：调用抛异常
 # （超时/响应丢失）时立即读中转任务表确认，不动用量、在岗、停派、
 # 查重四道守门与标题截断。
-CREATE_CONFIRM_WINDOW_S = 300  # 创建时间窗口：派发开始后 300 秒内建出的才算本次建出。
-CREATE_CONFIRM_SKEW_S = 60  # 时钟偏差容差：创建时间可比派发开始早 60 秒。
+CREATE_CONFIRM_WINDOW_S = 120  # 建任务确认窗：落地可见延迟实测中位0.82s、P99约6.1s（2026-12-15 #1498），120s为P99约20倍；再宽则真故障发现慢。
+CREATE_CONFIRM_SKEW_S = 60  # 时钟偏差容差：两端实测偏差约1s（2026-12-15 #1498），60倍余量覆盖NTP抖动；再大同题误认窗口过宽。
 # 任务 #579：读回确认失败后的重试间隔（与 #484 同法：睡几秒再
 # 重试一次，应对组网代理瞬断）。
 CREATE_CONFIRM_RETRY_DELAY_S = 5
