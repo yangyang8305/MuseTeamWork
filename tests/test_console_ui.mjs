@@ -1,3 +1,185 @@
+// test_console_ui.mjs — console UI 子模块合并候选（任务 #1805 纠正版，只出候选未合入）。
+// 总管消息 #2385 点名：console_theme / console_spacing / console_scrollbar 三模块合并。
+// 来源（原文件名作节名，断言/check/test 名原文保留，describe 闭包隔离）：
+//   tests/test_console_theme_light_373.mjs（10850B sha256 78095bb0db58d1da90e5b097d1f621e068f7bcc1f5c10ca26560593e048f8337）
+//   tests/test_console_spacing_scale_761.mjs（18817B sha256 9b916ee8730d23a2f451a7c8c578a11e6ca4a4269a4b4e83de4d1a9a7ce345cf）
+//   tests/test_console_scrollbar_870.mjs（5470B sha256 7857e33a960e6616c26739fb302e2a3fceab5d7fca01cd6a1acfac4bebc288cd）
+// 单体组：theme 框架节、spacing/scrollbar 脚本节（包裹单 test，process.exit 改 assert 明注）；
+// scrollbar 节原 argv 路径在 node --test 下不可用，改 CONSOLE_HTML env/缺省 ../console-v114.html。
+// 运行：node --test tests/test_console_ui.mjs
+import test, { describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs, { readFileSync } from "node:fs";
+import http from "node:http";
+import path, { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+describe("单体组", () => {
+
+describe("test_console_theme_light_373.mjs", () => {
+// test_console_theme_light_373.mjs — 桩测试（任务 #373，全站改浅色主题）。
+// 对 console-v31.html 做纯字符串样式断言，不联网、不起服务、不碰现网文件。
+// 规范：docs/ui-design.md 第二节令牌表（中转共享区，5959 字节，
+// sha256 98c8fdb7c0fec0bf776ca5be5395df21183c7cc9398702cc32a70988bff63575）。
+// 1）:root 令牌逐项等于新规范值（浅色「雾蓝灰」B）；旧变量名保留为同值别名。
+// 2）状态色一律浅色调底加深同色文字：告警条、徽标、pill、评审按钮、KPI 数字；
+//    用量页突增警告条（.alert.warning）为 warn 浅底 rgba(168,127,53,.13)。
+// 3）外壳（顶栏、左侧导航）底 #fcfdfe；硬编码深色值清零，全走令牌。
+// 4）图表线条与进度条颜色随令牌走。
+// 5）只换颜色：行数与布局结构不变（与 v30 基线逐行 diff 只有颜色行）。
+// 运行：node --test tests/test_console_theme_light_373.mjs
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HTML = fs.readFileSync(path.join(HERE, "..", "console-v31.html"), "utf8");
+const BASE = fs.readFileSync(path.join(HERE, "..", "console-v30-baseline.html"), "utf8");
+
+const style = HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+const root = style.match(/:root\s*\{([^}]*)\}/)[1];
+const noComment = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/<!--[\s\S]*?-->/g, "");
+const rule = (sel) => {
+  const m = style.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}", "s"));
+  assert.ok(m, `缺少样式规则 ${sel}`);
+  return m[1];
+};
+const token = (name) => {
+  const m = root.match(new RegExp("--" + name + "\\s*:\\s*([^;]+);"));
+  assert.ok(m, `:root 缺少 --${name}`);
+  return m[1].trim();
+};
+
+// ---- 1) :root 令牌值与新规范第二节一致 ----
+test("#373 :root 令牌逐项等于新规范值（浅色雾蓝灰）", () => {
+  const expected = {
+    "bg": "#f3f5f7", "surface-1": "#ffffff", "surface-2": "#eef1f5",
+    "surface-3": "#ffffff", "border": "#dbe1e9",
+    "text-1": "#242b34", "text-2": "#5f6d7e", "text-3": "#8b96a5",
+    "accent": "#3f6188", "ok": "#3e7a5f", "ok-bg": "rgba(62,122,95,.12)",
+    "ok-text": "#2f6b4f", "warn": "#a87f35", "warn-bg": "rgba(168,127,53,.13)",
+    "warn-text": "#8a6420", "bad": "#ac4b3e", "bad-bg": "rgba(172,75,62,.11)",
+    "bad-text": "#9c4234", "shell": "#fcfdfe",
+  };
+  for (const [k, v] of Object.entries(expected)) assert.equal(token(k), v, `--${k} 应为 ${v}`);
+  assert.ok(/color-scheme\s*:\s*light/.test(root), ":root 应写 color-scheme:light");
+  assert.ok(/--maxw\s*:\s*1560px/.test(root), "--maxw 仍为 1560px（规范第三节，不动）");
+  assert.ok(!/color-scheme\s*:\s*dark/.test(noComment(HTML)), "全站不应再有 color-scheme:dark");
+});
+
+test("#373 旧变量名保留为同值别名", () => {
+  const alias = {
+    "panel": "#ffffff", "panel2": "#eef1f5", "line": "#dbe1e9",
+    "text": "#242b34", "muted": "#5f6d7e", "violet": "#3f6188",
+    "green": "#3e7a5f", "amber": "#a87f35", "red": "#ac4b3e",
+  };
+  for (const [k, v] of Object.entries(alias)) assert.equal(token(k), v, `--${k} 别名应为 ${v}`);
+});
+
+// ---- 2) 状态色：浅色调底 + 深同色文字 ----
+test("#373 用量突增警告条为 warn 浅底加深同色文字", () => {
+  const w = rule(".alert.warning");
+  assert.ok(/background\s*:\s*var\(--warn-bg\)/.test(w), ".alert.warning 背景应为 var(--warn-bg)");
+  assert.ok(/border\s*:\s*1px solid rgba\(168,127,53,.35\)/.test(w), ".alert.warning 边框应为 warn 色弱化");
+  assert.ok(/\.alert\.warning \.lvl\s*\{\s*color\s*:\s*var\(--warn-text\)/.test(style), "警告标题应为 warn 深同色文字");
+  assert.ok(/\.alert\.critical \.lvl\s*\{\s*color\s*:\s*var\(--bad-text\)/.test(style), "严重标题应为 bad 深同色文字");
+  const c = rule(".alert.critical");
+  assert.ok(/background\s*:\s*var\(--bad-bg\)/.test(c), ".alert.critical 背景应为 var(--bad-bg)");
+  assert.ok(/border\s*:\s*1px solid rgba\(172,75,62,.35\)/.test(c), ".alert.critical 边框应为 bad 色弱化");
+  const spikeFn = HTML.match(/function usageSpikeHtml\([\s\S]*?\n\}/);
+  assert.ok(spikeFn, "缺少 usageSpikeHtml 函数");
+  assert.ok(spikeFn[0].includes("alert warning"), "用量突增渲染应走 .alert.warning（即 warn 浅底条）");
+});
+
+test("#373 徽标与 pill 一律浅底加深同色文字", () => {
+  const bdg = rule(".tab .bdg");
+  assert.ok(/background\s*:\s*var\(--warn-bg\)/.test(bdg), "导航角标背景应为 warn 浅底");
+  assert.ok(/color\s*:\s*var\(--warn-text\)/.test(bdg), "导航角标文字应为 warn 深同色");
+  const pill = style.match(/\.pill\.green\s*\{([^}]*)\} \.pill\.amber\s*\{([^}]*)\} \.pill\.red\s*\{([^}]*)\}/);
+  assert.ok(pill, "缺少三色 pill 规则");
+  assert.ok(/background\s*:\s*var\(--ok-bg\)/.test(pill[1]) && /color\s*:\s*var\(--ok-text\)/.test(pill[1]), "pill.green 应为 ok 浅底加深同色");
+  assert.ok(/background\s*:\s*var\(--warn-bg\)/.test(pill[2]) && /color\s*:\s*var\(--warn-text\)/.test(pill[2]), "pill.amber 应为 warn 浅底加深同色");
+  assert.ok(/background\s*:\s*var\(--bad-bg\)/.test(pill[3]) && /color\s*:\s*var\(--bad-text\)/.test(pill[3]), "pill.red 应为 bad 浅底加深同色");
+  const urg = rule(".badge-urgent");
+  assert.ok(/background\s*:\s*var\(--bad-bg\)/.test(urg) && /color\s*:\s*var\(--bad-text\)/.test(urg), "紧急徽标应为 bad 浅底加深同色");
+  assert.ok(/background\s*:\s*var\(--ok-bg\)/.test(rule(".rbtn.ok")) && /color\s*:\s*var\(--ok-text\)/.test(rule(".rbtn.ok")), "过审按钮应为 ok 浅底加深同色");
+  assert.ok(/background\s*:\s*var\(--bad-bg\)/.test(rule(".rbtn.no")) && /color\s*:\s*var\(--bad-text\)/.test(rule(".rbtn.no")), "驳回按钮应为 bad 浅底加深同色");
+  assert.ok(/\.ev\.urgent\s*\{[^}]*background\s*:\s*var\(--bad-bg\)/.test(style), "紧急消息行应为 bad 浅底");
+});
+
+test("#373 KPI 数字与报错文字用深同色", () => {
+  assert.ok(/\.kpi\.warn \.num\s*\{\s*color\s*:\s*var\(--warn-text\)/.test(style), "KPI warn 数字应走 warn-text");
+  assert.ok(/\.kpi\.bad \.num\s*\{\s*color\s*:\s*var\(--bad-text\)/.test(style), "KPI bad 数字应走 bad-text");
+  assert.ok(/\.kpi\.good \.num\s*\{\s*color\s*:\s*var\(--ok-text\)/.test(style), "KPI good 数字应走 ok-text");
+  for (const sel of ["#ws-upload-msg.err", ".report-msg.err", ".ar-msg.err"]) {
+    assert.ok(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{[^}]*color\\s*:\\s*var\\(--bad-text\\)").test(style),
+      `${sel} 应为 bad-text 色文字`);
+  }
+});
+
+// ---- 3) 外壳与硬编码深色清零 ----
+test("#373 外壳顶栏与导航底为 #fcfdfe", () => {
+  const header = rule("header");
+  assert.ok(/background\s*:\s*var\(--shell\)/.test(header), "顶栏背景应为 var(--shell)");
+  const nav = rule("nav.tabs");
+  assert.ok(/background\s*:\s*var\(--shell\)/.test(nav), "导航栏背景应为 var(--shell)");
+  assert.ok(/--shell\s*:\s*#fcfdfe/.test(root), "--shell 应为 #fcfdfe（规范第二节）");
+});
+
+test("#373 旧深色值全站清零（去注释后）", () => {
+  const old = ["#0c0c15", "#14141f", "#1c1c2a", "#262638", "#eceaf4", "#a5a1bd",
+    "#6d6a86", "#7c6cf0", "#43b581", "#d9a441", "#e05d6f",
+    "rgba(255,255,255,.08)", "rgba(12,12,21", "rgba(224,93,111", "rgba(217,164,65",
+    "rgba(67,181,129", "color-scheme:dark"];
+  for (const h of old) assert.ok(!noComment(HTML).includes(h), `旧深色值不应残留：${h}`);
+  // 唯一允许的 #fff 是主按钮强调色底上的白字（规范第四节）；其余白字不得出现。
+  const whites = [...noComment(HTML).matchAll(/#fff\b/g)].length;
+  assert.equal(whites, 1, "只允许一处 #fff（.fbtn.on 主按钮白字）");
+  assert.ok(/\.fbtn\.on\s*\{[^}]*color\s*:\s*#fff/.test(style), "唯一的 #fff 应在 .fbtn.on（主按钮强调色底白字）");
+});
+
+// ---- 4) 图表与进度条随令牌走 ----
+test("#373 图表线条与进度条颜色随令牌走", () => {
+  assert.ok(/CHART_COLORS = \{ 'worker-01': '#3f6188', 'worker-02': '#3e7a5f' \}/.test(HTML),
+    "图表主线色应为 accent/ok");
+  assert.ok(/CHART_FALLBACK = \['#a87f35', '#ac4b3e', '#3f6188'\]/.test(HTML),
+    "图表备用线色只许用令牌色（warn/bad/accent）");
+  assert.ok(/ctx\.fillStyle = '#5f6d7e'/.test(HTML), "图表文字应随 --text-2");
+  assert.ok(/ctx\.strokeStyle = '#dbe1e9'/.test(HTML), "图表网格线应随 --border");
+  assert.ok(/ctx\.fillStyle = '#242b34'/.test(HTML), "图例文字应随 --text-1");
+  assert.ok(/\.bar i\s*\{[^}]*background\s*:\s*var\(--accent\)/.test(style), "进度条填充应随强调色");
+  assert.ok(/\.bar\s*\{[^}]*background\s*:\s*var\(--surface-2\)/.test(style), "进度条轨道应为 surface-2");
+  assert.ok(/\$\('dot'\)\.style\.background = '#3e7a5f'/.test(HTML), "在线指示点应随 --ok");
+  assert.ok(/\$\('dot'\)\.style\.background = '#ac4b3e'/.test(HTML), "断开指示点应随 --bad");
+});
+
+// ---- 5) 只换颜色：结构不变 ----
+test("#373 不动布局结构：与 v30 基线同行数、关键结构规则仍在", () => {
+  assert.equal(HTML.split("\n").length, BASE.split("\n").length, "行数应与 v30 基线相同");
+  assert.ok(/--maxw\s*:\s*1560px/.test(style), "限宽 1560px 不变");
+  assert.ok(/header\s*\{[^}]*height\s*:\s*56px/.test(style), "顶部栏 56px 不变");
+  assert.ok(/flex\s*:\s*0 0 232px/.test(style), "左侧导航 232px 不变");
+  assert.ok(/\.tab\.on\s*\{[^}]*border-left-color\s*:\s*var\(--accent\)/.test(style),
+    "桌面选中标签左侧强调色仍走 --accent");
+  assert.ok(/id="usage-spike"[^>]*>/.test(HTML) && !/id="usage-spike"[^>]*max-height/.test(HTML),
+    "#usage-spike 仍无定高（#371 成果保留）");
+  assert.ok(/\.task \.ttl \.t\s*\{[^}]*-webkit-line-clamp\s*:\s*2/.test(style), "任务标题两行截断仍在（#368）");
+  assert.ok(/@media \(min-width:1200px\)\{\s*\.kpis\s*\{\s*grid-template-columns:repeat\(4,1fr\)/.test(style),
+    "KPI 宽屏 4 列仍在（#369）");
+  // 逐行 diff：变化的行只含颜色相关改动（令牌值、色值、color-scheme、注释里的 #373 标记）。
+  const a = HTML.split("\n"), b = BASE.split("\n");
+  const changed = [];
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed.push(i + 1);
+  assert.ok(changed.length > 0 && changed.length <= 40, `变化行数应在合理范围，实际 ${changed.length} 行：${changed.join(",")}`);
+  for (const ln of changed) {
+    const line = a[ln - 1];
+    assert.ok(/color|background|border|fillStyle|strokeStyle|CHART|#373|rgba?\(|#[0-9a-f]{6}/i.test(line),
+      `第 ${ln} 行变化应只涉及颜色：${line.slice(0, 120)}`);
+  }
+});
+});
+
+describe("test_console_spacing_scale_761.mjs", () => {
+test("test_console_spacing_scale_761.mjs 脚本节", async () => {
 /**
  * test_console_spacing_scale_761.mjs — #761 全站间距刻度统一。
  *
@@ -30,12 +212,6 @@
  * 退出码：0 = 全部通过（渲染项无浏览器时记 SKIP）；1 = 有检查失败；
  *   2 = 找不到页面文件或基线文件。
  */
-import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import http from "node:http";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCALE = new Set([0, 8, 12, 16, 24]);
@@ -75,7 +251,7 @@ const basePath = firstExisting([
 ].filter(Boolean));
 if (!uiPath || !basePath) {
   console.error("找不到页面文件或基线文件：ui=" + uiPath + " base=" + basePath);
-  process.exit(2);
+  assert.fail('page or baseline file not found'); // #1805 harness: was process.exit(2)
 }
 const html = readMaybeB64(uiPath);
 const baseline = readMaybeB64(basePath);
@@ -393,4 +569,110 @@ for (const [name, fn] of tests) {
   }
 }
 console.log(`\n${tests.length - failed - skipped}/${tests.length} 通过，${skipped} 项跳过`);
-if (failed) process.exit(1);
+assert.equal(failed, 0, 'script section failures'); // #1805 harness: was process.exit(1)
+});
+});
+
+describe("test_console_scrollbar_870.mjs", () => {
+test("test_console_scrollbar_870.mjs 脚本节", async () => {
+// 任务 #870：滚动条样式与主色调一致。
+// 用法：node tests/test_console_scrollbar_870.mjs [console.html 路径]
+// 缺省测交付目录的 ../console.html；传 v113 基线路径可做对照（应至少 3 项失败）。
+
+const here = dirname(fileURLToPath(import.meta.url));
+const target = process.env.CONSOLE_HTML || join(here, "..", "console-v114.html"); // #1805 harness: was process.argv[2]
+const html = readFileSync(target, "utf8");
+const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
+const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+const rules = new Map();
+for (const m of cssNoComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  const sel = m[1].trim().replace(/\s+/g, " ");
+  if (!sel) continue;
+  rules.set(sel, ((rules.get(sel) || "") + ";" + m[2].trim()));
+}
+const rule = sel => rules.get(sel) || "";
+const decl = (sel, prop) => {
+  const m = rule(sel).match(new RegExp("(?:^|;)\\s*" + prop + "\\s*:\\s*([^;]+)"));
+  return m ? m[1].trim() : null;
+};
+
+let pass = 0, fail = 0;
+function check(name, ok) {
+  if (ok) { pass++; console.log("ok - " + name); }
+  else { fail++; console.log("FAIL - " + name); }
+}
+
+// Firefox 等价规则：全站细滚动条 + 滑块/轨道同色口径
+check("Firefox：* scrollbar-width 为 thin", decl("*", "scrollbar-width") === "thin");
+check("Firefox：* scrollbar-color 为 var(--text-3) transparent",
+  decl("*", "scrollbar-color") === "var(--text-3) transparent");
+
+// WebKit 伪元素齐全：尺寸/轨道/滑块/悬停/拐角
+check("WebKit：*::-webkit-scrollbar 宽高均为 8px（细滚动条）",
+  decl("*::-webkit-scrollbar", "width") === "8px" &&
+  decl("*::-webkit-scrollbar", "height") === "8px");
+check("WebKit：轨道透明", decl("*::-webkit-scrollbar-track", "background") === "transparent");
+check("WebKit：滑块用已有雾蓝灰令牌 var(--text-3)",
+  decl("*::-webkit-scrollbar-thumb", "background") === "var(--text-3)");
+check("WebKit：滑块圆角 + 透明边框收细（padding-box 裁剪）",
+  decl("*::-webkit-scrollbar-thumb", "border-radius") === "999px" &&
+  decl("*::-webkit-scrollbar-thumb", "border") === "2px solid transparent" &&
+  decl("*::-webkit-scrollbar-thumb", "background-clip") === "padding-box");
+check("WebKit：滑块悬停加深一档 var(--text-2)",
+  decl("*::-webkit-scrollbar-thumb:hover", "background") === "var(--text-2)" &&
+  decl("*::-webkit-scrollbar-thumb:hover", "background-clip") === "padding-box");
+check("WebKit：拐角透明", decl("*::-webkit-scrollbar-corner", "background") === "transparent");
+
+// 全站覆盖：实际存在的 overflow:auto 容器都在，靠 * 统一规则覆盖，无专属滚动条规则
+const CONTAINERS = [".nav-list", ".content", ".table-scroll", "pre.plain",
+  ".ws-trash-list", ".drawer-body", ".board-column", ".cmdk-list"];
+check("盘点容器均存在且为 overflow auto（纵/横）",
+  CONTAINERS.every(s => /overflow(-[xy])?\s*:\s*auto/.test(rule(s))));
+check("无容器专属 ::-webkit-scrollbar 规则（统一走 *）",
+  [...rules.keys()].filter(s => s.includes("::-webkit-scrollbar"))
+    .every(s => s.startsWith("*::")));
+check("scrollbar 声明只出现在统一集合与既有 thin 声明内",
+  [...rules.entries()].every(([sel, body]) => {
+    if (!/scrollbar/.test(body)) return true;
+    if (sel === "*" || sel.startsWith("*::")) return true;
+    // 基线既有：.table-scroll / 移动端 .nav-list / .board-column 的 scrollbar-width:thin
+    return /(?:^|;)\s*scrollbar-width\s*:\s*thin\s*(;|$)/.test(body) &&
+      !/scrollbar-color|::-webkit-scrollbar/.test(sel + body);
+  }));
+
+// 颜色只用已有令牌、无新色值、令牌未改
+check("滚动条颜色只用已有令牌（--text-3/--text-2/transparent，无十六进制）",
+  ["*", "*::-webkit-scrollbar-track", "*::-webkit-scrollbar-thumb",
+   "*::-webkit-scrollbar-thumb:hover", "*::-webkit-scrollbar-corner"]
+    .every(s => !/#[0-9a-fA-F]{3,8}\b/.test(rule(s))));
+const BASE_HEX = new Set(["#f3f5f7", "#ffffff", "#eef1f5", "#fcfdfe", "#dbe1e9", "#242b34",
+  "#5f6d7e", "#8b96a5", "#3f6188", "#3e7a5f", "#2f6b4f", "#a87f35", "#8a6420", "#ac4b3e",
+  "#9c4234", "#000", "#fff", "#222", "#ccc"]);
+const hexes = new Set([...cssNoComments.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map(m => m[0].toLowerCase()));
+check("无新配色：CSS 十六进制色值均为基线已有", [...hexes].every(h => BASE_HEX.has(h)));
+check("令牌本身未改（--text-2/--text-3/--surface-2）",
+  css.includes("--text-2:#5f6d7e") && css.includes("--text-3:#8b96a5") &&
+  css.includes("--surface-2:#eef1f5"));
+
+// 布局口径不变：不预留 gutter、页面高度口径不变
+check("不加 scrollbar-gutter（不常驻预留槽宽，保布局尺寸）",
+  !/scrollbar-gutter/.test(cssNoComments));
+check("页面高度口径不变（html,body 100% / .app-shell 100dvh）",
+  decl("html,body", "height") === "100%" &&
+  (rule(".app-shell").includes("height:100vh") && rule(".app-shell").includes("height:100dvh")));
+
+// 内联 JS 可编译
+let jsOk = true, jsCount = 0;
+for (const m of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
+  if (!m[1].trim()) continue;
+  jsCount++;
+  try { new vm.Script(m[1]); } catch { jsOk = false; }
+}
+check(`内联 JS 可编译（${jsCount} 段）`, jsOk && jsCount > 0);
+
+console.log(`\n${pass} 通过 / ${fail} 失败`);
+assert.equal(fail, 0, 'script section failures'); // #1805 harness: was process.exit(fail ? 1 : 0)
+});
+});
+});
