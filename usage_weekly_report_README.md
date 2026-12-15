@@ -5,7 +5,7 @@
 | 文件 | 说明 |
 | --- | --- |
 | `usage_weekly_report.py` | 周报脚本：读台账、组装邮件正文、去重 |
-| `tests/test_usage_weekly_report.py` | 测试 14 项（标准库 unittest，无网络、不发邮件） |
+| `tests/test_usage.py` | usage 模块测试共 68 项，其中周报节 14 项（标准库 unittest，无网络、不发邮件） |
 | `usage_weekly_report_README.md` | 本说明 |
 
 ## 它做什么
@@ -76,8 +76,7 @@ python3 usage_weekly_report.py --mark-sent [WEEK] [--file usage.json]
 ## 测试
 
 ```sh
-python3 tests/test_usage_weekly_report.py
-# 或：python3 -m unittest tests.test_usage_weekly_report -v
+python3 -m unittest tests.test_usage -v
 ```
 
 14 项全过，覆盖：正文数字与台账一致（用 2026-12-05 真实台账数字：
@@ -89,7 +88,7 @@ chovy 93%、worker-01 68%、worker-02 81%）、较上周变化、
 ## 验收复跑（总管）
 
 ```sh
-python3 tests/test_usage_weekly_report.py   # 14 项全过
+python3 -m unittest tests.test_usage   # 68 项全过，周报节 14 项
 python3 usage_weekly_report.py --dry-run --file <假台账 usage.json>
 # 正文数字与假台账一致，>= 70% 的成员行带提醒标记
 ```

@@ -6448,3 +6448,14 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1778 console_usage v5 修剩余 2 红、#1780 汇总更新至 1776、#1782 delivery_gate 候选与正本逐行 diff；worker-02 持 #1777 usage 仓库布局修复，补派 #1779 冒烟 dh、#1781 fleet_misc 仓库布局复跑。成员各持 3 件，验收交下一轮。
 - 遗留：#1777-#1782 验收、console_usage/usage/fleet_misc 合并合入、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 04:49 轮（建造轮，收尾延长：验收1777/1779-1783六件、usage/fleet_misc合入、全套全绿、排满1784-1789）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20300、待审 4、claimed 2、总数 1782）；FAIL ⑤ critical usage-line:chovy:85 与 usage-forecast:chovy:100（属实，总管自身用量）。用量台账 chovy 86% asof 04:42、worker-01 26% asof 04:43、worker-02 42% asof 04:49（总管看浏览器用量页强制刷新），成员低于 95% 停派线。交付清单审计：v328 未勾 console_usage/usage 合并、交付门截图、写令牌三选一、收尾汇总，本轮接手，写 v329。
+- 验收并批准 6 件（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×6）：#1777 usage 仓库布局修复（报告 5817B 81841191…+addendum 3326B dbea9a48…，仓库 py68 OK/mjs41/41）；#1779 冒烟 dh 四格一致 latest 指 dh（1603B 1cb4aaa1…，smoke_dual_check 复跑退出 0）；#1780 汇总至 1776（报告 6274B f784ec59…、summary 17545B dd9af60d…）；#1781 fleet_misc 复跑无红（4701B 63d971cf…，候选 22236B 2234fae9… Ran17 OK）；#1782 delivery_gate 核查（8219B 6c11ba19…，纠正其未合入结论：仓库 delivery_gate.py 8722B c4ab3ed9… 与候选逐字一致、提交 bf844b1、20/20，截图缺口仍在）；轮内 #1783 usage.mjs 补齐 asof 五项（4247B 9b8b54ee…、候选 43000B b6389791…，仓库 46/46）。
+- #1778 console_usage v5 评审驳回（review 200 rejected）：报告 6305B 0e0fd48d…、候选 241678B 9e0e36d8…，仓库真源复跑 134 项 pass88/fail1/skipped45，唯一红「边界：恰好 +15 点触发」actual0 expected1；现行 console/server.mjs GROWTH_POINTS=20（2026-12-15 审计降噪），旧 15 点规格已变，CDP 红已消。派 #1788 v6 按 20 点规格修复。
+- 合入仓库（总管亲手，编码纪律与 code-review 已读卡、preflight 双过）：tests/test_usage.py（44715B 7248c24c…，68 项）、tests/test_fleet_misc.py（22236B 2234fae9…，17 项）、tests/test_usage.mjs（43000B b6389791…，46 项）；删被合并原件 13 件（usage py 6、fleet 2、usage mjs 5），usage_weekly_report_README 与写回模块注释引用同步。方法/用例数对齐：py 68=68（stale_over_24h 改名 stale_over_1h）、fleet 17=17、mjs 46=15+10+10+10+1。
+- 全套全绿（work/suite-20261216-0449.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2158/2158、node-verify 408/408、tests-stubs 1675/1676（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。usage.mjs 合入后 tests-stubs 腿复跑 1675/1676（1 跳过、0 红，work/suite-20261216-0449-stubs2.log，STUBS_EXIT=0），总数不变。
+- 冒烟 di 源总管双路放置：62B sha 7d5b6774…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1783 补齐五项（轮内完成验收）、#1784 冒烟 di、#1785 汇总更新至 1782、#1789 docs 三件合入事实更新；worker-01 #1786 交付门截图证据、#1787 仓库根过程文件清理清单、#1788 console_usage v6。成员各持 3 件，验收交下一轮。
+- 遗留：#1784-#1789 验收、console_usage 合入、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。

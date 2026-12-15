@@ -10,7 +10,7 @@
 // 任务 #803 解析容差：parseReset 接受“重置”前缀（“时间”可选）与月名式
 // 24 小时制；parseReportAsof 无标记时回落 completedAt；解析失败不记
 // processed，下个节拍重试。其余逻辑不动（#717 asof 校验、stale-asof
-// 跳过、history 追加）。详见 tests/test_usage_writeback_parse_tolerance.mjs。
+// 跳过、history 追加）。详见 tests/test_usage.mjs。
 //
 // 背景：#687/#688 的用量自报完成回报只发了消息，总管须手工把数字写进
 // usage.json（23:15/23:19Z 完成回报，23:52Z 台账仍是旧值 15%/13%，总管
