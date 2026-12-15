@@ -547,3 +547,12 @@
 2. **pause_guard 重试 sleep 2 秒×1 次（第81/82项）：保留**。量：dispatch-log 826 条中 outcome created 817、timeout_confirmed 5、not_created 3、confirm_failed 1，读失败是低频事件；/api/state 正常响应为秒级内。谁读：派活前停派守门，读失败重试一次后跳过并 warning，不阻塞派发。定错一倍：sleep 4 秒每次瞬断派发多等 2 秒，无收益证据；sleep 1 秒瞬断未恢复概率升，守门跳过率升。区间 1–4 秒，2 秒居中保留；重试次数 1 次与低失败率匹配，加次数收益递减。
 3. **CREATE_CONFIRM_RETRY_DELAY_S=5 秒（第96项）：保留**。量：826 条派发中 confirm_attempts 非空仅 9 条（1.1%），confirm_failed 1 条；建任务落地延迟中位 0.82 秒（#1498）。谁读：建任务读回确认失败后等 5 秒重试一次，防重复派。定错一倍：10 秒失败路径多等 5 秒，发生率 1% 代价可忽略但也无收益；2.5 秒仍为落地延迟 3 倍，瞬断恢复把握降。区间 3–10 秒，5 秒保留。
 4. **BODY_FALLBACK_MIN_LEN=1024（第14项）：保留**。量：本地记录字符串长度 p50=9、p90=32、p99=844、p99.9=1493、max=2186，≥1024 占 186/32373（0.57%），≥512 占 2.7%。谁读：archive 脚本无已知正文字段时，最长字符串≥1024 才认作可归档本体。定错一倍：512 误认面扩大约 5 倍（2.7% 的长元数据会被当本体外置）；2048 接近 max 2186，真本体几乎全漏认。区间 768–1536，1024 居中保留。
+
+## 主机真源类未查清实测（2026-12-15 17:45 JST，A7A 实查）
+
+样本：A7A `systemctl list-timers/show`、`ls /etc/systemd/system`、用户单元目录实查。
+
+1. **browser-sync.service After=network.target（第195项）：保留**。量：browser-sync.timer 每 10 分钟触发（OnCalendar *:00/10），service 为 oneshot，同步失败下一轮 10 分钟自愈；开机首跑即使网络未就绪，代价至多一轮同步延迟。谁读：systemd 启动次序。定错：改 network-online.target 开机可能多等网络就绪判定，收益只覆盖首跑；现值风险被 10 分钟周期兜底。区间：network.target 与 network-online.target 均可，周期自愈下保留现值。
+2. **fleet-selfcheck 周期/Type/ExecStart（第204/205/213项）：候选已部署，判定保留**。真源：用户单元 `~/.config/systemd/user/fleet-selfcheck.timer` OnCalendar 每日 00:00 UTC，service Type=oneshot，ExecStart 为 selfcheck_generators.py all --skip-probe（带 out-dir/deps/history/run-summary 路径）。量：自检产物日粒度（归档/冷却/历史），每日一跑与数据变化速度匹配。定错一倍：12 小时生成成本翻倍无新信息；48 小时归档判定延迟一天。区间 12–48 小时，24 小时居中保留。--skip-probe 保留：probe 有独立冒烟链路，自检不重复打现网。
+3. **systemd drop-in（第206项）：真源已查清，保留现状**。A7A 仅 3 个 drop-in 目录：fleet-console.service.d、ghostbus.service.d（maxfiles.conf，配额 20000 已对齐）、fleet-ws.service.d（鉴权配置，不打印内容）。无未知覆盖改间隔/用户；覆盖项与审计结论一致。定错：删 drop-in 则配额回落代码默认，与现网 20000 口径脱节。判定：保留，新增 drop-in 须同步登记审计。
+4. **crontab 真源（第214项）：无用户 crontab，判定关闭**。A7A 无 crontab 命令、/etc/cron.d 仅系统自带 e2scrub_all/sysstat；舰队周期任务全走 systemd timer（browser-sync 10 分、fleet-browser-status 2 分、fleet-trash-cleanup 每日 03:30 UTC、ghostbus-backup 每日 00:00 UTC、fleet-selfcheck 每日 00:00 UTC）。无未知周期任务。判定：此项关闭，周期真源以 systemd timer 为准。
