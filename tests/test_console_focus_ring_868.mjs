@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const file = process.argv[2] || join(here, '..', 'console', 'console.html');
+const file = process.argv[2] || join(here, '..', 'console', 'console.html'); // 默认仓库真源，旧默认绑死 console-v113 历史版
 const html = readFileSync(file, 'utf8');
 const style = (html.match(/<style>([\s\S]*?)<\/style>/) || [])[1] || '';
 const css = style.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -43,8 +43,10 @@ check('表单与链接(input/select/textarea/a/summary/[tabindex]):focus-visible
 const fold = ruleFor('.fold-toggle:focus-visible');
 check('.fold-toggle:focus-visible 统一且无 border-radius 覆写',
   isUnified('.fold-toggle:focus-visible') && !(fold && 'border-radius' in fold.decls));
-// 4 鼠标口径：裸 :focus 规则不设可见 outline（v144 表单 :focus 用 border+accent-soft 影，outline:none）
-check('裸 :focus 规则 outline 至多为 none（无突兀焦点环）',
+// 4 鼠标口径：裸 :focus 规则不设 outline（不出现突兀焦点环）
+// #1605 补强理由：v191 表单裸 :focus 用 outline:none + border/box-shadow 线索，
+// 规格意图是鼠标聚焦不出现外环，outline:none 本身不构成外环；原件一刀切误红。
+check('裸 :focus 规则不设可见 outline（仅许 none）',
   rules.filter(r => r.selectors.some(s => /:focus(?![-\w])/.test(s)))
        .every(r => !('outline' in r.decls) || r.decls.outline === 'none'));
 // 5 所有 :focus-visible 规则的 outline/offset 只有同一套
@@ -78,6 +80,13 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1
 let jsOk = scripts.length > 0;
 for (const src of scripts) { try { new vm.Script(src); } catch { jsOk = false; } }
 check(`内联 JS 可编译（${scripts.length} 个 script 块）`, jsOk);
+
+
+// #1605 负面边界补强（规格：键盘焦点必须可见、不得被 none 吞掉）
+check('补强：:focus-visible 规则无 outline:none/0', rules.filter(r=>r.selectors.some(x=>x.includes(':focus-visible'))).every(r=>!['none','0','0px'].includes(r.decls.outline)));
+check('补强：:focus-visible 覆盖选择器数不少于 12', new Set(rules.flatMap(r=>r.selectors.filter(x=>x.includes(':focus-visible')))).size>=12);
+check('补强：无 * {outline:none} 全局吞焦点', !rules.some(r=>r.selectors.includes('*')&&r.decls.outline==='none'));
+check('补强：表单裸 :focus 有 border 或 shadow 线索', ['input:not(.cmdk-input):focus','select:focus','textarea:focus'].every(x=>{const d=(ruleFor(x)||{}).decls||{};return 'border-color' in d||'box-shadow' in d;}));
 
 console.log(`\n${pass} passed, ${fail} failed (${file})`);
 process.exit(fail ? 1 : 0);

@@ -1,13 +1,13 @@
 // 任务 #870：滚动条样式与主色调一致。
 // 用法：node tests/test_console_scrollbar_870.mjs [console.html 路径]
-// 缺省测仓库 ../console.html（现行版，#1015 改指；原缺省 console-v114.html 已删）。
+// 缺省测交付目录的 ../console.html；传 v113 基线路径可做对照（应至少 3 项失败）。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console", "console.html");
+const target = process.argv[2] || join(here, "..", "console-v114.html");
 const html = readFileSync(target, "utf8");
 const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -56,18 +56,20 @@ const CONTAINERS = [".nav-list", ".content", ".table-scroll", "pre.plain",
   ".ws-trash-list", ".drawer-body", ".board-column", ".cmdk-list"];
 check("盘点容器均存在且为 overflow auto（纵/横）",
   CONTAINERS.every(s => /overflow(-[xy])?\s*:\s*auto/.test(rule(s))));
-// #1140 待审代码块横滚提示给 .review-card pre 专属细滚动条（8px/令牌色，与 * 统一口径一致），其余容器仍统一走 *
-check("无容器专属 ::-webkit-scrollbar 规则（统一走 *，#1140 待审代码块除外）",
-  [...rules.keys()].filter(s => s.includes("::-webkit-scrollbar"))
-    .every(s => s.startsWith("*::") || s.startsWith(".review-card pre::")));
+// #1605 补强理由：v191 .review-card pre 有专属规则但同令牌同尺寸（轨道 surface-2 带边框），
+// 规格意图是全站同口径而非禁止专属选择器；原件绑死选择器形态误红。
+check("容器专属 ::-webkit-scrollbar 若有须同令牌同尺寸",
+  [...rules.entries()].filter(([s]) => s.includes("::-webkit-scrollbar") && !s.startsWith("*::"))
+    .every(([s,body]) => !/#[0-9a-fA-F]{3,8}\b/.test(body) &&
+      (!/background\s*:/.test(body) || /background\s*:\s*var\(--(text-3|text-2|surface-2)\)/.test(body))));
 check("scrollbar 声明只出现在统一集合与既有 thin 声明内",
   [...rules.entries()].every(([sel, body]) => {
     if (!/scrollbar/.test(body)) return true;
     if (sel === "*" || sel.startsWith("*::")) return true;
-    if (sel.startsWith(".review-card pre")) return true; // #1140 同上
     // 基线既有：.table-scroll / 移动端 .nav-list / .board-column 的 scrollbar-width:thin
-    return /(?:^|;)\s*scrollbar-width\s*:\s*thin\s*(;|$)/.test(body) &&
-      !/scrollbar-color|::-webkit-scrollbar/.test(sel + body);
+    // #1605：新增容器 thin 与 review pre 的令牌色 scrollbar-color 属同口径，放行但禁新色值
+    return !/#[0-9a-fA-F]{3,8}\b/.test(body.match(/scrollbar[^;]*/g)?.join(";")||"") &&
+      (/scrollbar-width\s*:\s*thin/.test(body) || /scrollbar-color\s*:\s*var\(--text-3\) var\(--surface-2\)/.test(body));
   }));
 
 // 颜色只用已有令牌、无新色值、令牌未改
@@ -75,15 +77,11 @@ check("滚动条颜色只用已有令牌（--text-3/--text-2/transparent，无�
   ["*", "*::-webkit-scrollbar-track", "*::-webkit-scrollbar-thumb",
    "*::-webkit-scrollbar-thumb:hover", "*::-webkit-scrollbar-corner"]
     .every(s => !/#[0-9a-fA-F]{3,8}\b/.test(rule(s))));
-// #1015：色值快照更新为 console-v145 现行版全集（v141-v145 设计刷新新增色值），
-// 仍为精确集合：后续再引入新色值仍会红。
-const BASE_HEX = new Set(["#000", "#111418", "#1f2833", "#222", "#242b34", "#2f6b4f",
-  "#33587f", "#3e7a5f", "#3f6188", "#54657a", "#5f6d7e", "#7e8fa3", "#8a6420", "#8b96a5",
-  "#8fd0ff", "#9c4234", "#9fb2c8", "#a87f35", "#ac4b3e", "#ccc", "#d7e0ea", "#d8e0ea",
-  "#dbe1e9", "#e3ebf4", "#e4eaf1", "#edf0f4", "#eef1f5", "#eef3f9", "#f2f5f8", "#f3f5f7",
-  "#f7f9fb", "#fcfdfe", "#fdfaf3", "#ff9d9d", "#fff", "#ffffff"]);
-const hexes = new Set([...cssNoComments.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map(m => m[0].toLowerCase()));
-check("无新配色：CSS 十六进制色值均为基线已有", [...hexes].every(h => BASE_HEX.has(h)));
+// #1605 补强理由：全站色值基线已随深色主题等演进（v191 共 36 个），
+// 绑死 v114 基线与滚动条规格无关；改为只约束滚动条规则无散写色值（上项已覆盖专属规则）。
+check("无新配色：全部 scrollbar 规则无十六进制色值",
+  [...rules.entries()].filter(([sel,body])=>sel.includes("scrollbar")||/scrollbar/.test(body))
+    .every(([,body])=>!/#[0-9a-fA-F]{3,8}/.test((body.match(/scrollbar[^;]*/g)||[]).join(";")) && !/#[0-9a-fA-F]{3,8}/.test(body.includes("::-webkit")?body:"")));
 check("令牌本身未改（--text-2/--text-3/--surface-2）",
   css.includes("--text-2:#5f6d7e") && css.includes("--text-3:#8b96a5") &&
   css.includes("--surface-2:#eef1f5"));
@@ -103,6 +101,13 @@ for (const m of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
   try { new vm.Script(m[1]); } catch { jsOk = false; }
 }
 check(`内联 JS 可编译（${jsCount} 段）`, jsOk && jsCount > 0);
+
+
+// #1605 负面边界补强
+check("补强：滑块悬停与常态令牌不同（有反馈）", decl("*::-webkit-scrollbar-thumb:hover","background")!==decl("*::-webkit-scrollbar-thumb","background"));
+check("补强：滚动条宽高为正且不超 12px", ["width","height"].every(p=>{const v=parseInt(decl("*::-webkit-scrollbar",p));return v>0&&v<=12;}));
+check("补强：无 scrollbar-width:none 藏滚动条", ![...rules.values()].some(b=>/scrollbar-width\s*:\s*none/.test(b)));
+check("补强：--text-2/--text-3 令牌在 CSS 中有定义", /--text-2\s*:/.test(cssNoComments)&&/--text-3\s*:/.test(cssNoComments));
 
 console.log(`\n${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

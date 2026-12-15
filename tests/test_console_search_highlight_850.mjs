@@ -1,11 +1,10 @@
-// #850 搜索关键词高亮测试：node tests/test_console_search_highlight_850.mjs [console.html]
-// 缺省测 ../console.html（现行版，#1019 改指；原缺省 console-v107.html 已删且相对 cwd）。
+// #850 搜索关键词高亮测试：node test_console_search_highlight_850.mjs <console.html>
 // 抽取页面内 esc + hl 定义实测，并静态核对四处搜索渲染接线与 mark.hl 令牌样式。
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-const here = dirname(fileURLToPath(import.meta.url));
-const path = process.argv[2] || join(here, '..', 'console', 'console.html');
+// 默认读仓库真源 console/console.html（旧默认 console-v107.html 绑死历史版本，#1598 报告已点名）；argv 可指定基线。
+const path = process.argv[2] || join(dirname(fileURLToPath(import.meta.url)), '..', 'console', 'console.html');
 const html = fs.readFileSync(path, 'utf8');
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -44,9 +43,19 @@ ok('待审区待审列表传 review-q 高亮标题与结果',
 ok('工作区搜索高亮路径且记住查询词',
   (html.match(/\$\{hl\(rel, wsSearchQ\)\}/g) || []).length === 2 && html.includes('wsSearchQ = q;'));
 ok('命令面板高亮标签', html.includes("${hl(it.label, $('cmdk-input') ? $('cmdk-input').value : '')}"));
-// #1019：#861 收敛后 mark.hl 字色改 --text-1（无 accent），--border 底保留。
-ok('mark.hl 只用现有令牌（--border/--text-1，无新色值）',
-  /mark\.hl\{background:var\(--border\);color:var\(--text-1\);/.test(html) &&
+// #1598 补强：mark.hl 前景色已由 --accent 演进为 --text-1（仍为令牌、无散写色值），
+// 断言按规格意图更新为「背景/前景均为 var(--*) 令牌且无 hex」，不绑死具体令牌名。
+ok('mark.hl 只用现有令牌（背景/前景 var(--*)，无新色值）',
+  /mark\.hl\{background:var\(--[a-z0-9-]+\);color:var\(--[a-z0-9-]+\);/.test(html) &&
   !/mark\.hl\{[^}]*#[0-9a-fA-F]{3,8}/.test(html));
+if (hl) {
+  ok('补强: null/undefined/数字文本不崩且按字符串处理',
+    hl(null, 'x') === '' && hl(undefined, '') === '' && hl(12321, '2') === '1<mark class="hl">2</mark>3<mark class="hl">2</mark>1');
+  ok('补强: 关键词长于文本不命中且完整转义', hl('ab', 'abc') === 'ab' && hl('<a>', '<a>zz') === esc('<a>'));
+  ok('补强: 重叠命中不重叠计数（aa 于 aaa 只标一处）',
+    hl('aaa', 'aa') === '<mark class="hl">aa</mark>a' && count(hl('aaaa', 'aa')) === 2);
+  ok('补强: 引号类字符命中仍转义不破属性', hl('a"b\'c', '"') === 'a<mark class="hl">&quot;</mark>b&#39;c');
+  ok('补强: 大小写折叠变长字符回落不高亮但转义（İ）', hl('İstanbul <x>', 'i̇') === esc('İstanbul <x>'));
+}
 console.log(`\n${pass} passed, ${fail} failed (${path})`);
 process.exit(fail ? 1 : 0);

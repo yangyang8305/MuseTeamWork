@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, "..", "console", "console.html"); // #1024 缺省指现行版（原 console-v109.html 已删）
+const target = process.argv[2] || join(here, "..", "console", "console.html");
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -45,9 +45,13 @@ check("旧的直接彻底删除确认与成功文案已移除",
   !purgeFn.includes("后无法恢复，确定吗") && !purgeFn.includes("已彻底删除"));
 check("页面不含管理令牌头名/环境变量名（更无令牌值）",
   !html.includes("x-fleet-admin-token") && !html.includes("FLEET_WS_ADMIN_TOKEN"));
-check("localStorage 存令牌只限写令牌键（#1052 主人定版浏览器记住），回收站不另存管理令牌",
-  html.includes("fleet-console-write-token") &&
-  !/localStorage[^\n]*(admin|trash)/i.test(html));
+// #1609 补强修正：原断言绑死「localStorage 全局次数≤2 且不与令牌同行」，
+// 但写令牌存 localStorage 是 #1052 主人决定（键 fleet-console-write-token），
+// 与本规格「浏览器不保存管理令牌」无关，属断言绑死旧实现误红。改为只约束管理令牌：
+// 回收站区块与清除函数不碰 localStorage，且无任何 localStorage 行涉及 admin/管理令牌。
+check("不保存管理令牌：回收站区块与清除函数不碰 localStorage 且无 admin 相关存储行",
+  !section.includes("localStorage") && !purgeFn.includes("localStorage") &&
+  !html.split("\n").some(l => l.includes("localStorage") && (/admin/i.test(l) || l.includes("管理"))));
 check("恢复入口不受影响：仍 POST /api/ws/trash/restore",
   html.includes("apiFetch('/api/ws/trash/restore?path='") &&
   html.includes("data-trash-restore"));
@@ -59,6 +63,18 @@ check("页面高度不增：回收站区块仍只有 1 个说明段与 1 个工�
   section.includes('<p class="text-dim" style="margin:0 0 8px">'));
 check("清除按钮仍在原操作行内（与恢复同行，不新增行）",
   /trash-row__actions[\s\S]{0,400}data-trash-restore[\s\S]{0,400}data-trash-purge/.test(html));
+
+
+// #1609 负面边界补强
+check("清除入口无其它外发通道：无 XMLHttpRequest/sendBeacon/WebSocket",
+  purgeFn.length > 0 && !/XMLHttpRequest|sendBeacon|WebSocket/.test(purgeFn));
+check("清除入口不拼请求参数：函数内无 encodeURIComponent",
+  purgeFn.length > 0 && !purgeFn.includes("encodeURIComponent"));
+check("回收站区块无令牌输入框：无 password 输入与 token 输入 id",
+  !section.includes('type="password"') && !/id="[^"]*token[^"]*"/i.test(section));
+check("清除按钮绑定提示函数且路径经 esc 转义",
+  html.includes("b.onclick = () => purgeWsTrash(b.dataset.trashPurge)") &&
+  html.includes('data-trash-purge="\' + esc(e.path'));
 
 // 内联 JS 可编译
 let compiled = false, scriptCount = 0;

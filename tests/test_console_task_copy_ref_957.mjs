@@ -71,5 +71,31 @@ check('回退文本框 min-width:0 可收缩', /\.copy-ref-text\{[^}]*min-width:
 check('copy-ref CSS 无散写十六进制色值', !/\.copy-ref[^{]*\{[^}]*#[0-9a-fA-F]{3,8}/.test(html));
 check('提示色用现有语义令牌 --ok-ink', /\.copy-ref-msg\{[^}]*color:var\(--ok-ink\)/.test(html));
 
+
+// #1609 负面边界补强
+check('assignee 缺失不打印 undefined/null（回退 claimedBy 或空）', taskCopyRefText
+  ? !/undefined|null/.test(taskCopyRefText({ id: 7, title: 'x', status: 'queued', claimedBy: 'worker-01' }))
+    && taskCopyRefText({ id: 7, title: 'x', status: 'queued', claimedBy: 'worker-01' }) === '#7 x（queued，worker-01）'
+    && !/undefined|null/.test(taskCopyRefText({ id: 8, title: 'y', status: 'queued' })) : false);
+check('空标题与 id=0 不崩且格式稳定', taskCopyRefText
+  ? taskCopyRefText({ id: 0, title: '', status: 'done', assignee: 'chovy' }) === '#0 （done，chovy）' : false);
+{
+  // writeText 同步抛错（非 rejected promise）也须回退
+  const e2 = makeEnv({ writeText: () => { throw new Error('sync denied'); } });
+  if (e2.fn) await e2.fn(task);
+  check('剪贴板同步抛错回退：文本框显示且值逐字',
+    e2.els['task-copy-ref-text'].hidden === false && e2.els['task-copy-ref-text'].value === expectText);
+}
+{
+  // 提示/回退元素缺失时成功与失败路径都不抛
+  const mk = clipboard => (mCopy && mText)
+    ? new Function('$', 'navigator', mText[0] + '\n' + mCopy[0] + '; return copyTaskRef;')(() => null, { clipboard })
+    : null;
+  let threw = false;
+  try { const f1 = mk({ writeText: async () => {} }); if (f1) await f1(task); } catch { threw = true; }
+  try { const f2 = mk({ writeText: async () => { throw new Error('x'); } }); if (f2) await f2(task); } catch { threw = true; }
+  check('提示/回退元素缺失时不抛错', !threw && !!(mCopy && mText));
+}
+
 console.log(`target=${target} pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);
