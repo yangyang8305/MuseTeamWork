@@ -6353,3 +6353,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1704/#1707/#1708（轮内完成验收）、#1710 watch2批、#1712 alert批、#1713 audit批；worker-02 #1705/#1706（轮内完成验收）、#1709 probe批、#1711 ghostbus_core批、#1714 latency批。轮末成员各持 3 件，验收交下一轮。
 - 遗留：#1709-#1714 验收、合入后全套复跑转绿、写按钮令牌须主人三选一（自点/下发令牌一次/主机改数据文件，#1700 报告）、docs 定稿、重复副本31组处置、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 01:29 轮（建造轮，收尾延长：验收1709-1714六件待审清零、六组合并版合入、全套全绿、排满1715-1720）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19502、待审 2、open 4、总数 1714）；FAIL ⑤ critical usage-line:chovy:83 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.32/worker-01 0.30/worker-02 0.18 小时，1 小时内、低于 95% 停派线。冒烟 cm age 2.927 小时 pass（cx 已完成 latest 指 cx，本地口径仍 cm）。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×6）：#1709 probe批（报告5894B 5554e7f8…，候选26949B e063190b…，33例/123断言对账，仓库真源实跑退出0）；#1710 watch2批（6710B 79115bca…，候选28966B 7c0d17bb…，20例/37断言/30check）；#1711 ghostbus_core批（5648B 860d94be…，候选21893B 91048570…，28例/62断言，仓库真源 node 实跑28/28；报告所报1249版红1例为 env 指定新 core 时原件已有红，默认路径全绿）；#1712 alert批（5574B 9dfd339e…，候选22064B 322b3b6e…，26例/69断言）；#1713 audit批（6946B 2f1883ba…，候选14693B 09dc3159…，26例/69断言，仓库真源无skip）；#1714 latency批（6675B f52ff52e…，候选30744B 51aac291…，35例/112断言）。
+- 候选合入仓库（总管亲手，编码纪律已读卡）：tests/test_probe.py、test_watch2.py（覆盖）、test_ghostbus_core.mjs（覆盖）、test_alert.py、test_audit.py、test_latency.py 入库，删原件13件（probe3、watch2的853/862、ghostbus的927/938、alert2、audit2、latency2）。合入定向实跑：alert+watch2 46例OK、probe退出0、audit+latency 61例OK、ghostbus_core 28/28。
+- 全套全绿（work/suite-20261216-0129.log，SUITE_EXIT=0，TMPDIR 仓库外，含 probe/watch2/alert 合入、audit/latency/ghostbus 合入在全套后定向实跑）：Python 2120/2120、node-verify 408/408、tests-stubs 1653/1654（1跳过、0红）、probe-console-live 10/10 PASS。上轮 stubs CDP 五红与超时确认消除。套件生成物三件已还原。audit/latency/ghostbus 合入后全套复跑交下一轮。
+- 冒烟 cy 源总管双路放置：62B sha 9caad2c7…，fleet-ws PUT 与中转 .b64 在位，smoke_source_gate 退出0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1715 put_retry批、#1716 console_review批、#1717 docs三件更新至1714；worker-02 #1718 冒烟cy、#1719 console_ws批、#1720 汇总至1714与重复副本31组处置清单。成员各持3件（1720 queued 待领），验收交下一轮。
+- 遗留：#1715-#1720 验收、合入后全套复跑、写按钮令牌须主人三选一（#1700 报告）、docs 定稿、重复副本31组处置（#1720 清单后逐组批）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。

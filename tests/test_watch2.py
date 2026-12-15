@@ -1,25 +1,49 @@
 #!/usr/bin/env python3
-"""watch2.py 单体测试（任务 #354）。
+"""tests/test_watch2.py - watch2 模块合并测试（任务 #1710）。
 
-覆盖：read_secret 三级优先级、auto_claim 的 MAX_HELD=3 上限、
-心跳调用路径、无任务时不领取。全部用假 MCP，不联网、不碰真中转。
+按 #1680 test consolidation 合并计划第一批三件组：共享区 tests/ 中
+watch2 相关 3 件（test_watch2.py /
+test_watch2_single_instance_853.py /
+test_watch2_heartbeat_lock_862.py）合并为一个模块文件候选，
+只出候选、不删原件、不合入。原文件名作节名保追溯；测试类名、
+方法名、断言与脚本型 check 项原文不变。
 
-运行方式（从仓库根，即 work-354 目录）：
-    python3 -m unittest discover -s tests -v
-或直接：
-    python3 tests/test_watch2.py
+同名辅助隔离：853/862 两件脚本型套件各有一个顶层 _run，
+合并后按节后缀改名为 _run_853 / _run_862，函数体逐字保留；
+两包装类的子进程调用加 WATCH2_MERGED_SUITE 环境变量选节
+（原件靠各自文件名区分），断言行不变。直接以脚本方式运行
+本文件且带 WATCH2_MERGED_SUITE=853/862 时跑对应脚本套件
+（可再带 watch2.py 路径参数，口径同原件）；无该变量时跑
+unittest 全套。
 
-注意：import watch2 时模块会立即读 BUS_KEY/BUS_TOKEN（环境变量或
-文件），所以本文件在 import 之前先注入假凭证；BUS_AGENT 也一样。
+分组（编码纪律卡第十二章单体/结合/系统）：
+- 单体组：read_secret 三级优先级、auto_claim 上限与容错
+  （假 MCP，不联网）。
+- 结合组：心跳调用路径与 main 事件路径（假 MCP）、#862
+  心跳锁状态字段与拒绝计数（子进程 + 临时锁文件）。
+- 系统组：#853 单实例 flock 去重（子进程、kill -9 释放、
+  第二实例 main 静默退出），真实进程/文件锁行为。
+
+检查项对账：合并前 3 件共 20 例（18+1+1，853/862 为脚本
+套件包装例）、断言调用 37 处（33+2+2）、脚本 check 项
+30 项（14+16，AST 静态计数）；合并后同数（报告附实测）。
+
+运行：python3 -m unittest discover -s tests -v
+（watch2.py 须在仓库根；import 前注入假凭证，口径同原件。）
 """
+import importlib.util
+import io
+import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-# 把 tests/ 的父目录（仓库根）加入 sys.path，再 import watch2。
-# 不硬编码绝对路径，这样测试在任何检出位置都能跑。
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault("BUS_AGENT", "worker-02")
@@ -28,6 +52,8 @@ os.environ.setdefault("BUS_TOKEN", "test-token")
 
 import watch2  # noqa: E402
 
+
+# main 节辅助（原 test_watch2.py）
 
 def _task(task_id, assignee="worker-02", status="queued", claimed_by=None):
     t = {"id": task_id, "assignee": assignee, "status": status}
@@ -73,6 +99,16 @@ class FakeMCP:
     def heartbeat_calls(self):
         return [a for n, a in self.calls if n == "bus_heartbeat"]
 
+
+# =====================================================================
+# 单体组（unit）：假 MCP，不联网。
+# =====================================================================
+
+
+# ---------------------------------------------------------------------
+# 节：test_watch2.py（判定部分）
+# read_secret 三级优先级、auto_claim MAX_HELD 上限与容错。
+# ---------------------------------------------------------------------
 
 class ReadSecretTests(unittest.TestCase):
     def setUp(self):
@@ -208,6 +244,15 @@ class AutoClaimTests(unittest.TestCase):
         self.assertEqual(claimed, [61, 63])
         self.assertEqual(fake.claimed_ids, [61, 63])
 
+# =====================================================================
+# 结合组（integration）：心跳/main 接缝与锁状态字段。
+# =====================================================================
+
+
+# ---------------------------------------------------------------------
+# 节：test_watch2.py（心跳与 main 部分）
+# 心跳调用路径、心跳失败不打断、事件文件与无 agent 返回码。
+# ---------------------------------------------------------------------
 
 class HeartbeatAndMainTests(unittest.TestCase):
     def setUp(self):
@@ -271,6 +316,339 @@ class HeartbeatAndMainTests(unittest.TestCase):
         with mock.patch.object(watch2, "AGENT", ""):
             self.assertEqual(watch2.main(), 2)
 
+# ---------------------------------------------------------------------
+# 节：test_watch2_heartbeat_lock_862.py
+# #862 心跳 lockPid/lockRejected 字段、拒绝计数跨进程累积、损坏计数容错；脚本套件 _run_862 + 包装例。
+# ---------------------------------------------------------------------
+
+def _run_862():
+    global passed, failed
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    PATH = os.path.abspath(sys.argv[1] if len(sys.argv) > 1
+                           else os.path.join(HERE, "..", "watch2.py"))
+    os.environ["BUS_KEY"] = "dummy-key-862"
+    os.environ["BUS_TOKEN"] = "dummy-token-862"
+    os.environ["BUS_AGENT"] = "worker-test"
+
+    spec = importlib.util.spec_from_file_location("watch2_under_test", PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    passed = failed = 0
+
+
+    def check(name, cond, extra=""):
+        global passed, failed
+        if cond:
+            passed += 1
+            print("PASS", name)
+        else:
+            failed += 1
+            print("FAIL", name, (":: " + str(extra)) if extra else "")
+
+
+    tmp = tempfile.mkdtemp(prefix="watch2-862-")
+    lock = os.path.join(tmp, "watch2.lock")
+    mod.LOCK_FILE = lock
+    acquire = getattr(mod, "acquire_single_instance_lock", None)
+    send_heartbeat = getattr(mod, "send_heartbeat", None)
+    lock_status = getattr(mod, "lock_status", None)
+
+    beats = []
+    mod.mcp_call = lambda name, args, timeout=20: (
+        beats.append((name, dict(args))), {"ok": True})[1]
+
+    # 1) no lock information at all: fields unknown/null, no error
+    status = lock_status(lock) if lock_status else None
+    check("no lock info -> lockPid/lockRejected unknown, no error",
+          status == {"lockPid": None, "lockRejected": None}, status)
+    ok = send_heartbeat() if send_heartbeat else None
+    check("heartbeat without lock info sends null fields, no error",
+          ok is True and beats and beats[-1][0] == "bus_heartbeat"
+          and beats[-1][1].get("lockPid") is None
+          and beats[-1][1].get("lockRejected") is None,
+          beats[-1] if beats else None)
+
+    # 2) holder heartbeat carries both numeric fields
+    fd1 = acquire(lock) if acquire else None
+    check("first instance acquires lock", fd1 is not None)
+    beats.clear()
+    ok = send_heartbeat() if send_heartbeat else None
+    args = beats[-1][1] if beats else {}
+    check("heartbeat carries lockPid (holder pid, numeric)",
+          ok is True and args.get("lockPid") == os.getpid(), args)
+    check("heartbeat carries lockRejected (numeric, starts 0)",
+          args.get("lockRejected") == 0
+          and isinstance(args.get("lockRejected"), int), args)
+
+    # 3) second instance refused -> counter increments by one, heartbeat sees it
+    fd2 = acquire(lock) if acquire else "missing"
+    check("second instance refused while first holds lock", fd2 is None, fd2)
+    beats.clear()
+    if send_heartbeat:
+        send_heartbeat()
+    args = beats[-1][1] if beats else {}
+    check("rejected second instance increments lockRejected to 1",
+          args.get("lockRejected") == 1, args)
+    fd2b = acquire(lock) if acquire else "missing"
+    status = lock_status(lock) if lock_status else {}
+    check("another rejection increments lockRejected to 2",
+          fd2b is None and status.get("lockRejected") == 2, status)
+
+    # 4) counter accumulates across processes: a child second instance is
+    #    refused and bumps the same counter file; the parent then reads 3.
+    child_code = (
+        "import importlib.util, os\n"
+        "os.environ['BUS_KEY']='x'; os.environ['BUS_TOKEN']='y'\n"
+        "os.environ['BUS_AGENT']='worker-test'\n"
+        "spec = importlib.util.spec_from_file_location('w', %r)\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "fd = m.acquire_single_instance_lock(%r)\n"
+        "print('locked' if fd is not None else 'refused', flush=True)\n"
+        % (PATH, lock)
+    )
+    out = subprocess.run([sys.executable, "-c", child_code],
+                         capture_output=True, text=True, timeout=30)
+    status = lock_status(lock) if lock_status else {}
+    check("counter accumulates across processes (child rejection -> 3)",
+          out.stdout.strip() == "refused"
+          and status.get("lockRejected") == 3,
+          (out.stdout, out.stderr, status))
+
+    # 5) counter survives holder exit: release, re-acquire, count unchanged
+    if fd1 is not None:
+        os.close(fd1)
+        mod._lock_fd = None
+    fd3 = acquire(lock) if acquire else None
+    status = lock_status(lock) if lock_status else {}
+    check("counter persists across holder restart",
+          fd3 is not None and status.get("lockRejected") == 3
+          and status.get("lockPid") == os.getpid(), status)
+
+    # 6) heartbeat exception (e.g. old relay rejecting new fields) is
+    #    swallowed: send_heartbeat reports False, main loop keeps watching.
+    def boom(name, args, timeout=20):
+        raise RuntimeError("relay exploded")
+
+    mod.mcp_call = boom
+    ok = send_heartbeat() if send_heartbeat else "missing"
+    check("heartbeat exception swallowed, returns False", ok is False, ok)
+
+    mod.SEQ_FILE = os.path.join(tmp, "seq.txt")
+    mod.EVENT_FILE = os.path.join(tmp, "last-event.json")
+    with open(mod.SEQ_FILE, "w") as f:
+        f.write("7")
+    mod.http_get = lambda url, timeout: {"headSeq": 8, "events": [{"seq": 8}]}
+    if hasattr(mod, "auto_claim"):
+        mod.auto_claim = lambda: []
+    # main() re-acquires in-process and would be refused by fd3; release it
+    # first so main() is the holder, with the heartbeat still exploding.
+    if fd3 is not None:
+        os.close(fd3)
+        mod._lock_fd = None
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc = mod.main()
+    check("main() survives heartbeat failure, event path exits 10",
+          rc == 10 and os.path.exists(mod.EVENT_FILE), (rc, err.getvalue()))
+
+    # 7) corrupt counter / lock contents: unknown or 0, never an error
+    bad_lock = os.path.join(tmp, "bad.lock")
+    with open(bad_lock, "w") as f:
+        f.write("not-a-pid\n")
+    with open(bad_lock + ".rejected", "w") as f:
+        f.write("garbage\n")
+    status = lock_status(bad_lock) if lock_status else None
+    check("corrupt lock/counter -> unknown fields, no error",
+          status == {"lockPid": None, "lockRejected": None}, status)
+
+    # 8) counter write failure does not affect rejection/watching: counter
+    #    path is a directory, increment fails quietly, refusal still works.
+    inc = getattr(mod, "increment_lock_rejected", None)
+    dir_lock = os.path.join(tmp, "dir.lock")
+    os.mkdir(dir_lock + ".rejected")
+    result = inc(dir_lock) if inc else "missing"
+    check("counter write failure returns None, no exception",
+          result is None, result)
+
+    # 9) output carries no token / no paths: lock_status and the second
+    #    instance log line contain neither the dummy token nor tmp paths.
+    status = lock_status(lock) if lock_status else {}
+    blob = json.dumps(status)
+    check("lock_status output has no token and no path",
+          "dummy-token-862" not in blob and "dummy-key-862" not in blob
+          and tmp not in blob, blob)
+    holder = acquire(lock) if acquire else None
+    # main() in-process is now the second instance (holder fd open above,
+    # unless main() earlier left its fd open -- either way it must refuse).
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+        rc = mod.main()
+    printed = out_buf.getvalue() + err_buf.getvalue()
+    check("second main() exits 0, printed output has no token/path",
+          rc == 0 and "dummy-token-862" not in printed
+          and "dummy-key-862" not in printed and tmp not in printed,
+          (rc, printed))
+    if holder is not None:
+        os.close(holder)
+
+    print("\n%d passed, %d failed (%s)" % (passed, failed, PATH))
+    sys.exit(1 if failed else 0)
+
+
+class Watch2HeartbeatLock862Tests(unittest.TestCase):
+    def test_script_suite(self):
+        r = subprocess.run([sys.executable, os.path.abspath(__file__),
+                            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "watch2.py")],
+                           capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "WATCH2_MERGED_SUITE": "862"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("16 passed, 0 failed", r.stdout)
+
+# =====================================================================
+# 系统组（system）：真实 flock 与子进程单实例行为。
+# =====================================================================
+
+
+# ---------------------------------------------------------------------
+# 节：test_watch2_single_instance_853.py
+# #853 单实例 flock 去重、kill -9 释放、第二实例静默退出；脚本套件 _run_853 + 包装例。
+# ---------------------------------------------------------------------
+
+def _run_853():
+    global passed, failed
+    PATH = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "watch2.py"))
+    os.environ.setdefault("BUS_KEY", "dummy-key")
+    os.environ.setdefault("BUS_TOKEN", "dummy-token")
+    os.environ.setdefault("BUS_AGENT", "worker-test")
+
+    spec = importlib.util.spec_from_file_location("watch2_under_test", PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    passed = failed = 0
+
+
+    def check(name, cond, extra=""):
+        global passed, failed
+        if cond:
+            passed += 1
+            print("PASS", name)
+        else:
+            failed += 1
+            print("FAIL", name, (":: " + str(extra)) if extra else "")
+
+
+    tmp = tempfile.mkdtemp(prefix="watch2-853-")
+    lock = os.path.join(tmp, "watch2.lock")
+    acquire = getattr(mod, "acquire_single_instance_lock", None)
+
+    # 1) lock helper exists and first acquire succeeds, pid recorded
+    fd1 = acquire(lock) if acquire else None
+    check("first instance acquires lock", fd1 is not None)
+    pid_in_file = open(lock).read().strip() if os.path.exists(lock) else ""
+    check("lock file records holder pid", pid_in_file == str(os.getpid()), pid_in_file)
+
+    # 2) second acquire while held is refused (no double instance)
+    fd2 = acquire(lock) if acquire else "missing"
+    check("second instance refused while first holds lock", fd2 is None, fd2)
+
+    # 3) after the holder releases, a new instance can start
+    if fd1 is not None:
+        os.close(fd1)
+    fd3 = acquire(lock) if acquire else None
+    check("re-acquire after holder exits/releases", fd3 is not None)
+    if fd3 is not None:
+        os.close(fd3)
+
+    # 4) stale lock file (dead pid, nobody holding) does not block
+    with open(lock, "w") as f:
+        f.write("999999\n")
+    fd4 = acquire(lock) if acquire else None
+    check("stale lock file does not block", fd4 is not None)
+    if fd4 is not None:
+        os.close(fd4)
+
+    # 5) abnormal exit (kill -9) releases the lock: child holds, parent waits
+    child_code = (
+        "import importlib.util, os, time\n"
+        "os.environ['BUS_KEY']='x'; os.environ['BUS_TOKEN']='y'; os.environ['BUS_AGENT']='worker-test'\n"
+        "spec = importlib.util.spec_from_file_location('w', %r)\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "fd = m.acquire_single_instance_lock(%r)\n"
+        "print('locked' if fd is not None else 'refused', flush=True)\n"
+        "time.sleep(30)\n" % (PATH, lock)
+    )
+    child = subprocess.Popen([sys.executable, "-c", child_code],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    line = child.stdout.readline().strip()
+    check("child process acquires lock", line == "locked", line)
+    fd_while_child = acquire(lock) if acquire else "missing"
+    check("parent refused while child holds lock", fd_while_child is None, fd_while_child)
+    child.send_signal(signal.SIGKILL)
+    child.wait()
+    fd_after_kill = acquire(lock) if acquire else None
+    check("lock freed after kill -9 (no dead lock)", fd_after_kill is not None)
+    if fd_after_kill is not None:
+        os.close(fd_after_kill)
+
+    # 6) main() as second instance: exits 0, one log line, never polls/claims
+    mod.LOCK_FILE = lock
+    mod.SEQ_FILE = os.path.join(tmp, "seq.txt")
+    mod.EVENT_FILE = os.path.join(tmp, "last-event.json")
+    with open(mod.SEQ_FILE, "w") as f:
+        f.write("7")
+    polls = []
+    mod.http_get = lambda url, timeout: (polls.append(url), time.sleep(0.02),
+                                         {"headSeq": 7, "events": []})[2]
+    mod.mcp_call = lambda name, args, timeout=20: {"tasks": []}
+    mod.HOLD_SECONDS = 0.3
+    holder = acquire(lock) if acquire else None
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc = mod.main()
+    log_lines = [l for l in err.getvalue().splitlines() if l.strip()]
+    check("second main() exits 0 quietly", rc == 0, rc)
+    check("second main() leaves exactly one log line", len(log_lines) == 1, log_lines)
+    check("second main() never long-polls", polls == [], polls)
+    if holder is not None:
+        os.close(holder)
+
+    # 7) normal single instance unchanged: event -> exit 10 + event file
+    polls.clear()
+    mod.http_get = lambda url, timeout: {"headSeq": 8, "events": [{"seq": 8}]}
+    if hasattr(mod, "auto_claim"):
+        mod.auto_claim = lambda: []
+    rc = mod.main()
+    check("single instance event path exits 10", rc == 10, rc)
+    check("single instance writes last-event.json",
+          os.path.exists(mod.EVENT_FILE) and '"autoClaimed"' in open(mod.EVENT_FILE).read())
+    fd_after_main = acquire(lock) if acquire else None
+    # main() keeps its fd in-process, so a same-process re-acquire must refuse;
+    # that proves the lock is held for the whole hold, not dropped early.
+    check("lock held for process lifetime after main()",
+          (fd_after_main is None) if acquire else False, fd_after_main)
+    if fd_after_main is not None:
+        os.close(fd_after_main)
+
+    print("\n%d passed, %d failed (%s)" % (passed, failed, PATH))
+    sys.exit(1 if failed else 0)
+
+
+class Watch2SingleInstance853Tests(unittest.TestCase):
+    def test_script_suite(self):
+        r = subprocess.run([sys.executable, os.path.abspath(__file__)],
+                           capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "WATCH2_MERGED_SUITE": "853"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("14 passed, 0 failed", r.stdout)
+
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    _suite = os.environ.get("WATCH2_MERGED_SUITE")
+    if _suite == "853":
+        _run_853()
+    elif _suite == "862":
+        _run_862()
+    else:
+        unittest.main(verbosity=2)
