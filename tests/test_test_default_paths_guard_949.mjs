@@ -59,7 +59,6 @@ const ALLOWLIST = {
   "test_console_auto_reassign_live.mjs": "基线候选：server-v69.mjs.b64 优先，裸名仅回落且注释写明非 v69",
   "test_console_auto_reassign_progress.mjs": "基线候选：版本化基线优先，裸名仅回落",
   "test_console_scan_alerts.mjs": "被测候选：server-v82.mjs 优先，裸名仅回落",
-  "test_console_usage_mini_thresholds.mjs": "夹具候选：console-694.html 优先，裸名仅回落且注释写明勿动",
   "test_list_tasks_pagination.mjs": "旧 core 夹具：测 #641 前后 core.mjs 钉版行为",
   "test_ref_read.mjs": "旧 core 夹具：测 #641 ref 读钉版行为",
 };
