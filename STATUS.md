@@ -6510,3 +6510,11 @@
 - 冒烟 do 源总管双路放置：62B sha f5a81856…，smoke_source_gate 退出 0。/tmp/tunnel.py 一度被清，ensure_tunnel 已恢复 PASS。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1819 冒烟 do、#1820 汇总更新至 1818，另持无（1817 本轮验收）；worker-01 #1821 根 b64 第二批归档执行、#1822 delivery_gate 非 UI 合入判定、#1823 console 碎片 1816 仓库口径核对。成员各持 2-3 件，验收交下一轮。
 - 遗留：#1819-#1823 验收、全套复跑转绿、delivery_gate 非 UI 合入、根清理后续批次、碎片候选合入、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+
+## 2026-12-16 07:09 轮（建造轮，收尾延长：验收1819/1820/1822/1823四件待审清零、全套断链红已修受影响复跑绿、排满1825-1828）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20977、待审 4、claimed 4、总数 1824）；FAIL ⑤ critical usage-line:chovy:88 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.47/worker-01 0.46/worker-02 0.34 小时，1 小时内、成员低于 95% 停派线。
+- 验收并批准 4 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x4）：#1819 冒烟 do 四格一致（1603B a708ec18…，总管 smoke_dual_check 20261216do 复跑退出 0）；#1820 汇总至 1818（2769B 3b813cdd…，summary 50690B 8d2799cc…）；#1822 delivery_gate 非 UI 判定须移植（6383B f1a0e605…，总管实查仓库正本已由并行路合入 15891B bc62fc1d 与候选逐字一致、测试 13819B e6e5d934、提交 95aca0f，合入项闭合）；#1823 console 碎片 1816 三候选核对（7286B df1eb5ab…，58/19/19/18/2、真回归 0，合入须仓库复跑并同步退 30 碎片）。#1821/#1824 仍 claimed 在途，不冒充验收。
+- 全套退出 1 不报绿（work/suite-20261216-0709b.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2169/2173（failed 4）、node-verify 408/408、tests-stubs 1623/1666（42 跳过、failed 1）、probe-console-live 10/10 PASS。红因实查同源：0649 中断套件残留 4 条断链（server-v105.mjs、tests/server-v105.mjs、console-v26.html、tests/console-v26.html、tests/console-base.html 指向已回收 /tmp），baseline_refs 扫描与 auth_809 令牌扫描读断链 ENOENT。已删断链，受影响复跑转绿：test_baseline_refs_resolve Ran 5 OK（skipped 1）、test_auth_809 9/9。套件生成物三件已还原。全套整跑转绿待下轮确认。
+- 冒烟 dp 源总管双路放置：62B sha 64737610…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 持 #1824，补派 #1825 冒烟 dp、#1826 汇总更新至 1823，规格已消息复述（#2419）；worker-01 持 #1821，补派 #1827 根 b64 第三批清单、#1828 交付文档更新候选至 1823。成员各持 3 件，验收交下一轮。交付清单 deliveries/v335.md。
+- 遗留：#1821/#1824-#1828 验收、全套整跑转绿、console 碎片合入复跑、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
