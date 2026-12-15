@@ -22,7 +22,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import console_height_check as chc  # noqa: E402
+try:
+    import console_height_check as chc  # noqa: E402
+except ImportError:
+    chc = None  # 静态模式不需要浏览器工具；浏览器模式缺它时明确报错
 
 BASE_PORT = 18721
 FIXED_PORT = 18722
@@ -183,8 +186,8 @@ def run_fixed():
         after2 = page.msg()
         cnt = json.loads(page.counts())
         checks.append(('A 超限提示主刷新后仍在（两次刷新后内容一致、只出现一次）',
-                       n == 1 and before == OVER_MSG and after1 == OVER_MSG
-                       and after2 == OVER_MSG
+                       n == 1 and msg_core(before) == OVER_MSG and msg_core(after1) == OVER_MSG
+                       and msg_core(after2) == OVER_MSG
                        and cnt == {'msg': 1, 'x': 1},
                        f"触发前={before!r} 刷新后1={after1!r} 刷新后2={after2!r} counts={cnt}"))
         # B 类型错误：触发 → 主刷新后仍在、内容一致
@@ -193,7 +196,7 @@ def run_fixed():
         time.sleep(WAIT_REFRESH)
         after = page.msg()
         checks.append(('B 类型错误提示主刷新后仍在',
-                       n == 1 and before == TYPE_MSG and after == TYPE_MSG,
+                       n == 1 and msg_core(before) == TYPE_MSG and msg_core(after) == TYPE_MSG,
                        f"触发前={before!r} 刷新后={after!r}"))
         # C 手动关闭：点 × → 消失；再过一次主刷新仍消失
         clicked = page.click_close()
@@ -228,7 +231,7 @@ def run_baseline_control():
         before = page.msg()
         time.sleep(WAIT_REFRESH)
         after = page.msg()
-        ok = n == 1 and before == OVER_MSG and after == ''
+        ok = n == 1 and msg_core(before) == OVER_MSG and after == ''
         return ('E 基线阴性对照：超限提示在基线里会被主刷新清掉'
                 '（证明本测试能检出该 bug）',
                 ok, f"触发前={before!r} 刷新后={after!r}")
@@ -236,23 +239,73 @@ def run_baseline_control():
         page.close()
 
 
+def msg_core(text):
+    # 现行版提示带 ✕ 前缀（setUploadStatus），规格是核心文案不变
+    return text[2:] if text.startswith('✕ ') else text
+
+
+def run_static(html_path):
+    # 无浏览器时的规格静态核对：阈值/类型/文案/粘滞保存/关闭按钮。
+    # 这是降级证据，不冒充浏览器行为实测（报告须明说）。
+    src = open(html_path, encoding='utf-8').read()
+    checks = []
+    def add(name, ok, detail=''):
+        checks.append((name, bool(ok), detail))
+    add('阈值恰为 10MiB 且用 >（恰等于不超限）',
+        'MAX_UPLOAD_BYTES = 10 * 1024 * 1024' in src
+        and 'f.size > MAX_UPLOAD_BYTES' in src
+        and 'f.size >= MAX_UPLOAD_BYTES' not in src)
+    add('超限文案含已选 MB 数与换小图指引',
+        '图片超过 10MB（已选 ' in src and '请换一张更小的图片' in src)
+    add('类型校验认 image/* 或 png/jpg/webp/gif 扩展名（双否才拒）',
+        r"/^image\//.test(f.type" in src
+        and r'/\.(png|jpe?g|webp|gif)$/i' in src
+        and '请选择图片文件（png/jpg/webp/gif），当前文件不是图片' in src)
+    add('负面：未选文件明确拒绝', '请先选择图片文件' in src)
+    add('错误提示按成员保存、重渲染恢复（主刷新不清除）',
+        'avatarMsgName === who' in src and 'avatarMsgText' in src
+        and 'id="avatar-msg"' in src)
+    add('关闭按钮只随保存的提示出现', 'id="avatar-msg-x"' in src)
+    add('文件选择器限定图片', 'id="avatar-file" accept="image/*"' in src)
+    add('边界：11MiB 显示 11.0MB 的换算口径为 MiB',
+        '(f.size / 1048576).toFixed(1)' in src
+        and f"{11*1024*1024/1048576:.1f}" == '11.0')
+    return checks
+
+
 def main():
-    base_html = os.path.join(ROOT, "console-v39-fix401.html")
-    fixed_html = os.path.join(ROOT, "console-v40-fix408.html")
-    stubs = [start_stub(base_html, BASE_PORT),
-             start_stub(fixed_html, FIXED_PORT)]
+    if '--static' in sys.argv:
+        html = os.environ.get('BEHAVIOR408_FIXED_HTML',
+                              os.path.join(ROOT, 'console', 'console.html'))
+        checks = run_static(html)
+        for name, ok, detail in checks:
+            print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
+        print(f"static {sum(1 for c in checks if c[1])}/{len(checks)}")
+        return 0 if all(c[1] for c in checks) else 1
+    if chc is None:
+        print('FAIL 浏览器模式缺 console_height_check；可用 --static 降级核对')
+        return 1
+    base_html = os.environ.get('BEHAVIOR408_BASE_HTML', '')
+    fixed_html = os.environ.get('BEHAVIOR408_FIXED_HTML',
+                                os.path.join(ROOT, 'console', 'console.html'))
+    stubs = [start_stub(fixed_html, FIXED_PORT)]
+    if base_html:
+        stubs.append(start_stub(base_html, BASE_PORT))
     result = {"checks": [], "pass": False}
     try:
-        for port in (BASE_PORT, FIXED_PORT):
+        for port in ([BASE_PORT] if base_html else []) + [FIXED_PORT]:
             if not wait_http(port):
                 print(f"FAIL 桩服务未在 15 秒内起来：{port}")
                 return 1
         for name, ok, detail in run_fixed():
             result["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
             print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
-        name, ok, detail = run_baseline_control()
-        result["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
-        print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
+        if base_html:
+            name, ok, detail = run_baseline_control()
+            result["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
+            print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
+        else:
+            print('SKIP 基线对照：未给 BEHAVIOR408_BASE_HTML，不冒充已跑')
         result["pass"] = all(c["ok"] for c in result["checks"])
         return 0 if result["pass"] else 1
     finally:

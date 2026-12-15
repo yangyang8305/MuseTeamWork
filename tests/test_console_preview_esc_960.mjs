@@ -32,7 +32,7 @@ function makeEl(id) {
     focus() { if (this.focusable || 'tabindex' in this.attrs) env.document.activeElement = this; } };
 }
 let env = null;
-function makeEnv() {
+function makeEnv(hashKind = 'other') {
   const els = {};
   for (const id of ['drawer', 'drawer-title', 'drawer-body', 'backdrop', 'drawer-x', 'cmdk-overlay', 'auth-modal'])
     els[id] = makeEl(id);
@@ -43,16 +43,16 @@ function makeEnv() {
     addEventListener: (t, fn) => { if (t === 'keydown') handlers.push(fn); } };
   document.activeElement = document.body;
   const $ = id => els[id] || null;
-  // #988 后 closeDrawer 引用深链函数：抽真实 deeplink 块进沙箱，location/history/activeTab 给桩
-  const dl = html.match(/\/\* deeplink-988:start \*\/[\s\S]*?\/\* deeplink-988:end \*\//);
-  const location = { hash: '', pathname: '/', search: '', origin: 'http://x' };
-  const history = { replaceState() {} };
-  const deepLinkTabs = () => ['overview', 'board'];
-  const api = m ? new Function('$', 'document', 'location', 'history', 'activeTab', 'deepLinkTabs',
-    (dl ? dl[0] : '') + '\n' + m[0] + '; return { openDrawer, closeDrawer, drawerEscShouldClose };')($, document, location, history, 'board', deepLinkTabs) : null;
+  const deepLinkSyncs = [];
+  const api = m ? new Function('$', 'document', 'parseDeepLink', 'deepLinkTabs',
+    'syncDeepLinkHash', 'deepLinkHashForTab', 'activeTab', 'history', 'location',
+    m[0] + '; return { openDrawer, closeDrawer, drawerEscShouldClose };')(
+    $, document,
+    () => ({ kind: hashKind }), () => [],
+    (hash) => deepLinkSyncs.push(hash), (tab) => '#' + tab, 'board', {}, { hash: '' }) : null;
   const esc = () => handlers.forEach(fn => fn({ key: 'Escape', preventDefault() {} }));
   const key = k => handlers.forEach(fn => fn({ key: k, preventDefault() {} }));
-  return { els, document, api, esc, key, handlers };
+  return { els, document, api, esc, key, handlers, deepLinkSyncs };
 }
 
 // 1 Esc 关闭打开中的预览弹层
@@ -119,6 +119,35 @@ check('关闭按钮仍可用且归还焦点', btnOk && !env.els.drawer.classList
 env = makeEnv();
 if (env.api) { env.api.openDrawer('a.png', 'x'); env.esc(); env.els.backdrop.style.display = 'block'; env.esc(); }
 check('已关闭后再次 Esc 无副作用', !!env.api && env.els.backdrop.style.display === 'block');
+
+// 11 深链 task 时关闭同步 hash；非 task 不动 hash（closeDrawer 新增依赖的规格边界）
+env = makeEnv('task');
+if (env.api) { env.api.openDrawer('a.png', 'x'); env.esc(); }
+check('task 深链下 Esc 关闭同步 hash 一次', !!env.api && env.deepLinkSyncs.length === 1);
+env = makeEnv('other');
+if (env.api) { env.api.openDrawer('a.png', 'x'); env.esc(); }
+check('非 task 深链下 Esc 关闭不动 hash', !!env.api && env.deepLinkSyncs.length === 0);
+
+// 12 上层元素缺失（null）时守卫不崩、Esc 仍关预览
+env = makeEnv();
+if (env.api) { env.api.openDrawer('a.png', 'x'); env.els['cmdk-overlay'] = null; env.els['auth-modal'] = null; env.esc(); }
+check('命令面板/令牌框元素缺失时 Esc 仍关预览不崩', !!env.api && !env.els.drawer.classList.contains('is-open'));
+
+// 13 关闭后换打开者重开，焦点归还新的打开者（不串旧焦点）
+env = makeEnv();
+const openerA = makeEl('a-btn'); const openerB = makeEl('b-btn');
+if (env.api) { env.document.activeElement = openerA; env.api.openDrawer('a.png', 'x'); env.esc();
+  env.document.activeElement = openerB; env.api.openDrawer('b.png', 'y'); env.esc(); }
+check('重开后焦点归还新打开者', !!env.api && env.document.activeElement === openerB);
+
+// 14 backdrop 点击关闭与 Esc 同口径（归还焦点）
+env = makeEnv();
+const opener3 = makeEl('file-btn-3'); env.document.activeElement = opener3;
+let bdOk = false;
+if (env.api) { env.api.openDrawer('a.png', 'x'); bdOk = typeof env.els.backdrop.onclick === 'function';
+  if (bdOk) env.els.backdrop.onclick(); }
+check('backdrop 点击关闭且归还焦点', bdOk && !env.els.drawer.classList.contains('is-open')
+  && env.document.activeElement === opener3);
 
 console.log(`target=${target} pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);

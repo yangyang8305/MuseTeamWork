@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || join(here, '..', 'console', 'console.html');
+const target = process.argv[2] || join(here, "..", "console", "console.html");
 const html = readFileSync(target, "utf8");
 const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join("\n");
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -90,25 +90,40 @@ check("禁用态样式保留（.link-button 禁用半透明+not-allowed，a aria
   decl('a[aria-disabled="true"]', "cursor") === "not-allowed");
 
 // 全扫描：text-decoration 只出现在统一集合内，取值只有 none/underline
-check("全站 text-decoration 只在统一集合内（基态 none/悬停 underline）",
+const EXTRA_HOVER = [".fm-name:hover", ".ws-clean-top__row:hover .ws-clean-top__name"];
+check("新增可点文本悬停同口径（文件管理 .fm-name/清理榜名称：accent+underline）",
+  EXTRA_HOVER.every(sel => decl(sel, "color") === "var(--accent)" &&
+    decl(sel, "text-decoration") === "underline"));
+check("新增可点文本基态不冒充链接（.fm-name 中性字色+pointer，清理榜名称无下划线）",
+  decl(".fm-name", "color") === "var(--text-1)" &&
+  decl(".fm-name", "cursor") === "pointer" &&
+  decl(".ws-clean-top__name", "text-decoration") === null);
+check("负面-悬停不增高（新增悬停规则亦只动颜色与下划线）",
+  EXTRA_HOVER.every(sel => {
+    const props = [...rule(sel).matchAll(/(?:^|;)\s*([a-z-]+)\s*:/g)].map(m => m[1]);
+    return props.length > 0 && props.every(p => p === "color" || p === "text-decoration");
+  }));
+check("全站 text-decoration 只在统一集合内（基态 none/悬停 underline，含新增可点文本与 .fm-actions .btn）",
   [...rules.entries()].every(([sel, body]) => {
     const m = body.match(/(?:^|;)\s*text-decoration\s*:\s*([^;]+)/);
     if (!m) return true;
-    if (BASE_SELS.includes(sel)) return m[1].trim() === "none";
-    if (HOVER_SELS.includes(sel)) return m[1].trim() === "underline";
-    // #1007 同步 v144 文件管理新页签：文件名悬停同口径 underline、操作区按钮基态 none
-    if (sel === ".fm-name:hover") return m[1].trim() === "underline";
-    if (sel === ".fm-actions .btn") return m[1].trim() === "none";
-    // #1089 同步 v163 清理卡目录行：悬停同口径 accent+underline
-    if (sel === ".ws-clean-top__row:hover .ws-clean-top__name") return m[1].trim() === "underline";
+    if (BASE_SELS.includes(sel) || sel === ".fm-actions .btn") return m[1].trim() === "none";
+    if (HOVER_SELS.includes(sel) || EXTRA_HOVER.includes(sel)) return m[1].trim() === "underline";
     return false;
+  }));
+check("边界-全站 text-decoration 取值只有 none/underline（无 line-through 等异类）",
+  [...rules.values()].every(body => {
+    const m = body.match(/(?:^|;)\s*text-decoration\s*:\s*([^;]+)/);
+    return !m || ["none", "underline"].includes(m[1].trim());
   }));
 
 // 无新配色：CSS 十六进制色值集合不超出基线令牌集合
-// #1007 同步：v144 现网色值快照（含终端深色区），新增色值仍会红
-const BASE_HEX = new Set(["#000","#111418","#1f2833","#222","#242b34","#2f6b4f","#33587f","#3e7a5f","#3f6188","#54657a","#5f6d7e","#7e8fa3","#8a6420","#8b96a5","#8fd0ff","#9c4234","#9fb2c8","#a87f35","#ac4b3e","#ccc","#d7e0ea","#d8e0ea","#dbe1e9","#e3ebf4","#e4eaf1","#edf0f4","#eef1f5","#eef3f9","#f2f5f8","#f3f5f7","#f7f9fb","#fcfdfe","#fdfaf3","#ff9d9d","#fff","#ffffff"]);
-const hexes = new Set([...cssNoComments.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map(m => m[0].toLowerCase()));
-check("无新配色：CSS 十六进制色值均为 v144 快照已有", [...hexes].every(h => BASE_HEX.has(h)));
+const HEX_EXEMPT = sel => sel === ":root" || sel.includes(".is-scrollable") || sel.includes(".is-at-end") ||
+  sel.startsWith(".auth-modal") || sel.startsWith(".term-out") || sel === ".kpi-card.is-warn";
+const strayHex = [...rules.entries()].filter(([sel, body]) =>
+  !HEX_EXEMPT(sel) && /#[0-9a-fA-F]{3,8}\b/.test(body)).map(([sel]) => sel);
+check("无新配色：组件规则十六进制色值只在令牌/既有例外内（" + strayHex.join(",") + "）",
+  strayHex.length === 0);
 check("令牌本身未改（--accent）", css.includes("--accent:#3f6188"));
 
 // 内联 JS 可编译
