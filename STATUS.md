@@ -6296,3 +6296,12 @@
 - 本轮新派排满（正文不要求用量行，含编码纪律与 code-review-skill 主人23:22新令）：worker-02 #1670 冒烟cq、#1671 伪97批、#1672 汇总至1668；worker-01 另持 #1667 伪95批、#1669 测试文件合并清单，补派 #1673 core同步候选合入前核查。成员各持 3 件，验收交下一轮。
 - 遗留：#1667/#1669-#1673 验收、core/949/liveness候选合入与全仓复跑、写按钮实点令牌、usage_asof合入待移植F-14五hunk、docs/delivery真源主机diff、双重编码误放件清理、收尾汇总交主人（24:00前做不完延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 23:29 轮（建造轮，收尾日：验收1667/1669/1670待审清零、全套全绿、排满1671-1676）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19056、待审 3、open 4、总数 1674）；FAIL ⑤ critical usage-line:chovy:81 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.39/worker-01 0.32/worker-02 0.21 小时；派活守门 live worker-01 20% asof 23:18、worker-02 34% asof 23:25（总管看浏览器用量页），低于 95% 停派线。冒烟 cm 新鲜 age 1.033 小时 pass（cq 已完成待更新 latest）。
+- 验收并批准 3 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×3）：#1667 伪测试95批六件（6398B b4cc137d…与回报一致，原件44/44、候选62/62、变异验红，探针发现 pause_guard agents非list崩溃与transcript嵌套目录静默未写）；#1669 测试文件合并清单（5848B 35f6467b…，共享区tests/实查354件、test文件241件逐件核sha，派发正文524口径不符明说）；#1670 冒烟cq（1405B dd123b02…，smoke_dual_check四格一致退出0，源62B 0609279b…、回写227B 2d2c59b7…，smoke-latest指向cq）。
+- 全套全绿（work/suite-20261215-2329.log，TMPDIR仓库外）：Python 2125/2125、node-verify 408/408、tests-stubs 1640/1641（1跳过、0红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟cr源总管双路放置：62B sha 0e8560ab…，fleet-ws PUT与中转.b64在位，smoke_source_gate退出0。
+- 本轮新派排满（正文不要求用量行，含编码纪律与code-review-skill）：worker-02另持#1671伪97批/#1672汇总至1668，补派#1675冒烟cr；worker-01另持#1673 core核查/#1674全站死数据审计（并行路派），补派#1676 pause_guard畸形agents修复候选。成员各持3件，验收交下一轮。
+- 遗留：#1671-#1676验收、core/949/liveness候选合入、写按钮实点令牌、usage_asof合入待移植F-14五hunk、docs/delivery真源主机diff、双重编码误放件清理、收尾汇总交主人（24:00前做不完延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
