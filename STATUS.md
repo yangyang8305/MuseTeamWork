@@ -6430,3 +6430,12 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 另持并行路 #1765 console usage repo layout fix，补派 #1769 docs 三件定稿一致性核查、#1770 收尾汇总更新至 1764；worker-02 #1766 冒烟 df、#1767 usage/fleet_misc 合并候选合入前复跑、#1768 delivery_gate 合并候选合入前核查。成员各持 3 件，验收交下一轮。
 - 遗留：#1765-#1770 验收、console_usage/usage 合并合入、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
 - 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
+
+## 2026-12-16 04:09 轮（建造轮，收尾延长：验收1765-1770六件待审清零、全套全绿、排满1771-1776）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 20165、待审 6、open 1、总数 1771）；FAIL ⑤ critical usage-line:chovy:85 与 usage-forecast:chovy:100（属实，总管自身用量）。用量 age chovy 0.47/worker-01 0.42/worker-02 0.32 小时，1 小时内；派活守门 live worker-02 41% asof 03:51，低于 95% 停派线。冒烟指针本地停 cm 已同步 df（305B 138f1f16…）。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200×6）：#1765 console_usage 仓库布局修复候选（6735B 64aaf7bd…，退役项误唤醒根因定位；候选仓库布局复跑仍红，并行路已派 #1771 接手退役 obsolete 节，未合入）；#1766 冒烟 df 四格一致 latest 指 df（1603B e8f399c9…，总管 smoke_dual_check 复跑退出 0）；#1767 usage/fleet_misc 合并候选复跑（2204B 269106ea…，预存红逐项对账、合并引入红 0、变异验红闭环）；#1768 delivery_gate 合并候选核查（1519B 37d87198…，20/20、负面三例退出 1；候选 sha c4ab3ed9… 与仓库正本逐字一致已合入，总管本地复跑 20/20）；#1769 docs 三件一致性核查（6108B 346929b7…，口径统一、交付门截图缺口未入文）；#1770 收尾汇总更新至 1764（4150B 57bdeee8…，summary 候选 6932B 3f7bc450…）。
+- 全套全绿（work/suite-20261216-0409.log，SUITE_EXIT=0，TMPDIR 仓库外）：Python 2158/2158、node-verify 408/408、tests-stubs 1675/1676（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。
+- 冒烟 dg 源总管双路放置：62B sha bd81f505…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持并行路 #1771 console usage obsolete sections retire，补派 #1775 docs 三件缺口回填候选、#1776 交付门截图证据核查；worker-02 #1772 冒烟 dg、#1773 usage 合并候选预存红修复候选、#1774 收尾汇总更新至 1770。成员各持 3 件，验收交下一轮。
+- 遗留：#1771-#1776 验收、console_usage/usage 合并合入、交付门截图、写按钮令牌须主人三选一（#1700 报告）、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。
+- 无需主人决定的事之外：写令牌三选一需主人决定，已列遗留。
