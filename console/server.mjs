@@ -5045,6 +5045,9 @@ function writeUsageAutoNudge(state) {
   writeJsonAtomic(USAGE_AUTO_NUDGE_FILE, state);
 }
 async function runUsageAutoNudge(nowMs) {
+  // 主人 2026-12-15 19:46 令：用量上报机制全部取消，统一由总管
+  // 每30分钟去A7A看。自动催报永久关闭，不建用量自报任务。
+  return { ok: true, skipped: "disabled", nudged: 0, results: [] };
   if (usageAutoNudgeRunning)
     return { ok: true, skipped: "already-running", nudged: 0, results: [] };
   usageAutoNudgeRunning = true;
@@ -6703,6 +6706,10 @@ const handleConsoleRequest = (req, res) => {
   // 成功回 {ok, id, taskId, member, title, weekPct} 并记审计 usage.nudge
   // （weekPct 为建任务时读到的本周用量，无记录时为 null）。
   if (url.pathname === "/api/usage/nudge" && req.method === "POST") {
+    // 主人 2026-12-15 19:46 令：用量催报取消，手动催报同样停用。
+    res.writeHead(410, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ error: "usage-nudge-disabled",
+      reason: "用量上报机制已取消，统一由总管自查" }));
     readJsonBody(req, res, 10000, async (input) => {
       // 任务 #367 同款别名：member 为主，agent/assignee 为别名。
       const member = typeof input.member === "string" && input.member.trim()

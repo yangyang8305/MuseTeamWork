@@ -457,6 +457,9 @@ function writeUsageFile(usage, usageFile) {
 // 返回 { ok, updated, results }；results 每项含 taskId/member/status，
 // status 为 updated / skipped（skipped 标明原因）/ parse-failed。
 function runUsageNudgeWriteback(deps) {
+  // 主人 2026-12-15 19:46 令：用量上报取消，回报写回解析停用。
+  // 台账只由总管自查写入，不再解析成员回报。
+  return { ok: true, updated: 0, results: [], skipped: "disabled" };
   const { data = {}, usage = { members: [] }, nowMs, writeUsage,
     stateFile, logError, appendAudit } = deps || {};
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
