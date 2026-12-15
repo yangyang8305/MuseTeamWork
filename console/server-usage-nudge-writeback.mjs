@@ -93,6 +93,7 @@
 // "2026-12-13 23:11 JST"（年取 asof 所在东京年，重置月小于 asof 月时进一年）；
 // 数字式 "2026-12-13 15:46 UTC" 原样保留。extra 写成 "0% 已用，剩 1B"
 // （与台账现有 "0% 已用，剩 1B" 同形）。
+import crypto from "node:crypto"; // 任务 #1197 F-09 原子写临时名随机后缀
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -436,14 +437,25 @@ function readWritebackState(stateFile) {
   } catch {}
   return { processed: {} };
 }
+// 任务 #1197 F-09：状态 JSON 原子写（临时文件带 pid+随机后缀再
+// rename），断电/并发不留截断半成品；形状与旧裸写一致。
+function writeJsonAtomic(filePath, obj) {
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 清理失败不掩盖原错 */ }
+    throw e;
+  }
+}
 function writeWritebackState(stateFile, state) {
-  fs.writeFileSync(stateFile || WRITEBACK_STATE_FILE,
-    JSON.stringify(state, null, 2));
+  writeJsonAtomic(stateFile || WRITEBACK_STATE_FILE, state);
 }
 
 // 写 usage.json（2 空格缩进，与台账现有文件同形）。部署接入时传 USAGE_FILE。
 function writeUsageFile(usage, usageFile) {
-  fs.writeFileSync(usageFile, JSON.stringify(usage, null, 2));
+  writeJsonAtomic(usageFile, usage);
 }
 
 // 定时器节拍内跑一次写回扫描。deps:
@@ -466,6 +478,12 @@ function runUsageNudgeWriteback(deps) {
   const log = typeof logError === "function" ? logError : (...a) => console.error(...a);
   const state = readWritebackState(stateFile);
   const results = [];
+  // 任务 #1199 F-14：审计先暂存，writeUsage 成功落盘后才记，
+  // 落盘抛错不留假审计。
+  const pendingAudits = [];
+  const queueAudit = (...args) => {
+    if (typeof appendAudit === "function") pendingAudits.push(args);
+  };
   let updated = 0;
   let changed = false;
   let stateDirty = false;
@@ -561,13 +579,9 @@ function runUsageNudgeWriteback(deps) {
     markProcessed();
     changed = true;
     updated += 1;
-    if (typeof appendAudit === "function") {
-      try {
-        appendAudit("usage.nudge-writeback", `member:${member}`,
-          `用量自报任务 #${task.id} 写回台账：本周 ${parsed.week_pct}%，额外池 ${parsed.extra}，asof ${parsed.asof}`,
-          "系统");
-      } catch {}
-    }
+    queueAudit("usage.nudge-writeback", `member:${member}`,
+      `用量自报任务 #${task.id} 写回台账：本周 ${parsed.week_pct}%，额外池 ${parsed.extra}，asof ${parsed.asof}`,
+      "系统");
     results.push({ ...base, status: "updated", week_pct: parsed.week_pct,
       extra: parsed.extra, reset: parsed.reset, asof: parsed.asof });
   }
@@ -626,6 +640,20 @@ function runUsageNudgeWriteback(deps) {
       markMsg();
       continue;
     }
+    // 任务 #1199 F-14：与任务分支同口径去重——同成员同值同 asof
+    // 分钟已有 history 点（如先任务回报、同一分钟又发自报消息）
+    // 只落一条，后到者记 duplicate 跳过。
+    const hist = Array.isArray(usage.history) ? usage.history : [];
+    const lastPoint = [...hist].reverse().find((h) => h && h.member === member);
+    if (lastPoint && lastPoint.week_pct === parsed.week_pct
+      && lastPoint.extra === parsed.extra
+      && typeof lastPoint.asof === "string"
+      && lastPoint.asof.slice(0, 16) === parsed.asof.slice(0, 16)) {
+      results.push({ ...base, status: "skipped", skipped: "duplicate",
+        asof: parsed.asof });
+      markMsg();
+      continue;
+    }
     const curAsof = parseUsageAsof(m.asof);
     if (Number.isFinite(curAsof) && parsed.asofMs <= curAsof) {
       results.push({ ...base, status: "skipped", skipped: "stale-asof",
@@ -646,17 +674,17 @@ function runUsageNudgeWriteback(deps) {
     markMsg();
     changed = true;
     updated += 1;
-    if (typeof appendAudit === "function") {
-      try {
-        appendAudit("usage.message-writeback", `member:${member}`,
-          `用量自报消息 #${msg.id} 写回台账：本周 ${parsed.week_pct}%，额外池 ${parsed.extra}，asof ${parsed.asof}`,
-          "系统");
-      } catch {}
-    }
+    queueAudit("usage.message-writeback", `member:${member}`,
+      `用量自报消息 #${msg.id} 写回台账：本周 ${parsed.week_pct}%，额外池 ${parsed.extra}，asof ${parsed.asof}`,
+      "系统");
     results.push({ ...base, status: "updated", week_pct: parsed.week_pct,
       extra: parsed.extra, reset: parsed.reset, asof: parsed.asof });
   }
   if (changed && typeof writeUsage === "function") writeUsage(usage);
+  // 落盘成功（或无落盘函数）后才统一记审计（#1199 F-14）。
+  for (const args of pendingAudits) {
+    try { appendAudit(...args); } catch {}
+  }
   if (stateDirty) {
     try { writeWritebackState(stateFile, state); } catch (e) { log("usage nudge writeback: cannot save state:", e.message); }
   }

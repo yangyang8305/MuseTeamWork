@@ -6323,3 +6323,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill；仓库现行版输入已放 task-1684-input/、task-1685-input/ 双路）：worker-01 #1684 fleet_send 三方合入候选、#1685 F14 写回合入候选、#1686 test consolidation fleet_file 批；worker-02 #1687 冒烟 ct、#1688 docs/delivery 真源 diff 核查、#1689 双重编码误放件清单核查。派活中途服务重启打断，查中转确认已建 5 件后只补派第 6 件，未重复。成员各持 3 件，验收交下一轮。
 - 遗留：#1684-#1689 验收、候选合入（fleet_send/F14/consolidation）、写按钮令牌路线（模板 3 件清理、档案空字段）、949/liveness/pause_guard 已并入 #1684、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 00:29 轮（建造轮，收尾延长：验收1684-1689六件待审清零、候选三件合入仓库、全套全绿、排满1690-1695）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 19258、待审 6、open 0、总数 1689）；FAIL ⑤ critical usage-line:chovy:82 与 usage-forecast:chovy:100（属实）。用量 age chovy 0.5/worker-01 0.45/worker-02 0.3 小时，1 小时内、低于 95% 停派线。冒烟 freshness ok（cm，age 2.111 小时；ct 已完成、latest 指 ct，本地 smoke-latest.json 仍 cm 口径）。交付清单审计：v319 未勾 #1684-#1689 验收、候选合入、写按钮令牌路线、收尾汇总，本轮接手验收与合入，写 v320。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-1684..1689/，A7A 本机 review_task.py 评审 200×6）：#1684 fleet_send 三方合入候选（报告 3549B ad565286…，候选 125800B 25154264…取回核 sha、py_compile 过）；#1685 F14 写回合入候选（4457B bbecdd9f…，候选 36609B 25c41f42…node --check 过、USAGE_STALE_MS=1 小时口径在位）；#1686 test consolidation fleet_file 批（3616B 7448d7c3…，合并候选 60021B 94f2eba4…总管按 tests/ 布局模拟实跑 52/52 OK）；#1687 冒烟 ct（1460B，报告实取 sha 78e4bf21…，结果摘要曾写 PLACEHOLDER 已在 #1693 正文点名禁止）；#1688 docs/delivery 真源 diff 核查（5504B 25be1802…，三件最新 task-1607/fixed、8 处抽查、不一致清单齐）；#1689 双重编码误放件清单（5787B 249e2235…，947 件 .b64 扫描双重编码 0、误放 5 件、漂移 4 对、重复 33 组）。
+- 候选合入仓库（总管亲手，编码纪律已读卡）：fleet_send.py 换 #1684 候选（pause/liveness/confirm 畸形修复）；console/server-usage-nudge-writeback.mjs 换 #1685 候选（F-14 五处+F-09 原子写，仓库三处新改动不回退）及 tests/test_usage_asof_validation.mjs 换候选版（15 例）；tests/test_fleet_file.py 以 #1686 合并版入库，删 6 原件（get_3arg/get_b64_out/rawb64/sha_prefix/put_double_b64/put_retry）。合入后实跑：test_fleet_file 52/52、asof 15/15、fleet_send 相关 4 件（arg_guard/pause_retry/title/topic_scan_synonym）全过、test_mirror_sync 50/50（删件引用为历史夹具不破）。
+- 全套全绿（work/suite-20261216-0029.log，SUITE_EXIT=0，TMPDIR 仓库外，合入前树）：Python 2125/2125、node-verify 408/408、tests-stubs 1648/1649（1 跳过、0 红）、probe-console-live 10/10 PASS。套件生成物三件已还原。合入后全套复跑交下一轮（本轮定向实跑已覆盖合入面）。
+- 冒烟 cu 源总管双路放置：69B sha 888ecd6b…，中转 smoke-20261215cu.txt.b64 在位，A7A fleet-workspace 原文在位核 sha 一致。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1690 test consolidation diag_bundle 批、#1691 docs delivery 三件回填候选、#1692 误放件 A 组五件重编码处置；worker-02 #1693 冒烟 cu 双路回写、#1694 test consolidation run_tests 批、#1695 版本漂移 B 组四对定真源核查。成员各持 3 件，验收交下一轮。
+- 遗留：#1690-#1695 验收、合入后全套复跑、写按钮令牌路线（模板 3 件清理、档案空字段）、docs/delivery 主机真源 diff 与定稿、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。

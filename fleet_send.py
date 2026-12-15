@@ -399,6 +399,10 @@ def is_silent(last_seen_iso, now=None, threshold_s=LIVENESS_MAX_AGE_S):
     except Exception:
         return False, None
     now = now or datetime.now(timezone.utc)
+    if ts.tzinfo is None or now.tzinfo is None:
+        # 无时区时间戳无法与 aware now 比较（任务 #1683）：按解析失败
+        # 口径只告警、不拦截，不抛 TypeError 崩派发。
+        return False, None
     return (now - ts).total_seconds() > threshold_s, round((now - ts).total_seconds())
 
 
@@ -406,10 +410,21 @@ def liveness_guard(assignee):
     """派发前在岗预检：读中转成员名单，lastSeen 超 30 分钟就停派。
     返回 (blocked, info)。成员查无此人或中转读失败时只告警、不拦截。"""
     try:
-        agents = mcp("bus_agents", {"agent": "chovy", "token": _secrets()[1]})["agents"]
+        resp = mcp("bus_agents", {"agent": "chovy", "token": _secrets()[1]})
+        agents = resp["agents"]
     except Exception as ex:
         return False, {"warning": f"bus_agents unreadable ({ex}), liveness guard skipped"}
+    # 任务 #1683：agents 畸形（非 list、成员项非 dict）与 pause_guard
+    # 同口径——只告警、不拦截、不崩；畸形成员项跳过后继续找有效成员，
+    # 正常静默判定不变。
+    if not isinstance(agents, list):
+        return False, {"warning": "bus_agents agents malformed "
+                       f"({type(agents).__name__}), liveness guard skipped"}
+    malformed = 0
     for a in agents:
+        if not isinstance(a, dict):
+            malformed += 1
+            continue
         if a.get("name") != assignee:
             continue
         last = a.get("lastSeenAt") or ""
@@ -422,7 +437,10 @@ def liveness_guard(assignee):
                           "reason": "member silent over 30 minutes, dispatch blocked"}
         return False, {"agent": assignee, "last_seen": last,
                        "silent_seconds": age}
-    return False, {"warning": f"no agent named {assignee}, liveness guard skipped"}
+    warning = f"no agent named {assignee}, liveness guard skipped"
+    if malformed:
+        warning += f" ({malformed} malformed agent entries skipped)"
+    return False, {"warning": warning}
 def pause_guard(assignee):
     """停派守门（任务 #363）：读控制台 /api/state，目标成员 dispatchPaused
     为真就停派。控制台读不到或成员不在列表时只告警、不拦截（与用量、
@@ -430,7 +448,7 @@ def pause_guard(assignee):
     任务 #673：读失败（超时或连接错）时睡 2 秒重试一次，仍失败才按
     现有口径跳过并记 warning；重试成功时按正常路径判定停派与否；
     重试只做一次，不改超时值（10 秒）、不改跳过口径。"""
-    state = None
+    state = _UNSET = object()  # 区分读失败与读到 JSON null（任务 #1676）
     last_ex = None
     for attempt in (0, 1):
         try:
@@ -442,15 +460,32 @@ def pause_guard(assignee):
             last_ex = ex
             if attempt == 0:
                 time.sleep(2)
-    if state is None:
+    if state is _UNSET:
         return False, {"warning": f"console state unreadable ({last_ex}), pause guard skipped"}
-    for a in state.get("agents", []):
+    # 任务 #1676：state/agents 畸形（非 dict、agents 非 list、成员项非
+    # dict）时只告警、不拦截、不崩，与读不到的口径一致；畸形成员项
+    # 跳过后继续找有效成员，正常停派拦截不变。
+    if not isinstance(state, dict):
+        return False, {"warning": "console state malformed "
+                       f"({type(state).__name__}), pause guard skipped"}
+    agents = state.get("agents", [])
+    if not isinstance(agents, list):
+        return False, {"warning": "console state agents malformed "
+                       f"({type(agents).__name__}), pause guard skipped"}
+    malformed = 0
+    for a in agents:
+        if not isinstance(a, dict):
+            malformed += 1
+            continue
         if a.get("name") == assignee:
             if a.get("dispatchPaused") is True:
                 return True, {"agent": assignee, "dispatchPaused": True,
                               "reason": "member dispatch paused in console, dispatch blocked"}
             return False, {"agent": assignee, "dispatchPaused": False}
-    return False, {"warning": f"no agent named {assignee} in console state, pause guard skipped"}
+    warning = f"no agent named {assignee} in console state, pause guard skipped"
+    if malformed:
+        warning += f" ({malformed} malformed agent entries skipped)"
+    return False, {"warning": warning}
 
 
 TITLE_MAX_LEN = 300  # 中转任务标题上限（任务 #363 补充第 7 点，单位：字/字符）
@@ -1172,8 +1207,16 @@ def confirm_created_task(title, assignee, since, now=None):
     # 不是本次建出的，不算命中。
     window_end = min(since + timedelta(seconds=CREATE_CONFIRM_WINDOW_S),
                      now + timedelta(seconds=CREATE_CONFIRM_SKEW_S))
+    # 任务 #1683：任务表整体畸形（非 dict、tasks 非 list）按“读不到”
+    # 抛异常走人工核对，绝不回 None 冒充未建出（防重复派发）；单条
+    # 畸形任务项跳过，naive createdAt 无法与窗口比较同样跳过。
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        raise RuntimeError("bus_list_tasks response malformed, "
+                           "cannot confirm created task")
     matches = []
-    for t in data.get("tasks", []):
+    for t in data["tasks"]:
+        if not isinstance(t, dict):
+            continue
         if t.get("title") != title:
             continue
         if t.get("assignee") != assignee:
@@ -1184,6 +1227,8 @@ def confirm_created_task(title, assignee, since, now=None):
             created = datetime.fromisoformat(
                 str(t.get("createdAt", "")).replace("Z", "+00:00"))
         except Exception:
+            continue
+        if created.tzinfo is None:
             continue
         if window_start <= created <= window_end:
             matches.append(t)
