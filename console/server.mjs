@@ -3625,7 +3625,8 @@ function computeAlertsFromData(d, usage, nowMs) {
   // 新一跳是新指纹、可重新出现；同一跳指纹不变，不重复推。
   // 最新点按 recorded_at（ISO，可解析）排序取最后两点；无 recorded_at 时
   // 按台账追加顺序（asof 是自由文本，不可解析，不用它排序）。
-  const SPIKE_POINTS = 10;
+  const SPIKE_POINTS = 10; // 实测点距≤2h涨幅最大11点，>10多为隔夜补报（2026-12-15审计）；判定带点距条件，长间隔豁免。
+  const SPIKE_MAX_GAP_MS = 2 * 3600 * 1000; // 点距上限2h：忙时涨速1-2点/h，2h内涨>10才是真突增。
   const spikeByMember = new Map();
   for (const h of usage.history || []) {
     if (!h || typeof h.member !== "string" || typeof h.week_pct !== "number") continue;
@@ -3643,7 +3644,8 @@ function computeAlertsFromData(d, usage, nowMs) {
     const prev = ordered[ordered.length - 2];
     const latest = ordered[ordered.length - 1];
     const rise = latest.week_pct - prev.week_pct;
-    if (rise > SPIKE_POINTS)
+    const gapMs = (Date.parse(latest.recorded_at || 0) || 0) - (Date.parse(prev.recorded_at || 0) || 0);
+    if (rise > SPIKE_POINTS && gapMs > 0 && gapMs <= SPIKE_MAX_GAP_MS)
       alerts.push({ level: "warning", kind: "用量突增", agent: name,
         spikeFrom: prev.week_pct, spikeTo: latest.week_pct,
         title: `成员 ${name} 本周用量突增 ${rise} 个百分点（${prev.week_pct}% → ${latest.week_pct}%）`,
@@ -3658,7 +3660,7 @@ function computeAlertsFromData(d, usage, nowMs) {
   // 只读 history，不改 80%/95% 线逻辑与 alert_push 去重（指纹
   // level:kind:agent 带起止值，沿 #425 同款口径：清掉上一跳后新一跳
   // 是新指纹、可重新出现；同一跳指纹不变，不重复推）。
-  const GROWTH_POINTS = 15;
+  const GROWTH_POINTS = 20; // 实测24h涨≥15为满负荷日常态（worker-02 27/50点触发），改20降噪；区间18-25（2026-12-15审计）。
   const GROWTH_WINDOW_MS = 24 * 3600 * 1000;
   for (const [name, points] of spikeByMember) {
     if (points.length < 2) continue;
