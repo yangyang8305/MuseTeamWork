@@ -58,9 +58,9 @@ def validate_asof(asof, now=None):
     reason 为 ""（通过）或 empty-asof / bad-format / bad-date /
     future-asof / too-old-asof。now 可选，默认当前东京时间（测试可注入）。
     """
-    if not isinstance(asof, str) or not asof:
+    if not isinstance(asof, str) or not asof.strip():
         return False, "empty-asof"
-    m = _ASOF_RE.match(asof)
+    m = _ASOF_RE.match(asof.strip())
     if not m:
         return False, "bad-format"
     try:
@@ -70,7 +70,12 @@ def validate_asof(asof, now=None):
         )
     except ValueError:
         return False, "bad-date"
-    now_dt = now if now is not None else datetime.now(JST)
+    if now is None:
+        now_dt = datetime.now(JST)
+    elif now.tzinfo is None:
+        now_dt = now.replace(tzinfo=JST)
+    else:
+        now_dt = now
     if asof_dt > now_dt + timedelta(hours=1):
         return False, "future-asof"
     if asof_dt < now_dt - timedelta(days=7):

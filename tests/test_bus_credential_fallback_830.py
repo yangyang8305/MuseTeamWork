@@ -203,8 +203,10 @@ class FleetFileFallbackTest(EnvGuard, unittest.TestCase):
         self.assertNotIn(FAKE_TOKEN, msg)
 
     def test_module_credentials_match_fixture_files(self):
-        self.assertEqual(self.mod.KEY, FAKE_KEY)
-        self.assertEqual(self.mod.TOK, FAKE_TOKEN)
+        # 规格变更（#1565）：fleet_file 延迟读凭证，导入期不再有
+        # KEY/TOK 全局，首次调用 _secrets() 才读并缓存。
+        self.assertEqual(self.mod._secrets()[0], FAKE_KEY)
+        self.assertEqual(self.mod._secrets()[1], FAKE_TOKEN)
 
 
 if __name__ == "__main__":

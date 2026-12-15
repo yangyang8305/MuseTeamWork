@@ -6203,3 +6203,12 @@
 - 本轮新派排满：worker-02 #1558 冒烟 cb、#1559 伪测试54批、#1560 汇总至1557，轮内完成后再派 #1562 冒烟 cc、#1563 伪测试56批、#1564 汇总至1561；worker-01 #1561 伪测试55批、#1565 fleet_file 候选、#1566 伪测试57批。并行主对话已派 #1567-#1570，轮末 open 3（#1568/#1570 worker-02、#1569 worker-01），本轮不重复派。
 - 遗留：#1568-#1570 验收、全套复跑转绿、写按钮实点令牌、fleet_file 候选合入、usage_history 候选合入、usage_stale_report 真源确认、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-15 19:49 轮（建造轮，收尾日：验收1570、fleet_file/usage_history合入、全套1红已修单跑转绿、排满1571-1574）
+- 轮初 ensure_tunnel PASS，round_check2 8/10（headSeq 18025、待审 1、open 2、总数 1570）；FAIL ⑤ 预测 critical:usage-forecast:chovy:100（属实）、⑧ #1219 alert-only（已取消）。用量 age chovy 0.27/worker-01 0.23/worker-02 0.15 小时；派活守门实测 worker-01 16% asof 19:44、worker-02 31% asof 19:49（总管看浏览器用量页），低于 95% 停派线。冒烟 cc 新鲜（age 0.050 小时，verdict pass）。交付清单审计：v305 未勾 #1568-#1570 验收、全套复跑、fleet_file/usage_history 候选合入、写按钮令牌、收尾汇总，本轮接手，写 v306。
+- 验收并批准 #1570 伪测试59批（报告取回核 sha 550B b385a7fe…存 incoming/task-1570/，A7A 本机 review_task.py 评审 200 approved，待审清零）；#1568 worker-02 claimed 待确认新版 sha、#1569 worker-01 claimed 在途。
+- fleet_file 延迟读凭证候选合入（#1565，33498B b0d19e49…，diff 仅 _secrets() 延迟读+--help，无凭证目录 --help/import 退出 0），共享区 fleet_file.py.b64 已同步；usage_history 本地已有 validate_asof（候选基于共享区旧版），只补 naive-now 按东京解读与空白 asof 拒绝，保留 reason 口径，测试 13/13。fleet_send 新版 123092B sha 977017de…与 usage_history 新版 6180B sha d66e8bdd…同名覆盖冲突总管直传失败（实测），已放共享区新名 fleet_send-20261215-977017de.py.b64 / usage_history-20261215-d66e8bdd.py.b64，消息通知 worker-02 先删旧再 put 同名核 sha（#1568 承接）。
+- 全套测试带 1 红（work/suite-20261215-1949.log，SUITE_EXIT=1，TMPDIR 仓库外；首跑夹具预检被 6 个失效符号链接挡下，删死链重跑）：Python 2095/2096（红 test_bus_credential_fallback_830 FleetFile 旧断言绑导入期 KEY/TOK，规格已变延迟读，断言更新至 _secrets() 后与 usage_history 合跑 27/27）、node-verify 408/408、tests-stubs 1637/1638（1 跳过、0 红）、probe-console-live 10/10 PASS。下轮全套复跑确认，不报全绿。
+- 本轮新派 4 件排满（成员各持 3 件，验收交下一轮，正文不要求用量行）：worker-02 #1571 冒烟 cd（源 61B sha ace1ba15…双路放置 smoke_source_gate 退出 0）、#1572 伪测试60批，另持 #1568；worker-01 #1573 汇总至1570、#1574 伪测试61批，另持 #1569。
+- 遗留：#1568/#1569/#1571-#1574 验收、全套复跑转绿、写按钮实点令牌、收尾汇总交主人（12-15 24:00 前，用满时间不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。

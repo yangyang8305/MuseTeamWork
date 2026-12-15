@@ -150,7 +150,16 @@ def _read_bus_credentials():
     return key, token
 
 
-KEY, TOK = _read_bus_credentials()
+_SECRETS = None
+
+
+def _secrets():
+    """延迟读中转凭证（任务 #1565）：导入期不读文件，首次真正调用
+    中转时才读并缓存；--help / import 在无凭证目录也能退出 0。"""
+    global _SECRETS
+    if _SECRETS is None:
+        _SECRETS = _read_bus_credentials()
+    return _SECRETS
 hp = os.environ.get("HTTPS_PROXY", "")
 # 3130 组网口不需 egress 凭证：只取 host（2026-12-09 22:49 轮定位：凭证轮换后
 # 过期凭证会被拒；urllib 会把代理 URL 里的 userinfo 转成 Proxy-Authorization 头）。
@@ -174,10 +183,11 @@ class RelayResponseError(Exception):
 def mcp(name, args, timeout=120):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": args}}).encode()
+    _key, _tok = _secrets()
     req = urllib.request.Request(BASE + "/mcp", data=body, headers={
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
-        "x-bus-key": KEY, "x-agent-token": TOK})
+        "x-bus-key": _key, "x-agent-token": _tok})
     with OPENER.open(req, timeout=timeout) as r:
         raw = r.read().decode(errors="replace")
     if not raw.strip():
@@ -210,7 +220,7 @@ def _list_files_with_retry():
     for attempt in range(2):
         try:
             listed = mcp("workspace_list_files",
-                         {"agent": "chovy", "token": TOK})
+                         {"agent": "chovy", "token": _secrets()[1]})
             files = listed.get("files", []) if isinstance(listed, dict) else []
             return files, None
         except Exception as e:
@@ -276,7 +286,7 @@ def _force_overwrite(shared, text, first_error):
                 f"identical; not deleting, giving up")
     try:
         mcp("workspace_delete_file",
-            {"agent": "chovy", "token": TOK, "path": shared})
+            {"agent": "chovy", "token": _secrets()[1], "path": shared})
     except Exception as e:
         return (f"--force overwrite of {shared}: deleting the old file "
                 f"failed ({e}); not uploading")
@@ -290,7 +300,7 @@ def _force_overwrite(shared, text, first_error):
                 f"after delete; not uploading")
     try:
         mcp("workspace_put_file",
-            {"agent": "chovy", "token": TOK, "path": shared, "text": text})
+            {"agent": "chovy", "token": _secrets()[1], "path": shared, "text": text})
     except Exception as e:
         return (f"--force overwrite of {shared}: old file deleted and "
                 f"verified gone, but re-upload failed ({e})")
@@ -345,7 +355,7 @@ def do_put(path, force=False, allow_double_b64=False):
             print(f"REFUSED: {refused}", file=sys.stderr)
             return 1
     try:
-        mcp("workspace_put_file", {"agent": "chovy", "token": TOK,
+        mcp("workspace_put_file", {"agent": "chovy", "token": _secrets()[1],
                                    "path": shared, "text": text})
     except RelayResponseError as e:
         if not force:
@@ -438,7 +448,7 @@ def do_get(shared, sha_expect, out, keep_b64_name=False):
                   f"(must be 1-63 hex characters)", file=sys.stderr)
             return 1
         needle = prefix.lower()
-        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+        listed = mcp("workspace_list_files", {"agent": "chovy", "token": _secrets()[1]})
         files = listed.get("files", []) if isinstance(listed, dict) else []
         candidates = [f for f in files
                       if (f.get("sha256") or "").lower().startswith(needle)]
@@ -469,7 +479,7 @@ def do_get(shared, sha_expect, out, keep_b64_name=False):
                       file=sys.stderr)
                 return 1
             got = mcp("workspace_get_file",
-                      {"agent": "chovy", "token": TOK, "path": shared})
+                      {"agent": "chovy", "token": _secrets()[1], "path": shared})
             text = got.get("text") or got.get("content") or ""
             hit = _prefix_content_hit(shared, text, needle)
             if hit is None:
@@ -485,7 +495,7 @@ def do_get(shared, sha_expect, out, keep_b64_name=False):
         # 的哈希，与 put() 参考块里“原文件字节”的哈希不同；查表模式核对的是
         # 取回文本的哈希，核对通过后再解码写盘。旧版中转的列表没有 sha256
         # 字段时明确报错，不静默跳过核对。
-        listed = mcp("workspace_list_files", {"agent": "chovy", "token": TOK})
+        listed = mcp("workspace_list_files", {"agent": "chovy", "token": _secrets()[1]})
         files = listed.get("files", []) if isinstance(listed, dict) else []
         entry = next((f for f in files if f.get("path") == shared), None)
         if entry is None:
@@ -496,7 +506,7 @@ def do_get(shared, sha_expect, out, keep_b64_name=False):
             print(f"NO sha256 in list entry for {shared} (old relay?)",
                   file=sys.stderr)
             return 1
-    got = mcp("workspace_get_file", {"agent": "chovy", "token": TOK, "path": shared})
+    got = mcp("workspace_get_file", {"agent": "chovy", "token": _secrets()[1], "path": shared})
     text = got.get("text") or got.get("content") or ""
     if lookup:
         actual_text_sha = hashlib.sha256(text.encode()).hexdigest()
@@ -593,6 +603,10 @@ def do_get(shared, sha_expect, out, keep_b64_name=False):
 
 
 def _main(argv):
+    if argv and argv[0] in ("--help", "-h"):
+        print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
+              "get [--keep-b64-name] <shared> [sha256] <out>")
+        return 0
     if not argv:
         print("usage: fleet_file.py put [--force] [--allow-double-b64] <file> | "
               "get [--keep-b64-name] <shared> [sha256] <out>\n"
@@ -652,6 +666,9 @@ def main(argv):
     try:
         return _main(argv)
     except RelayResponseError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    except BusCredentialError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
