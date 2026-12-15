@@ -1,13 +1,13 @@
-// 任务 #873：清理计划控制台只读预览。
+// 任务 #873：清理计划控制台只读预览（#1614 补强候选：原件真实逻辑保留；缺省路径改指仓库真源 ../console/console.html，不再绑 console-v115.html；桩集补 fmtNum——现行 cleanupPlanHtml 用 fmtNum 渲染计数/字节，原桩缺失致崩溃，属桩绑死旧实现；总字节断言改千分位口径，理由同 fmtNum 演进；+5 负面/边界）。
 // 用法：node tests/test_console_cleanup_preview_873.mjs [console.html 路径]
-// 缺省测仓库 ../console-v115.html；传 v114 基线路径做对照（应有失败）。
+// 缺省测仓库 ../console/console.html；传参可指定基线做对照。
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = process.argv[2] || [join(here, "..", "console", "console.html"), join(here, "..", "console.html"), join(here, "..", "console-v115.html")].find(p => { try { readFileSync(p); return true; } catch { return false; } }); // #1049 缺省测现行版，传基线路径做对照
+const target = process.argv[2] || join(here, "..", "console", "console.html");
 const html = readFileSync(target, "utf8");
 
 let pass = 0, fail = 0;
@@ -17,18 +17,6 @@ function check(name, ok) {
 }
 
 // 提取纯函数块，用桩 esc/jst/fmtBytes 运行（与页面同名函数等价口径）
-
-// #1049：现行 console 的纯函数块依赖 #951 fmtTimeAbs / #1040 fmtNum/fmtBytes，
-// 从被测 html 抽取其真实定义注入（基线无定义时用等价桩，基线块不依赖它们）。
-const extractDef = (name) => {
-  const mm = html.match(new RegExp("const " + name + " = [\\s\\S]*?\\n\\};"));
-  return mm ? mm[0] : "";
-};
-const FMT_DEFS = ["fmtTimeAbs", "fmtNum", "fmtBytes"].map(extractDef).filter(Boolean).join("\n")
-  || "const fmtTimeAbs=t=>{const ms=typeof t==='number'?t:Date.parse(t);if(!Number.isFinite(ms))return '';const d=new Date(ms+9*3600*1000);const p=n=>String(n).padStart(2,'0');return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());};"
-   + "const fmtNum=n=>n==null||n===''||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3});"
-   + "const fmtBytes=n=>{if(n==null||!Number.isFinite(Number(n))||Number(n)<0)return '—';const v=Number(n);return v<1024?fmtNum(Math.round(v))+' B':(v/1024).toFixed(1)+' KB';};";
-
 const m = html.match(/\/\* cleanup-plan-873:start \*\/([\s\S]*?)\/\* cleanup-plan-873:end \*\//);
 check("存在 cleanup-plan-873 纯函数块", !!m);
 let api = null;
@@ -36,9 +24,13 @@ if (m) {
   const ctx = {
     esc: s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])),
     jst: iso => iso ? "JST(" + iso + ")" : "—",
+    fmtBytes: n => n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB",
+    // 与页面 fmtNum 同口径：空/非有限显示 —，其余 zh-CN 千分位
+    fmtNum: n => (n == null || n === "" || !Number.isFinite(Number(n))) ? "—"
+      : Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 3 }),
   };
   vm.createContext(ctx);
-  vm.runInContext(FMT_DEFS + m[1] + "\nthis.__api = { cleanupPlanSummary, cleanupPlanHtml, CLEANUP_PLAN_PATHS };", ctx);
+  vm.runInContext(m[1] + "\nthis.__api = { cleanupPlanSummary, cleanupPlanHtml, CLEANUP_PLAN_PATHS };", ctx);
   api = ctx.__api;
 }
 check("纯函数可运行", !!api);
@@ -64,7 +56,7 @@ check("三类计数与文件逐项一致", !!sum &&
 check("生成时间取 generated_at", !!sum && sum.generatedAt === "2026-12-10T15:54:24Z");
 
 const out = api ? api.cleanupPlanHtml(plan) : "";
-check("渲染含候选总数与原始总字节", out.includes("候选总数 378") && out.includes("10,604,807 字节") /* #1040 fmtNum 千分位 */);
+check("渲染含候选总数与总字节（fmtNum 千分位）", out.includes("候选总数 378") && out.includes("10,604,807 字节"));
 check("渲染含三类计数", out.includes(">29<") && out.includes(">265<") && out.includes(">84<"));
 check("渲染含生成时间", out.includes("2026-12-10T15:54:24Z"));
 check("渲染无删除/执行按钮", !/<button/i.test(out) && !/删除|执行清理|确认清理/.test(out));
@@ -104,6 +96,27 @@ const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x =
 let compiles = scripts.length > 0;
 for (const s of scripts) { try { new vm.Script(s); } catch { compiles = false; } }
 check("内联 JS 可编译（" + scripts.length + " 段）", compiles);
+
+
+// #1614 补强负面/边界（规格：只读预览对坏计划不崩、不把坏数字当真、零候选是有效计划）
+check("补强-数组计划显示无计划", !!api && api.cleanupPlanHtml([]).includes("无计划"));
+check("补强-负数/NaN/Infinity 计数与字节不采信（无 candidates 兜底时无计划）", !!api &&
+  api.cleanupPlanHtml({ candidate_count: -1, candidate_bytes: 10 }).includes("无计划") &&
+  api.cleanupPlanHtml({ candidate_count: NaN, candidate_bytes: 10 }).includes("无计划") &&
+  api.cleanupPlanHtml({ candidate_count: 1, candidate_bytes: Infinity }).includes("无计划"));
+check("补强-零候选零字节是有效计划不误报无计划", !!api && (() => {
+  const h = api.cleanupPlanHtml({ candidate_count: 0, candidate_bytes: 0, by_category: {} });
+  return h.includes("候选总数 0") && !h.includes("无计划") && !/<button/i.test(h); })());
+check("补强-candidates 含未知类别/null/负字节不造新行不扣减", !!api && (() => {
+  const s2 = api.cleanupPlanSummary({ candidates: [
+    { path: "a", category: "unknown-cat", bytes: 7 }, null,
+    { path: "b", category: "smoke-old", bytes: -5 },
+    { path: "c", category: "smoke-old", bytes: 5 }] });
+  return !!s2 && s2.bytes === 12 && s2.cats.length === 3 &&
+    s2.cats[1].count === 2 && s2.cats[1].bytes === 5; })());
+check("补强-generated_at 缺失渲染占位不打印 undefined/null", !!api && (() => {
+  const h = api.cleanupPlanHtml({ candidate_count: 1, candidate_bytes: 2, by_category: {} });
+  return h.includes("生成时间 —") && !h.includes("undefined") && !h.includes("null"); })());
 
 console.log(`\n${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

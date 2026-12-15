@@ -1,5 +1,5 @@
-// #963 空状态统一模板测试。缺省 ../console/console.html，可传参指定基线（预期至少 4 项失败）。
-// 跑法: node tests/test_console_empty_state_963.mjs（可传参指定基线文件）
+// #963 空状态统一模板测试（#1614 补强候选：原件真实逻辑保留，+4 负面/边界；缺省已指 ../console/console.html）。缺省 ../console/console.html，可传参指定基线（预期至少 4 项失败）。
+// 跑法: node tests/test_console_empty_state_963.mjs [path-to-console.html]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +61,26 @@ check('compact 样式无新散写色值（只用现有令牌/继承）',
   && !/\.empty-state--compact[^{]*\{[^}]*rgba?\(/.test(html));
 check('按钮 goto 目标真实存在（workspace/outputs/board 均为现有页签）',
   ['workspace', 'outputs', 'board'].every(t => html.includes(`data-tab="${t}"`)));
+
+
+// #1614 补强负面/边界（规格：空态模板对缺省/空输入不崩、不打印 undefined/null、动作区只在有动作时出现）
+check('补强-opts 缺失/空对象不抛且不打印 undefined/null',
+  !!emptyStateHtml && (() => { const a = emptyStateHtml(); const b = emptyStateHtml({});
+    return a.includes('◎') && !a.includes('undefined') && !a.includes('null')
+      && !b.includes('empty-state__text') && !b.includes('empty-state__actions'); })());
+check('补强-actions 空数组不渲染动作区、非 primary 不带 btn--primary',
+  !!emptyStateHtml && !emptyStateHtml({ title: 't', actions: [] }).includes('empty-state__actions')
+  && emptyStateHtml({ title: 't', actions: [{ label: '去看板', goto: 'board' }] })
+       .includes('<button class="btn" data-goto="board">去看板</button>'));
+check('补强-多动作保序且只有 primary 带强调类',
+  !!emptyStateHtml && (() => { const h = emptyStateHtml({ title: 't', actions: [
+      { label: '甲', goto: 'board' }, { label: '乙', goto: 'workspace', primary: true }] });
+    return h.indexOf('甲') < h.indexOf('乙') && (h.match(/btn--primary/g) || []).length === 1; })());
+check("补强-单引号插值转义、compact=false 不加 compact 类、空 icon 回退默认",
+  !!emptyStateHtml && (() => { const h = emptyStateHtml({ compact: false, icon: '',
+      title: "a'b", actions: [{ label: "x'y", goto: "g'h" }] });
+    return h.includes('a&#39;b') && h.includes('x&#39;y') && !h.includes("data-goto=\"g'h\"")
+      && !h.includes('empty-state--compact') && h.includes('◎'); })());
 
 console.log(`target=${target} pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);
