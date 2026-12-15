@@ -10,12 +10,14 @@ asof 解析与既有 parseUsageAsof 口径一致：
   「2026-12-12 19:41 任务 1011 回报」）按 Asia/Tokyo（UTC+9）计；
 - 解析不了（含日期不合法如 2 月 30 日）标 unknown，不猜。
 
-stale 判定：数据年龄严格超过 --threshold-hours（缺省 24）才算 stale；
+stale 判定：数据年龄严格超过 --threshold-hours（缺省 1）才算 stale；
+缺省 1 小时依据（主人 2026-12-15 令）：用量每 30 分钟更新、超 1 小时
+过期、24 小时口径作废；缺省 24 会把过期行全报 fresh，守门误判。
 恰好等于阈值不算 stale。unknown 成员单独列出、不计入 stale。
 
 用法：
     usage_stale_report.py [--usage console/usage.json]
-                          [--threshold-hours 24]
+                          [--threshold-hours 1]
                           [--now 2026-12-13T04:00:00+09:00] [--json]
 
 --usage 缺省为脚本同目录（仓库根）下 console/usage.json。
@@ -108,8 +110,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="用量 stale 成员清单")
     parser.add_argument("--usage", default=DEFAULT_USAGE,
                         help="usage.json 路径（缺省 console/usage.json）")
-    parser.add_argument("--threshold-hours", type=float, default=24.0,
-                        help="stale 阈值小时（缺省 24，严格超过才算）")
+    parser.add_argument("--threshold-hours", type=float, default=1.0,
+                        help="stale 阈值小时（缺省 1，严格超过才算）")
     parser.add_argument("--now", default=None,
                         help="注入当前时间（ISO8601；无时区按 Asia/Tokyo）")
     parser.add_argument("--json", action="store_true", help="JSON 输出")

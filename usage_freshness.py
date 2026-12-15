@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Tokyo")
+# 过期线 1 小时依据（主人 2026-12-15 令）：用量每 30 分钟更新、
+# 超 1 小时过期；24 小时口径作废，旧值不许当现状。
 STALE_HOURS = 1
 
 _ASOF_RE = re.compile(
@@ -103,7 +105,7 @@ def check_members(members, now=None):
     """Return the freshness report for [(name, asof), ...] at ``now``.
 
     ``now`` defaults to the current time in Asia/Tokyo. A member is
-    stale iff its age is strictly over STALE_HOURS; exactly 24 hours
+    stale iff its age is strictly over STALE_HOURS; exactly 1 hour
     is not stale. Unparseable asof is stale (fail safe).
     """
     now = now or datetime.now(TZ)

@@ -26,15 +26,19 @@ def asof(dt):
 
 
 class FreshnessTests(unittest.TestCase):
-    def test_not_stale_within_24h(self):
-        # worker-01 asof 2026-11-30 11:07 -> about 17 hours old.
+    def test_not_stale_within_1h(self):
+        # 规格（主人 2026-12-15 令）：超 1 小时过期。30 分钟前 fresh；
+        # 17 小时前的旧样本按新规格是 stale（见下）。
         report = uf.check_members(
-            [("worker-01", "2026-11-30 11:07 任务 15 回报")], now=NOW)
+            [("worker-01", asof(NOW - timedelta(minutes=30)))], now=NOW)
         self.assertEqual(len(report["members"]), 1)
         member = report["members"][0]
         self.assertFalse(member["stale"])
-        self.assertAlmostEqual(member["age_hours"], 17.22, places=1)
+        self.assertAlmostEqual(member["age_hours"], 0.5, places=1)
         self.assertEqual(report["stale_members"], [])
+        old = uf.check_members(
+            [("worker-01", "2026-11-30 11:07 任务 15 回报")], now=NOW)
+        self.assertTrue(old["members"][0]["stale"])
 
     def test_stale_over_24h(self):
         report = uf.check_members(
@@ -56,11 +60,14 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(report["members"], [])
         self.assertEqual(report["stale_members"], [])
 
-    def test_boundary_24h_exactly_not_stale(self):
+    def test_boundary_1h_exactly_not_stale(self):
         report = uf.check_members(
-            [("worker-01", asof(NOW - timedelta(hours=24)))], now=NOW)
+            [("worker-01", asof(NOW - timedelta(hours=1)))], now=NOW)
         self.assertFalse(report["members"][0]["stale"])
-        self.assertAlmostEqual(report["members"][0]["age_hours"], 24.0)
+        self.assertAlmostEqual(report["members"][0]["age_hours"], 1.0)
+        over = uf.check_members(
+            [("worker-01", asof(NOW - timedelta(minutes=61)))], now=NOW)
+        self.assertTrue(over["members"][0]["stale"])
 
     def test_missing_asof_is_stale(self):
         report = uf.check_members([("worker-01", None)], now=NOW)

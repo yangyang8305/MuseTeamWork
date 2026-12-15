@@ -79,7 +79,7 @@ def test_local_fallback_source_and_mtime():
     assert info["file_mtime"] == mtime.isoformat(), info
 
 
-def test_local_stale_over_24h_warns_not_blocks():
+def test_local_stale_over_1h_warns_not_blocks():
     path = write_usage(
         [{"name": "worker-02", "week_pct": 99,
           "asof": "2026-12-13 08:00"}], mtime=NOW - timedelta(hours=49))
@@ -92,12 +92,31 @@ def test_local_stale_over_24h_warns_not_blocks():
     assert info["source"] == "local-fallback"
     assert info["stale"] is True
     assert "warning" in info
-    # 恰 24 小时边界不算超（asof JST 2026-12-14 09:00 = UTC 00:00）
+    # 规格（主人 2026-12-15 令）：超 1 小时过期。恰 1 小时
+    # （asof JST 08:00，NOW=09:00 JST）仍拦；61 分钟不拦。
     path2 = write_usage(
         [{"name": "worker-02", "week_pct": 99,
-          "asof": "2026-12-14 09:00"}], mtime=NOW - timedelta(hours=24))
+          "asof": "2026-12-15 08:00"}], mtime=NOW - timedelta(hours=1))
     guard2, _ = load_guard(path2)
     blocked, info = guard2("worker-02", fetch_live=down, now=NOW)
+    assert blocked is True, info
+    path3 = write_usage(
+        [{"name": "worker-02", "week_pct": 99,
+          "asof": "2026-12-15 07:59"}], mtime=NOW - timedelta(minutes=61))
+    guard3, _ = load_guard(path3)
+    blocked, info = guard3("worker-02", fetch_live=down, now=NOW)
+    assert blocked is False and info["stale"] is True, info
+
+
+def test_live_stale_over_1h_warns_not_blocks():
+    # 现网源同口径（#1441）：61 分钟前的 99% 不拦，恰 1 小时拦。
+    guard, _ = load_guard("/nonexistent/usage.json")
+    hist = [{"member": "worker-02", "week_pct": 99,
+             "asof": "2026-12-15 07:59"}]
+    blocked, info = guard("worker-02", fetch_live=lambda: hist, now=NOW)
+    assert blocked is False and info["stale"] is True, info
+    hist[0]["asof"] = "2026-12-15 08:00"
+    blocked, info = guard("worker-02", fetch_live=lambda: hist, now=NOW)
     assert blocked is True, info
 
 

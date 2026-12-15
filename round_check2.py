@@ -5,7 +5,7 @@
   ① 中转 headSeq 与事件
   ② 中转任务 open/done/cancelled 计数
   ③ A7A 三服务 ghostbus/fleet-ws/fleet-console 状态与 8377/8378/8380 监听
-  ④ 用量新鲜度（任一成员 asof 超 24 小时算 stale）
+  ④ 用量新鲜度（任一成员 asof 超 1 小时算 stale，主人 2026-12-15 令）
   ⑤ alert_push.py --check 待推 critical 数
   ⑥ 控制台 /api/state seq 与中转 headSeq 一致
   ⑦ 控制台待审 pending 数与 /api/alerts 条数
@@ -114,7 +114,15 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TZ = ZoneInfo("Asia/Tokyo")
+# 用量过期线 1 小时依据（主人 2026-12-15 令）：用量每 30 分钟更新、
+# 超 1 小时过期，24 小时口径作废；旧值当现状会误导停派判断。
 STALE_HOURS = 1
+# 改派失败回望窗 24 小时依据：建造轮每 20 分钟一轮，未替代的
+# failed/alert-only 是丢任务，超过 1 小时仍未解决更须判红而非
+# 放过；24 小时覆盖一整天轮次，之外的旧记录已有后续轮次处置。
+# 此窗与用量过期线是两个量，禁止共用一个常量（2026-12-15 实测
+# 共用改 1 小时后 ⑧ 全线失明、13 项测试红）。
+REASSIGN_HISTORY_HOURS = 24
 
 DEFAULT_BUS_URL = "http://100.126.115.63:8377"
 DEFAULT_CONSOLE_URL = "http://100.126.115.63:8380"
@@ -328,7 +336,7 @@ def proxy_connect(host, port):
 
 
 # ---------------------------------------------------------------------------
-# 用量新鲜度：与 usage_freshness.py 同规则（24 小时、Asia/Tokyo、解析失败算 stale）。
+# 用量新鲜度：与 usage_freshness.py 同规则（1 小时、Asia/Tokyo、解析失败算 stale）。
 # ---------------------------------------------------------------------------
 _ASOF_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?")
 _ASOF_KEYS = ("asof", "as_of", "last_report", "reported_at", "updated_at")
@@ -781,7 +789,7 @@ class Checker:
             if entry.get("newTaskId"):
                 continue  # 已有替代任务，不算丢任务
             at = _parse_history_time(entry.get("at"))
-            if at is not None and (now - at).total_seconds() > STALE_HOURS * 3600:
+            if at is not None and (now - at).total_seconds() > REASSIGN_HISTORY_HOURS * 3600:
                 continue  # 24 小时外的 failed/alert-only 记录不判红
             candidates.append((entry, at))
         if not candidates:

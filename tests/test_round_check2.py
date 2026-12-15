@@ -73,8 +73,8 @@ def healthy_routes(now=None):
              "at": "2026-12-04T09:00:40.252Z",
              "summary": "console commented on task #486"}]},
         "/api/state": {"seq": 3084, "usage": {"members": [
-            {"name": "worker-01", "asof": asof(1, now)},
-            {"name": "worker-02", "asof": asof(2, now)}]}},
+            {"name": "worker-01", "asof": asof(0.25, now)},
+            {"name": "worker-02", "asof": asof(0.5, now)}]}},
         "/api/alerts/silence": {"silences": []},
         "/api/alerts": {"now": "2026-12-04T09:01:38.007Z", "count": 2,
                         "critical": 0, "warning": 2, "alerts": [
@@ -196,10 +196,10 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(d["stale"], [])
 
     def test_stale_asof_fails(self):
-        # 验收造红：假台账里一个成员 asof 超 24 小时。
+        # 验收造红：假台账里一个成员 asof 超 1 小时（主人 2026-12-15 令）。
         data = {"members": [
-            {"name": "worker-01", "asof": asof(1)},
-            {"name": "worker-02", "asof": asof(25)}]}
+            {"name": "worker-01", "asof": asof(0.25)},
+            {"name": "worker-02", "asof": asof(2)}]}
         with tempfile.NamedTemporaryFile(
                 "w", suffix=".json", delete=False) as f:
             json.dump(data, f)

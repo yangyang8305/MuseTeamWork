@@ -303,8 +303,10 @@ def usage_guard(assignee, fetch_live=None, now=None):
     默认 None 走现网，生产调用不传、行为与注入前一致（任务 #1218）。
     任务 #1370 真源加固：latest 按 asof 取最大（不按列表序，旧值
     排在后面不得覆盖新值）；回落本地文件时 info 带
-    source=local-fallback 与文件 mtime；本地数据超 24 小时
-    不拦派、只告警（旧文件不得误拦）。now 可注入供单测。"""
+    source=local-fallback 与文件 mtime；数据超 1 小时不拦派、
+    只告警（主人 2026-12-15 令：用量每 30 分钟更新、超 1 小时
+    过期，过期行不作停派依据；现网与本地兜底同口径，#1441）。
+    now 可注入供单测。"""
     # 一份数据一个家：守门读现网台账（/api/usage/history 最新自报），
     # 本地 console/usage.json 只是离线兜底，不再当真源（2026-12-14 修）。
     now = now or datetime.now(timezone.utc)
@@ -347,15 +349,17 @@ def usage_guard(assignee, fetch_live=None, now=None):
                     "source": source}
             if source == "local-fallback":
                 info["file_mtime"] = file_mtime
-                ref = _parse_usage_asof(m.get("asof"))
-                if ref is None and file_mtime:
-                    ref = datetime.fromisoformat(file_mtime)
-                age_s = (now - ref).total_seconds() if ref else None
-                if age_s is not None and age_s > 3600:
-                    info["stale"] = True
-                    info["warning"] = ("local usage data over 24h old, "
-                                       "guard not blocking on stale data")
-                    return False, info
+            # 过期线 3600 秒依据：主人令用量每 30 分钟更新、超
+            # 1 小时过期；恰 3600 秒仍有效，超过只告警不拦派。
+            ref = _parse_usage_asof(m.get("asof"))
+            if ref is None and source == "local-fallback" and file_mtime:
+                ref = datetime.fromisoformat(file_mtime)
+            age_s = (now - ref).total_seconds() if ref else None
+            if age_s is not None and age_s > 3600:
+                info["stale"] = True
+                info["warning"] = ("usage data over 1h old, "
+                                   "guard not blocking on stale data")
+                return False, info
             if m["week_pct"] >= limit:
                 info["reason"] = "weekly usage at/over pause line, dispatch blocked"
                 return True, info

@@ -63,19 +63,19 @@ class UsageStaleReportTest(unittest.TestCase):
 
     def test_fresh_member_exits_0(self):
         r, report = self.run_json([
-            member("worker-02", "2026-12-12 19:41 任务 1011 回报")])
+            member("worker-02", "2026-12-13 03:30 任务回报")])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         m = self.by_name(report, "worker-02")
         self.assertEqual(m["status"], "fresh")
         self.assertFalse(m["stale"])
-        self.assertEqual(m["age_hours"], 8.3)
+        self.assertEqual(m["age_hours"], 0.5)
         self.assertEqual(report["stale_members"], [])
 
     def test_mixed_members(self):
         r, report = self.run_json([
             member("chovy", "2026-12-11 18:02 自查"),
             member("worker-01", "2026-12-11 18:50 任务 916 回报"),
-            member("worker-02", "2026-12-12 19:41 任务 1011 回报"),
+            member("worker-02", "2026-12-13 03:30 任务回报"),
         ])
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(report["stale_members"], ["chovy", "worker-01"])
@@ -97,15 +97,16 @@ class UsageStaleReportTest(unittest.TestCase):
         self.assertEqual(report["unknown_members"],
                          ["ghost", "bad-date", "empty"])
 
-    def test_threshold_boundary_exactly_24h(self):
-        # 恰好 24 小时不算 stale；多 1 分钟算 stale
+    def test_threshold_boundary_exactly_1h(self):
+        # 规格（主人 2026-12-15 令）：超 1 小时过期。恰好 1 小时
+        # 不算 stale；多 1 分钟算 stale。旧 24 小时边界作废。
         r, report = self.run_json([
-            member("exact", "2026-12-12 04:00 自查"),
-            member("over", "2026-12-12 03:59 自查"),
+            member("exact", "2026-12-13 03:00 自查"),
+            member("over", "2026-12-13 02:59 自查"),
         ])
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.by_name(report, "exact")["status"], "fresh")
-        self.assertEqual(self.by_name(report, "exact")["age_hours"], 24.0)
+        self.assertEqual(self.by_name(report, "exact")["age_hours"], 1.0)
         self.assertEqual(self.by_name(report, "over")["status"], "stale")
 
     def test_custom_threshold(self):
