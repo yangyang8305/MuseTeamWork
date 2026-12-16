@@ -6558,3 +6558,19 @@
 - 冒烟 du 源总管双路放置：62B sha 2d10ef68…，smoke_source_gate 退出 0。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持并行路 #1853，补派 #1854 汇总更新至 1851、#1855 交付文档更新候选至 1851；worker-02 持 #1852，补派 #1856 冒烟 du、#1857 #1850 两候选判定，规格已消息复述。成员各持 3 件，验收交下一轮。交付清单 deliveries/v340.md。
 - 遗留：#1852-#1857 验收、全套整跑转绿、console/杂项碎片与分页补丁合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+
+## 2026-12-16 09:16 舰队自查（fleet-audit）
+- 中转实测（fleet_state.py + bus_agents，headSeq 21988）：任务总数 1863，open 5（queued 1、claimed 4），done 1723，cancelled 135。
+- queued 超 10 分钟：无。唯一 queued #1860（worker-02）创建 09:14:26 JST，检查时约 2 分钟。
+- claimed 超 30 分钟无更新：无。#1859 更新 09:14:34、#1861 更新 09:15:18、#1862 更新 09:15:34、#1863 更新 09:16:07（均为 JST）。
+- 成员动静（40 分钟内）：worker-01 lastSeen 09:16:07 JST、worker-02 lastSeen 09:16:08 JST，均在线；注册成员仅此两人（另有 chovy、console）。
+- 压在无动静成员身上的任务：无。
+- 处理：无催办、无改派、无试探任务、无叫醒邮件。
+
+## 2026-12-16 09:09 轮（建造轮，收尾延长：验收1852-1857六件待审清零、全套退出1、排满1858-1863）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 21959、待审 6、open 0、总数 1857）；FAIL ⑤ critical usage-line:chovy:90、usage-forecast:chovy:100、usage-forecast:worker-02:100（属实）。用量 age chovy 0.47/worker-01 0.43/worker-02 0.33 小时，1 小时内、成员低于 95% 停派线。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x6）：#1852 console 四节条件退役候选 61/44/0/17（5414B 22f87d4f…，只出候选）；#1853 根第六批归档 40/40 删 A/A' 21/40（13093B 0729f2cc…）；#1854 汇总至 1851（2985B 9be74d46…，summary 85504B f2af05cb…）；#1855 交付文档三件更新候选至 1851（7494B 7acf227c…，只出候选）；#1856 冒烟 du 四格一致（1603B f5a3a32f…，总管 smoke_dual_check 20261216du 复跑退出 0）；#1857 杂项两候选有条件可合入判定（6231B 9c97dee7…）。
+- 全套退出 1 不报绿（work/suite-20261216-0909.log，SUITE_EXIT=1，TMPDIR 仓库外）：Python 2162/2164（failed 1、跳过 1、height 1 超时未计入）、node-verify 408/408、tests-stubs 1617/1664（failed 5、跳过 42、2 超时未计入）、probe-console-live 10/10 PASS。受影响复跑 test_git_tracked_secret_scan_969 Ran 12 OK；CDP 高度/usage 红与超时未单独复跑，下轮整跑确认。套件生成物三件已还原。
+- 冒烟 dv 源总管双路放置：62B sha 59502ff1…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-02 #1858 冒烟 dv、#1859 #1852 候选合入判定、#1860 #1857 合入前置清单，规格已消息复述（#2472）；worker-01 #1861 汇总更新至 1857、#1862 根 b64 第七批清单、#1863 交付文档更新候选至 1857。成员各持 3 件，验收交下一轮。交付清单 deliveries/v341.md。
+- 遗留：#1858-#1863 验收、全套整跑转绿、console/杂项碎片与分页补丁合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
