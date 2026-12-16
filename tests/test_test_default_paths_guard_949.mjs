@@ -7,6 +7,7 @@
 // 背景：仓库根旧 console.html/server.mjs/core.mjs 会遮蔽现行版
 // （console/ 与 ghostbus-core-938.mjs），tests-stubs 33 红根因。
 // 运行：node --test tests/test_test_default_paths_guard_949.mjs
+// #1891 候选：按 section 扫描（合并布局），白名单按节存活判定，见下。
 // 扫描目录可用 TESTS_DIR 覆盖（默认本文件所在目录）；守卫自身文件
 // 排除在扫描外（内含自测夹具的违规样本字符串）。
 import test from "node:test";
@@ -40,12 +41,10 @@ function bareDefaults(src) {
 
 // 该裸名是否有优先分支：console.html/server.mjs 须有
 // path.join(..., "console", "<同名>") 字面量且文件用 existsSync 选择；
-// core.mjs 须有版本化 ghostbus-core-<数字>.mjs 字面量且用 existsSync
-// 选择（原钉 938，2026-12-16 现行真源已演进到 976/core.mjs 同 sha，
-// 改认任意版本化名，防守卫把新真源误判为无优先分支）。
+// core.mjs 须有 ghostbus-core-938.mjs 字面量且用 existsSync 选择。
 function hasPriorityBranch(src, name) {
   if (!/existsSync\s*\(/.test(src)) return false;
-  if (name === "core.mjs") return /ghostbus-core-\d+\.mjs/.test(src);
+  if (name === "core.mjs") return src.includes("ghostbus-core-938.mjs");
   const esc = name.replace(".", "\\.");
   return new RegExp(
     `path\\.join\\([^)]*["']console["']\\s*,\\s*["']${esc}["']`).test(src)
@@ -60,13 +59,53 @@ const ALLOWLIST = {
   "test_auto_reassign_toggle_audit.mjs": "候选列表：server-audit-toggle.mjs 优先，裸名 server.mjs 仅回落",
   "test_console_auto_reassign_live.mjs": "基线候选：server-v69.mjs.b64 优先，裸名仅回落且注释写明非 v69",
   "test_console_auto_reassign_progress.mjs": "基线候选：版本化基线优先，裸名仅回落",
-  "test_console_scan_alerts.mjs": "被测候选：server-v82.mjs 优先，裸名仅回落",
+  // #1891 退役：test_console_scan_alerts.mjs 在合并布局无文件亦无 section
+  // 标记（2026-12-16 实查 run/tests 全件 grep 0 命中），白名单条目已失效，
+  // 按守卫自身规则移除；该文件若以未合并形态回来，守卫会响亮红并提示重加。
+  "test_console_usage_mini_thresholds.mjs": "夹具候选：console-694.html 优先，裸名仅回落且注释写明勿动",
   "test_list_tasks_pagination.mjs": "旧 core 夹具：测 #641 前后 core.mjs 钉版行为",
   "test_ref_read.mjs": "旧 core 夹具：测 #641 ref 读钉版行为",
 };
 
 export function scanSource(src) {
   return bareDefaults(src).filter((name) => !hasPriorityBranch(src, name));
+}
+
+// #1891：合并布局下原独立测试文件成为大文件里的 section
+// （// ===== section: test_x.mjs (framework) =====）。按节扫描：
+// 白名单按节名生效，容器文件其他节的违规不被白名单遮蔽；白名单条目
+// 以「文件在场或同名 section 在场」判存活，皆无或节内已无裸名即失效红。
+export function splitSections(file, src) {
+  const parts = src.split(/^\/\/ ===== section: (\S+).*?=====$/m);
+  const sections = [{ file, name: file, src: parts[0] }];
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    sections.push({ file, name: parts[i], src: parts[i + 1] });
+  }
+  return sections;
+}
+
+export function collectViolations(entries, { allowlist = ALLOWLIST,
+    checkAllowlistPresence = true } = {}) {
+  const sections = entries.flatMap((e) => splitSections(e.file, e.src));
+  const violations = [];
+  for (const sec of sections) {
+    if (allowlist[sec.name]) continue;
+    for (const name of scanSource(sec.src)) {
+      const where = sec.name === sec.file ? sec.file : `${sec.file}[${sec.name}]`;
+      violations.push(`${where}: 缺省路径指向仓库根裸名 ${name} 且无优先分支`);
+    }
+  }
+  if (checkAllowlistPresence) {
+    for (const f of Object.keys(allowlist)) {
+      const alive = sections.filter((sec) => sec.name === f);
+      if (alive.length === 0) {
+        violations.push(`${f}: 白名单文件不存在（亦无同名 section），请移除白名单`);
+      } else if (alive.every((sec) => scanSource(sec.src).length === 0)) {
+        violations.push(`${f}: 白名单条目已失效（无裸名缺省），请移除白名单`);
+      }
+    }
+  }
+  return violations;
 }
 
 test("自测夹具：违规样本能检出", () => {
@@ -93,29 +132,44 @@ test("自测夹具：合规样本不误报", () => {
   assert.deepEqual(scanSource(good), []);
 });
 
+test("自测夹具：合并布局白名单按节生效，其他节违规不被遮蔽（#1891）", () => {
+  const container = [
+    'const A = path.join(HERE, "..", "server.mjs");',
+    "// ===== section: test_ref_read.mjs (framework) =====",
+    "const C = path.join(here, '..', 'core.mjs');",
+    "// ===== section: test_other.mjs (framework) =====",
+    'const H = path.join(HERE, "..", "console.html");',
+  ].join("\n");
+  const v = collectViolations(
+    [{ file: "test_misc_container.mjs", src: container }],
+    { allowlist: { "test_ref_read.mjs": "旧 core 夹具" } });
+  assert.deepEqual(v.sort(), [
+    "test_misc_container.mjs: 缺省路径指向仓库根裸名 server.mjs 且无优先分支",
+    "test_misc_container.mjs[test_other.mjs]: 缺省路径指向仓库根裸名 console.html 且无优先分支",
+  ]);
+});
+
+test("自测夹具：白名单条目失效与缺失都红（#1891 负面边界）", () => {
+  const clean = "// ===== section: test_ref_read.mjs (framework) =====\nconst x = 1;";
+  assert.deepEqual(collectViolations(
+    [{ file: "test_misc_container.mjs", src: clean }],
+    { allowlist: { "test_ref_read.mjs": "旧 core 夹具" } }),
+    ["test_ref_read.mjs: 白名单条目已失效（无裸名缺省），请移除白名单"]);
+  assert.deepEqual(collectViolations(
+    [{ file: "test_misc_container.mjs", src: "const x = 1;" }],
+    { allowlist: { "test_ref_read.mjs": "旧 core 夹具" } }),
+    ["test_ref_read.mjs: 白名单文件不存在（亦无同名 section），请移除白名单"]);
+});
+
 test("tests/test_*.mjs 缺省路径不得指向仓库根裸名（无优先分支）", () => {
   const files = fs.readdirSync(SCAN_DIR)
     .filter((f) => /^test_.*\.mjs$/.test(f) && f !== SELF)
     .sort();
   assert.ok(files.length > 0, `扫描目录无 test_*.mjs：${SCAN_DIR}`);
-  const violations = [];
-  for (const f of files) {
-    const src = fs.readFileSync(path.join(SCAN_DIR, f), "utf8");
-    if (ALLOWLIST[f]) {
-      if (scanSource(src).length === 0) {
-        violations.push(`${f}: 白名单条目已失效（无裸名缺省），请移除白名单`);
-      }
-      continue;
-    }
-    for (const name of scanSource(src)) {
-      violations.push(`${f}: 缺省路径指向仓库根裸名 ${name} 且无优先分支`);
-    }
-  }
-  if (!process.env.TESTS_DIR) {
-    for (const f of Object.keys(ALLOWLIST)) {
-      if (!files.includes(f)) violations.push(`${f}: 白名单文件不存在，请移除白名单`);
-    }
-  }
+  const entries = files.map((f) => ({
+    file: f, src: fs.readFileSync(path.join(SCAN_DIR, f), "utf8") }));
+  const violations = collectViolations(entries,
+    { checkAllowlistPresence: !process.env.TESTS_DIR });
   assert.deepEqual(violations, [],
     `缺省路径守卫失败（扫描 ${files.length} 件）：\n${violations.join("\n")}`);
 });

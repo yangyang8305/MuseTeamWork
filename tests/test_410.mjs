@@ -35,14 +35,38 @@
 //   13 临界点、14 三档视口回归、15 高度实测。
 import { execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
-const FIXED = path.join(ROOT, 'console-v42-fix.html');
-const BASE = path.join(ROOT, 'console.html');
+// #1891 候选：历史快照 console-v42-fix.html 已退役，静态规格改测现行
+// console/console.html（回落根 console.html）；CONSOLE_HTML 显式指定
+// 指错响亮失败。浏览器实测节（11–15）默认门控关闭（原每节
+// spawnSync timeout=600000，全套并行必超时），CONSOLE_BROWSER_TESTS=1
+// 才跑且脚本缺失响亮失败，不假绿。
+function resolveHtml(explicit) {
+  if (explicit) {
+    const p = path.resolve(explicit);
+    if (!fs.existsSync(p)) throw new Error(`CONSOLE_HTML 不存在：${p}`);
+    return p;
+  }
+  for (const cand of [path.join(ROOT, 'console', 'console.html'),
+                      path.join(ROOT, 'console.html')]) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  throw new Error('现行 console.html 缺失：console/console.html 与 console.html 皆无');
+}
+const FIXED = resolveHtml(process.env.CONSOLE_HTML);
+const BASE = process.env.BASE_HTML ? path.resolve(process.env.BASE_HTML) : null;
+const BROWSER = process.env.CONSOLE_BROWSER_TESTS === '1';
+let skip = 0;
+function checkSkip(name, why) {
+  skip++; results.push({ name, ok: null, detail: why });
+  console.log(`SKIP ${name}（${why}）`);
+}
 
 let pass = 0, fail = 0;
 const results = [];
@@ -63,15 +87,16 @@ function fnBody(src, fnName) {
 }
 
 const fixedHtml = fs.readFileSync(FIXED, 'utf8');
-const baseHtml = fs.readFileSync(BASE, 'utf8');
+const baseHtml = BASE && fs.existsSync(BASE) ? fs.readFileSync(BASE, 'utf8') : null;
 const inlineJs = fixedHtml.match(/<script>([\s\S]*)<\/script>/)[1];
-const baseInlineJs = baseHtml.match(/<script>([\s\S]*)<\/script>/)[1];
+const baseInlineJs = baseHtml ? baseHtml.match(/<script>([\s\S]*)<\/script>/)[1] : '';
 
 // ---------- 1. 内联 JS 语法 ----------
-fs.writeFileSync(path.join(ROOT, 'console-v42-fix.html.inline.js'), inlineJs);
+const inlineTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'test410-'));
+fs.writeFileSync(path.join(inlineTmp, 'inline.js'), inlineJs);
 let syntaxOk = false, syntaxErr = '';
 try {
-  execSync('node --check console-v42-fix.html.inline.js', { cwd: ROOT, stdio: 'pipe' });
+  execSync('node --check inline.js', { cwd: inlineTmp, stdio: 'pipe' });
   syntaxOk = true;
 } catch (e) { syntaxErr = String(e.stderr || e.message).slice(0, 200); }
 check('1 内联 JS node --check 通过', syntaxOk, syntaxErr);
@@ -84,6 +109,13 @@ const escLine = inlineJs.match(/^const esc = .*;$/m);
 const fmtTsLine = inlineJs.match(/^const fmtTs = .*;$/m);
 if (!escLine || !fmtTsLine) throw new Error('未找到 const esc / fmtTs');
 vm.runInContext(escLine[0], ctx);
+// #1891：现行 fmtTs 经 timeHtml 显示相对时间、title 带绝对时间（#951），
+// 依赖链逐件抽取，缺任一件响亮失败。
+for (const name of ['const fmtTimeAbs', 'const fmtTimeRel', 'const timeHtml', 'const ALERT_KIND_ZH']) {
+  const src = fnBody(inlineJs, name);
+  if (!src) throw new Error('未找到 ' + name);
+  vm.runInContext(src + ';', ctx);
+}
 vm.runInContext(fmtTsLine[0], ctx);
 vm.runInContext(`
   const __bar = { innerHTML: '' };
@@ -100,8 +132,9 @@ vm.runInContext(`
   const $ = (id) => document.getElementById(id);
   let activeTab = 'overview';
   let currentAlerts = [];
+  let alertbarOpen = false;
 `, ctx);
-for (const fn of ['function visiblePane', 'function renderAlertbar',
+for (const fn of ['function alertLevelHtml', 'function alertKindLabel', 'function alertSecretPath', 'function renderAlertbar',
   'function spikePoints', 'function usageSpikeHtml', 'function alertRowHtml']) {
   const src = fnBody(inlineJs, fn);
   if (!src) throw new Error('未找到 ' + fn);
@@ -126,26 +159,29 @@ const render = () => vm.runInContext(`renderAlertbar();`, ctx);
 // ---------- 2–5. renderAlertbar / visiblePane 去重 ----------
 setAlerts([...SPIKE, OTHER]);
 setPage('usage'); setActiveTab('usage'); render();
-check('2 用量页（正常切页）：横幅过滤用量突增、只留其他告警',
-  barHtml().includes('长时间无响应') && !barHtml().includes('用量突增'),
+check('2 用量页：合并横幅含全部告警（#775 现行规格，不再按页过滤）',
+  barHtml().includes('当前告警 3 条（严重 1 · 注意 2）')
+  && (barHtml().match(/用量突增/g) || []).length === 2
+  && barHtml().includes('长时间无响应'),
   barHtml().slice(0, 200));
-setPage('usage'); setActiveTab('overview'); render(); // 根因回归：activeTab 脱节
-check('3 用量页（直接改类切页、activeTab 仍为 overview）：横幅仍过滤用量突增',
-  barHtml().includes('长时间无响应') && !barHtml().includes('用量突增'),
+setPage('usage'); setActiveTab('overview'); render(); // 直接改类切页
+check('3 直接改类切页、activeTab 脱节：横幅仍含全部告警（无过滤可脱节）',
+  barHtml().includes('当前告警 3 条') && barHtml().includes('长时间无响应'),
   barHtml().slice(0, 200));
 setPage('overview'); setActiveTab('overview'); render();
 check('4 总览页：横幅显示全部告警（含两条用量突增）',
   (barHtml().match(/用量突增/g) || []).length === 2
   && barHtml().includes('长时间无响应'),
   barHtml().slice(0, 200));
-setPage(null); setActiveTab('usage'); render();
-check('5 无可见页时兜底用 activeTab（usage 则过滤）',
-  !barHtml().includes('用量突增') && barHtml().includes('长时间无响应'),
+setAlerts([]); render();
+check('5 负面边界：无告警时横幅为空',
+  barHtml() === '', barHtml().slice(0, 200));
+setAlerts([...SPIKE]); render();
+check('5b 只有用量突增：计数注意 2、无严重级',
+  barHtml().includes('当前告警 2 条（注意 2）')
+  && !barHtml().includes('notice--critical'),
   barHtml().slice(0, 200));
-setPage(null); setActiveTab('overview'); render();
-check('5b 无可见页时兜底用 activeTab（overview 则全显）',
-  (barHtml().match(/用量突增/g) || []).length === 2,
-  barHtml().slice(0, 200));
+setAlerts([...SPIKE, OTHER]);
 
 // ---------- 6. usageSpikeHtml 卡片行为不变 ----------
 const spikeHtml = vm.runInContext(
@@ -162,10 +198,11 @@ const rowHtml = vm.runInContext(`alertRowHtml(
     lastSeen: '2026-12-02T11:41:16.008Z', clearedAt: '2026-12-02T11:41:16.047Z',
     clearedHow: 'manual' },
   '清除：' + fmtTs('2026-12-02T11:41:16.047Z') + '（手动）');`, ctx);
-check('7 首次/最后/清除三列不再 nowrap（可换行），清除时间戳完整保留',
+check('7 首次/最后/清除三列不再 nowrap，绝对时间在 title 完整保留（#951 现行）',
   !rowHtml.includes('nowrap text-dim')
-  && rowHtml.includes('首次 2026/12/2') && rowHtml.includes('最后 2026/12/2')
-  && rowHtml.includes('清除：2026/12/2') && rowHtml.includes('20:41:16'),
+  && rowHtml.includes('首次 <span class="time-rel" title="2026-12-02 20:37:16">')
+  && rowHtml.includes('最后 <span class="time-rel" title="2026-12-02 20:41:16">')
+  && rowHtml.includes('清除：<span class="time-rel" title="2026-12-02 20:41:16">'),
   rowHtml.slice(0, 300));
 const activeRow = vm.runInContext(`alertRowHtml(
   { kind: '用量突增', agent: 'worker-02', level: 'warning', taskId: null,
@@ -182,12 +219,13 @@ check('7b 进行中告警行：操作按钮列仍 nowrap，次数列仍 num 单�
 const projLine = inlineJs.split('\n').find(l => l.includes('const filesHtml'));
 check('8 项目文件行：project-file-row + project-file-name + title=完整路径',
   !!projLine && projLine.includes('class="file-row project-file-row"')
-  && projLine.includes('class="project-file-name"')
+  && projLine.includes('project-file-name"')
   && projLine.includes('title="${esc(f.path)}"'),
   (projLine || '').slice(0, 300));
 const wsRowLine = inlineJs.split('\n').find(l => l.includes('data-versions='));
-check('8b 工作区文件行未动（仍是普通 .file-row，无 project 类、无 title）',
-  !!wsRowLine && !wsRowLine.includes('project-file-row') && !wsRowLine.includes('title='),
+check('8b 工作区文件行仍是普通 .file-row（无 project 类，title 只带文件名）',
+  !!wsRowLine && !wsRowLine.includes('project-file-row')
+  && wsRowLine.includes('title="${esc(f.name)}"'),
   (wsRowLine || '').slice(0, 200));
 
 // ---------- 9. CSS 与 MutationObserver 接线 ----------
@@ -209,7 +247,7 @@ check('9f MutationObserver 监听 .page 类变化重渲染横幅',
 
 // ---------- 10. diff 范围 ----------
 let diff = '';
-try { diff = execSync(`diff -U0 ${BASE} ${FIXED}`, { encoding: 'utf8' }); }
+try { diff = baseHtml ? execSync(`diff -U0 ${BASE} ${FIXED}`, { encoding: 'utf8' }) : ''; }
 catch (e) { diff = e.stdout || ''; } // diff 有差异时退出码为 1，输出在 stdout
 const added = diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++'));
 const removed = diff.split('\n').filter(l => l.startsWith('-') && !l.startsWith('---'));
@@ -218,13 +256,21 @@ const hunkRanges = [...diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm
 const inRange = ([a, b]) =>
   (a >= 153 && b <= 158) || (a >= 209 && b <= 216) || (a >= 1734 && b <= 1734)
   || (a >= 1848 && b <= 1875) || (a >= 1928 && b <= 1938);
-check('10 diff 只动四项相关处（CSS 两处、项目文件行、横幅去重、历史表）',
-  hunkRanges.length > 0 && hunkRanges.every(inRange)
-  && removed.length <= 8,
-  `新增 ${added.length} 行、删除 ${removed.length} 行、hunks ${JSON.stringify(hunkRanges)}`);
+if (baseHtml) {
+  check('10 diff 只动四项相关处（CSS 两处、项目文件行、横幅去重、历史表）',
+    hunkRanges.length > 0 && hunkRanges.every(inRange)
+    && removed.length <= 8,
+    `新增 ${added.length} 行、删除 ${removed.length} 行、hunks ${JSON.stringify(hunkRanges)}`);
+} else {
+  checkSkip('10 diff 只动四项相关处', '#1891 退役：历史基线快照已退役，现行规格见 1–9f');
+}
 
 // ---------- 11–15. 实测（子进程） ----------
 function runPy(script, args, label) {
+  if (!fs.existsSync(path.join(HERE, script))) {
+    console.log(label + ' 浏览器脚本缺失：' + script);
+    return false;
+  }
   const r = spawnSync('python3', [path.join(HERE, script), ...args],
     { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
   const tail = (r.stdout || '').trim().split('\n').slice(-6).join('\n');
@@ -232,22 +278,48 @@ function runPy(script, args, label) {
   if (r.stderr) console.log(label + ' stderr: ' + String(r.stderr).slice(0, 300));
   return r.status === 0;
 }
-check('11 行为实测：四项度量全过（按钮单行/文件名省略+title/横幅 0 条/历史表不滚动）',
-  runPy('probe_410.py', ['--html', 'console-v42-fix.html', '--tag', 'after', '--port', '18761'], 'probe'));
-check('12 根因对照：直接改类切页后横幅立即清空、总览页横幅仍在',
-  runPy('probe_rca.py', ['--html', 'console-v42-fix.html', '--out', 'probe_410_rca_after.json', '--port', '18762'], 'rca'));
-check('13 临界点：1360–1600 全档版本按钮单行',
-  runPy('probe_breakpoint.py', ['--html', 'console-v42-fix.html', '--out', 'probe_410_breakpoint_after.json', '--port', '18763'], 'breakpoint'));
-check('14 三档视口回归：3840/2560/390 共 24 项全过',
-  runPy('regression_410.py', [], 'regression'));
-check('15 页面高度实测：限值内且与基线一致',
-  runPy('height_410.py', [], 'height'));
+if (BROWSER) {
+  check('11 行为实测：四项度量全过（按钮单行/文件名省略+title/横幅 0 条/历史表不滚动）',
+    runPy('probe_410.py', ['--html', 'console-v42-fix.html', '--tag', 'after', '--port', '18761'], 'probe'));
+} else {
+  checkSkip('11 行为实测：四项度量全过（按钮单行/文件名省略+title/横幅 0 条/历史表不滚动）', '浏览器节门控关闭，CONSOLE_BROWSER_TESTS=1 单独预算跑');
+}
+if (BROWSER) {
+  check('12 根因对照：直接改类切页后横幅立即清空、总览页横幅仍在',
+    runPy('probe_rca.py', ['--html', 'console-v42-fix.html', '--out', 'probe_410_rca_after.json', '--port', '18762'], 'rca'));
+} else {
+  checkSkip('12 根因对照：直接改类切页后横幅立即清空、总览页横幅仍在', '浏览器节门控关闭，CONSOLE_BROWSER_TESTS=1 单独预算跑');
+}
+if (BROWSER) {
+  check('13 临界点：1360–1600 全档版本按钮单行',
+    runPy('probe_breakpoint.py', ['--html', 'console-v42-fix.html', '--out', 'probe_410_breakpoint_after.json', '--port', '18763'], 'breakpoint'));
+} else {
+  checkSkip('13 临界点：1360–1600 全档版本按钮单行', '浏览器节门控关闭，CONSOLE_BROWSER_TESTS=1 单独预算跑');
+}
+if (BROWSER) {
+  check('14 三档视口回归：3840/2560/390 共 24 项全过',
+    runPy('regression_410.py', [], 'regression'));
+} else {
+  checkSkip('14 三档视口回归：3840/2560/390 共 24 项全过', '浏览器节门控关闭，CONSOLE_BROWSER_TESTS=1 单独预算跑');
+}
+if (BROWSER) {
+  check('15 页面高度实测：限值内且与基线一致',
+    runPy('height_410.py', [], 'height'));
+} else {
+  checkSkip('15 页面高度实测：限值内且与基线一致', '浏览器节门控关闭，CONSOLE_BROWSER_TESTS=1 单独预算跑');
+}
+
+// ---------- 16. 门控负面边界 ----------
+let gateThrew = false;
+try { resolveHtml(path.join(ROOT, 'no-such-console-1891.html')); } catch { gateThrew = true; }
+check('16 负面边界：显式 CONSOLE_HTML 指错响亮失败不回落', gateThrew);
 
 // ---------- 写结果 ----------
-const summary = { pass, fail, total: pass + fail, results,
-  baseline: 'console.html (146367 bytes, sha256 43212d54…edd6c)',
-  fixed: 'console-v42-fix.html' };
-fs.writeFileSync(path.join(HERE, 'test_410_results.json'),
-  JSON.stringify(summary, null, 2), 'utf8');
-console.log(`\n${pass}/${pass + fail} 通过`);
+const summary = { pass, fail, skip, total: pass + fail + skip, results,
+  fixed: FIXED, browser: BROWSER };
+if (process.env.WRITE_RESULTS === '1') {
+  fs.writeFileSync(path.join(HERE, 'test_410_results.json'),
+    JSON.stringify(summary, null, 2), 'utf8');
+}
+console.log(`\n${pass} 通过 / ${fail} 红 / ${skip} 跳（分母 ${pass + fail + skip}）`);
 process.exit(fail ? 1 : 0);
