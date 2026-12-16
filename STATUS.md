@@ -6601,3 +6601,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持 #1865/#1868/#1872（进度消息 #2507 三件处理中）；worker-02 补派 #1875 碎片 121-160、#1876 冒烟 dy、#1877 根 b64 第八批清单，规格复述 #2510。成员各持 3 件，验收交下一轮。交付清单 deliveries/v344.md。
 - 遗留：#1865/#1868/#1872/#1875-#1877 验收、全套红件（python2/stubs18）定位修复、碎片合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 10:29 轮（建造轮，收尾延长：验收1865/1872/1876/1877四件待审清零、全套退出1、排满1878-1881）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 22332、待审 4、open 2、总数 1877）；FAIL ⑤ critical usage-line:chovy:91、usage-forecast:chovy:100、usage-forecast:worker-02:100（属实）。用量 age chovy 0.29/worker-01 0.17/worker-02 0.09 小时，1 小时内；派活守门 live worker-01 31% asof 10:20、worker-02 49% asof 10:25，低于 95% 停派线。交付清单审计：v344 未勾全套转绿、#1865/#1868/#1872/#1875-#1877 验收、碎片合入、根清理、收尾汇总，本轮验收四件写 v345。
+- 验收并批准 4 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x4）：#1865 alpha1 40件合并3候选（19606B afd27021…，mjs红3 changelog_930、py Ran62 OK skipped3，只出候选；总管核原件40/40已不在仓库tests/，候选不合入避免重复覆盖）；#1872 汇总至1870（3624B 08006bab…，汇总106582B 6ea13e11…）；#1876 冒烟dy四格一致（1603B 0e736672…，总管 smoke_dual_check 20261216dy 复跑退出0）；#1877 根b64第八批清单（19386B cdd2a6b3…，A18/A'4/B1/C17，只出清单）。
+- 上轮后合入 653b1a8 merge fragments 81-120 delete originals（#1871候选，删原件31件，tests/test_*现321件）已在仓库，本轮全套验出其带入python红9，见下。
+- 全套退出1不报绿（work/suite-20261216-1029.log，TMPDIR仓库外）：python 2314/2328 红10跳4（batch1871节红9：dispatch_log/transcript令牌2、dupcheck用量守门5、topic_generic3 2；probe over_limit 1；secret_scan_969已转绿）、node-verify 408/408、tests-stubs 1530/1600 红16跳54（test_408/410超时、usage_history_932、journal11、review_bulk退役节等）、probe-console-live 10/10 PASS。套件生成物6件已还原。
+- 冒烟 dz 源总管双路放置：62B sha 249a9de4…，fleet-ws PUT与中转.b64在位，smoke_source_gate退出0。
+- 本轮排满（正文不要求用量行，含编码纪律与code-review-skill、报告真实sha禁占位符）：worker-01持#1868在途+补派#1879汇总至1877、#1880 python红修复候选（后更正消息#2525扩至红10）；worker-02持#1875在途+补派#1878冒烟dz、#1881 stubs红分组首组修复。规格复述#2516/#2517。成员各持3件，验收交下一轮。交付清单deliveries/v345.md。
+- 遗留：#1868/#1875/#1878-#1881验收、全套红件（python10/stubs16）定位修复、碎片合入、根清理后续批次、收尾汇总交主人（24:00已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
