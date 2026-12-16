@@ -329,6 +329,15 @@ def _line_reads_file(line):
     return any(marker in line for marker in _READ_MARKERS)
 
 
+def _is_exists_guard_line(line):
+    """[#1874] existsSync 守卫行：合并候选的
+    const __missing... = ["../server-....mjs"].some((p) => !existsSync(...))
+    本意是夹具缺失时 skip，守卫字符串不是必填夹具引用，预检不扫。
+    只认 __missing 变量 + .some( + existsSync 三者同行，真引用
+    （readFileSync 等）不在此列，缺失仍报。"""
+    return "__missing" in line and ".some(" in line and "existsSync" in line
+
+
 def _html_token_false_positive(text, m):
     """注释行里的 .html 词是否误报（任务 #726）。
 
@@ -565,8 +574,18 @@ def collect_fixture_references(root):
             except OSError:
                 continue
             rel = os.path.relpath(test_file, root)
+            # [#1874] 本文件 existsSync 守卫声明的可选夹具名：节内
+            # 候选数组/注释再点名同一文件也属可选，不算必填引用。
+            _guard_basenames = set()
+            for _gl in lines:
+                if _is_exists_guard_line(_gl):
+                    for _qm in _QUOTED_STRING.finditer(_gl):
+                        _guard_basenames.add(
+                            _qm.group(1).replace("\\", "/").split("/")[-1])
             for lineno, line in enumerate(lines, 1):
                 if line.lstrip().startswith("import "):
+                    continue
+                if _is_exists_guard_line(line):  # [#1874] 守卫行不扫
                     continue
                 if ('"../"' not in line and "'../'" not in line
                         and '".."' not in line and "'..'" not in line
@@ -580,8 +599,8 @@ def collect_fixture_references(root):
                     if _is_placeholder_reference(raw):
                         continue
                     basename = _fixture_basename(raw)
-                    if basename is None:
-                        continue
+                    if basename is None or basename in _guard_basenames:
+                        continue  # [#1874] 守卫声明的可选夹具
                     if ("../" not in raw and '".."' not in line
                             and "'..'" not in line):
                         continue
@@ -602,6 +621,8 @@ def collect_fixture_references(root):
             for lineno, line in enumerate(lines, 1):
                 if line.lstrip().startswith("import "):
                     continue
+                if _is_exists_guard_line(line):  # [#1874] 守卫行不扫
+                    continue
                 if _is_comment_line(line):
                     # 注释行：先去掉 URL，再扫裸 .html 文件名；
                     # #726：更长点分名的前缀与路径里的一段不算引用。
@@ -614,6 +635,8 @@ def collect_fixture_references(root):
                             # 只是路径形状示例，不是夹具引用。
                             continue
                         basename = m.group(0)
+                        if basename in _guard_basenames:
+                            continue  # [#1874] 守卫声明的可选夹具
                         key = (rel, "html:" + basename)
                         if key in seen:
                             continue
@@ -654,8 +677,8 @@ def collect_fixture_references(root):
                     if _is_placeholder_reference(raw):
                         continue
                     basename = _html_basename(raw)
-                    if basename is None:
-                        continue
+                    if basename is None or basename in _guard_basenames:
+                        continue  # [#1874] 守卫声明的可选夹具
                     # 本次出现的候选组（先算出来：去重时也要用——
                     # 同一文件名先在头注出现、后在候选数组出现时，
                     # 首次记录仍要并入候选组，否则组里缺成员）。
