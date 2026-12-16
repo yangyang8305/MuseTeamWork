@@ -1,6 +1,8 @@
 # #1871 merged candidate test_fragments_batch1871.py: 40 alphabetical next fragments batch1871, original filenames as section names, assertions verbatim.
 # Closure isolation per section (function), import union, TestCase subclasses registered with section prefix.
 # Historical-fixture sections conditionally skipped when fixture missing, original retained. Candidate only.
+# #1887: 9-red fix candidate (dispatch_log/transcript token accessor, dupcheck usage-guard live injection,
+# topic_generic3 scan core-word) against repo fleet_send.py; see task-1887/report.md. Candidate only.
 from contextlib import redirect_stderr, redirect_stdout
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -3438,8 +3440,9 @@ def _section_test_fleet_send_dispatch_log():
 
         def test_token_values_never_enter_dispatch_log(self):
             # 验收 4：日志不含令牌值——标题/正文里夹带令牌原文也被清洗。
-            bus_key = self.fleet_send.KEY
-            chovy_token = self.fleet_send.TOK
+            # #1887: lazy secrets (#1557) renamed KEY/TOK to _KEY/_TOK
+            # behind _secrets(); stub values still come from tmp files.
+            bus_key, chovy_token = self.fleet_send._secrets()
             self.headseq_plan = [400, 401]
             sneaky_title = f"演练标题 {chovy_token}"
             sneaky_body = f"正文夹带 {bus_key} 与 {chovy_token}"
@@ -3779,9 +3782,16 @@ def _section_test_fleet_send_dupcheck():
             path.write_text(json.dumps(usage), encoding="utf-8")
             fleet_send.USAGE_FILE = str(path)
 
+        def _live_down(self):
+            raise OSError("live usage unreachable (stub)")
+
         def _guard(self, pct, **kw):
+            # #1887: usage_guard reads live history first (#1218); the
+            # local usage.json assertions below are local-fallback spec,
+            # so inject live-unreachable instead of depending on live data.
             self._write_usage([("worker-01", pct)], **kw)
-            return fleet_send.usage_guard("worker-01")
+            return fleet_send.usage_guard("worker-01",
+                                          fetch_live=self._live_down)
 
         def test_79_pct_allowed(self):
             blocked, info = self._guard(79)
@@ -3821,14 +3831,51 @@ def _section_test_fleet_send_dupcheck():
 
         def test_missing_file_skips_guard(self):
             fleet_send.USAGE_FILE = str(self.root / "no-such-usage.json")
-            blocked, info = fleet_send.usage_guard("worker-01")
+            blocked, info = fleet_send.usage_guard(
+                "worker-01", fetch_live=self._live_down)
             self.assertFalse(blocked, info)
             self.assertIn("warning", info)
 
         def test_no_record_skips_guard(self):
             self._write_usage([("worker-02", 99)])
-            blocked, info = fleet_send.usage_guard("worker-01")
+            blocked, info = fleet_send.usage_guard(
+                "worker-01", fetch_live=self._live_down)
             self.assertFalse(blocked, info)
+            self.assertIn("warning", info)
+
+        def test_live_record_overrides_local_file(self):
+            # #1887 spec: live history is the source of truth; a stale
+            # local file must neither block nor unblock against live.
+            from datetime import datetime, timedelta, timezone
+            fresh = (datetime.now(timezone.utc)
+                     - timedelta(minutes=5)).isoformat()
+            self._write_usage([("worker-01", 10)])
+            blocked, info = fleet_send.usage_guard(
+                "worker-01",
+                fetch_live=lambda: [{"member": "worker-01",
+                                     "week_pct": 95, "asof": fresh}])
+            self.assertTrue(blocked, info)
+            self.assertEqual(info["source"], "live")
+            self._write_usage([("worker-01", 99)])
+            blocked, info = fleet_send.usage_guard(
+                "worker-01",
+                fetch_live=lambda: [{"member": "worker-01",
+                                     "week_pct": 10, "asof": fresh}])
+            self.assertFalse(blocked, info)
+            self.assertEqual(info["source"], "live")
+
+        def test_stale_live_record_does_not_block(self):
+            # #1887 negative boundary: live data over 1h old is stale
+            # and must not block dispatch, even at/over the pause line.
+            from datetime import datetime, timedelta, timezone
+            stale = (datetime.now(timezone.utc)
+                     - timedelta(hours=2)).isoformat()
+            blocked, info = fleet_send.usage_guard(
+                "worker-01",
+                fetch_live=lambda: [{"member": "worker-01",
+                                     "week_pct": 99, "asof": stale}])
+            self.assertFalse(blocked, info)
+            self.assertTrue(info.get("stale"), info)
             self.assertIn("warning", info)
 
 
@@ -6869,11 +6916,24 @@ def _section_test_fleet_send_topic_generic3():
     class TestFourTitlesDispatch(Generic2TestBase):
         """#716/#717/#718/#719 四款标题不带 --force 能建出。"""
 
-        def test_716_title_dispatches(self):
+        def test_716_title_blocked_by_scan_core_word(self):
+            # #1887: #1586 made scan a core-word synonym of the scan
+            # term in TITLE_716, so it now legitimately hits the scan
+            # fixture files / #714. The pre-#1586 allow assertion is
+            # an obsolete snapshot and is retired; do not re-allow it.
             code, data, out, err = self._dispatch(TITLE_716)
+            self.assertEqual(code, 6, out + err)
+            self.assertEqual(self.created, [])
+            self.assertIn("scan", out)
+
+        def test_716_generic_words_without_scan_dispatch(self):
+            # Live #724 spec retained: generic words alone (console /
+            # alert / rework / version token) must not block dispatch.
+            title = TITLE_716.replace("扫描", "")
+            code, data, out, err = self._dispatch(title)
             self.assertEqual(code, 0, out + err)
             self.assertEqual(len(self.created), 1)
-            self.assertEqual(self.created[0]["title"], TITLE_716)
+            self.assertEqual(self.created[0]["title"], title)
 
         def test_717_title_dispatches(self):
             code, data, out, err = self._dispatch(TITLE_717)
@@ -6921,14 +6981,23 @@ def _section_test_fleet_send_topic_generic3():
     class TestCheckTopicDryRun(Generic2TestBase):
         """新版 --check-topic 对四款标题放行、对真重复拦截。"""
 
-        def test_check_topic_four_titles_allow(self):
-            for title in (TITLE_716, TITLE_717, TITLE_718, TITLE_719):
+        def test_check_topic_three_titles_allow_716_blocks(self):
+            # #1887: TITLE_716 blocks on the scan core word (#1586);
+            # the other three #724 titles still allow.
+            for title in (TITLE_717, TITLE_718, TITLE_719):
                 code, data, out, err = self._run_main(
                     ["fleet_send.py", "--check-topic", title])
                 self.assertEqual(code, 0, f"{title}: {out} {err}")
                 self.assertEqual(data["verdict"], "allow")
                 self.assertEqual(data["repo_hits"], [])
                 self.assertEqual(data["task_hits"], [])
+            code, data, out, err = self._run_main(
+                ["fleet_send.py", "--check-topic", TITLE_716])
+            self.assertEqual(code, 6, out + err)
+            self.assertEqual(data["verdict"], "block")
+            matched = [w for hit in data["repo_hits"]
+                       for w in hit["matched"]]
+            self.assertIn("scan", matched)
 
         def test_check_topic_duplicate_blocked(self):
             code, data, out, err = self._run_main(
@@ -7196,8 +7265,9 @@ def _section_test_fleet_send_transcript():
 
         def test_token_values_never_enter_log(self):
             # 验收 5：令牌值不进日志——标题/正文里夹带令牌原文也被清洗。
-            bus_key = self.fleet_send.KEY
-            chovy_token = self.fleet_send.TOK
+            # #1887: lazy secrets (#1557) renamed KEY/TOK to _KEY/_TOK
+            # behind _secrets(); stub values still come from tmp files.
+            bus_key, chovy_token = self.fleet_send._secrets()
             self.headseq_plan = [400, 401]
             sneaky_title = f"演练标题 {chovy_token}"
             sneaky_body = f"正文夹带 {bus_key} 与 {chovy_token}"
