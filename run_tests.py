@@ -335,10 +335,14 @@ def _html_token_false_positive(text, m):
     两类不算引用：①词后紧跟 "."，它是更长点分名的前缀（如
     console-ui-701.html.b64、console-v36.html.dec，.b64/.dec 才是
     夹具/基线）；②词前是路径里的一段——词前（允许隔空格）是 "/"
-    （如 /tmp/xxx-mut.html、"tools.mjs / board.html" 里的 board.html）。
+    （如 /tmp/xxx-mut.html、"tools.mjs / board.html" 里的 board.html）；
+    ③词前紧跟 "="，它是赋值示例（如 CONSOLE_HTML=baseline.html，
+    #1870 实证两处注释占位、代码不引用）。
     其余注释词（如 #706 头注点名的 console-ui-706.html）照旧认。
     """
     if m.end() < len(text) and text[m.end()] == ".":
+        return True
+    if m.start() > 0 and text[m.start() - 1] == "=":
         return True
     return re.search(r"/\s*$", text[:m.start()]) is not None
 
