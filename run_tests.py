@@ -364,7 +364,10 @@ def _html_token_false_positive(text, m):
 # 占位名、引号串本身带方括号的写法；注释头注点名的真实夹具实名
 # （如 console-v80.html 这类带版本号的实名，未被占位括号包裹、
 # 不含 path-to）照旧认，不得一刀切忽略注释导致真缺失漏报。
-_PLACEHOLDER_MARKERS = ("path-to", "path_to")
+# "no-such-" 前缀是负面用例故意指向不存在文件的命名约定
+# （2026-12-16 #1891 合入 test_408/410 后预检误拦全套实证）：
+# 这类引用期望解析抛错，文件存在反而破坏用例，故不算夹具引用。
+_PLACEHOLDER_MARKERS = ("path-to", "path_to", "no-such-")
 _PLACEHOLDER_PAIRS = (("[", "]"), ("<", ">"), ("{", "}"))
 
 

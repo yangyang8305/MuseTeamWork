@@ -64,6 +64,17 @@ class FixturePrecheckPlaceholder967(unittest.TestCase):
             "const q = fs.readFileSync('[console-v997.html]');\n")
         self.assertEqual(problems, [])
 
+    def test_no_such_negative_fixture_passes(self):
+        # 负面用例故意指向不存在文件（no-such- 前缀约定），
+        # 预检不得误拦；同文件真实缺失仍须拦（防一刀切）。
+        problems = self.check(
+            "try { resolveHtml(path.join(ROOT, "
+            "'no-such-console-1891.html')); } catch {}\n"
+            "const s = fs.readFileSync("
+            "path.join(HERE, 'console-v81.html'), 'utf8');\n")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("console-v81.html", problems[0]["message"])
+
     def test_header_real_fixture_missing_still_blocked(self):
         # 头注点名的真实实名不得一刀切忽略注释。
         problems = self.check(
