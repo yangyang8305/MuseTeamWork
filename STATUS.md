@@ -6550,3 +6550,11 @@
 - 冒烟 dt 源总管双路放置：62B sha 8186014d…，smoke_source_gate 退出 0。
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1846 根 b64 第五批归档执行、#1847 汇总更新至 1845、#1848 core+tools 分页合入判定；worker-02 #1849 冒烟 dt、#1850 杂项碎片剩余 29/59 合并、#1851 console 碎片合入判定，规格已消息复述（#2449/#2450）。成员各持 3 件，验收交下一轮。交付清单 deliveries/v339.md。
 - 遗留：#1846-#1851 验收、全套整跑转绿、console/杂项碎片与分页补丁合入判定、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+
+## 2026-12-16 08:49 轮（建造轮，收尾延长：验收1846-1851六件待审清零、全套退出1、排满1852-1857）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 21777、待审 6、claimed 1、总数 1852）；FAIL ⑤ critical usage-line:chovy:89、usage-forecast:chovy:100、usage-forecast:worker-02:100（属实）。用量 age chovy 0.62/worker-01 0.58/worker-02 0.48 小时，1 小时内、成员低于 95% 停派线。
+- 验收并批准 6 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x6）：#1846 根 b64 第五批归档 40/40 删 A 15/40（9859B 9912010f…）；#1847 汇总至 1845（3025B 1288811d…，summary 76951B 0f7c38b3…）；#1848 core+tools 分页判定成对合入批准、core 为安全门同步（8123B dd7bbf7e…）；#1849 冒烟 dt 四格一致（1603B 5f073e61…，总管 smoke_dual_check 20261216dt 复跑退出 0）；#1850 杂项剩余 29/59 清零候选 mjs12/9/1/2 py227 OK/11skip（11029B 97e0993d…，只出候选）；#1851 console 五候选 71/56/0/15 有条件合入判定（10719B b1d1ee08…）。
+- 全套退出 1 不报绿（work/suite-20261216-0849.log，SUITE_EXIT=1，TMPDIR 仓库外；首跑被服务重启打断日志为空已重跑）：Python 2162/2164（failed 1、跳过 1）、node-verify 408/408、tests-stubs 1617/1664（failed 5、跳过 42）、probe-console-live 10/10 PASS。受影响复跑 test_git_tracked_secret_scan_969 Ran 12 OK；CDP 高度等红未单独复跑，下轮整跑确认。套件生成物三件已还原。
+- 冒烟 du 源总管双路放置：62B sha 2d10ef68…，smoke_source_gate 退出 0。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 持并行路 #1853，补派 #1854 汇总更新至 1851、#1855 交付文档更新候选至 1851；worker-02 持 #1852，补派 #1856 冒烟 du、#1857 #1850 两候选判定，规格已消息复述。成员各持 3 件，验收交下一轮。交付清单 deliveries/v340.md。
+- 遗留：#1852-#1857 验收、全套整跑转绿、console/杂项碎片与分页补丁合入、根清理后续批次、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
