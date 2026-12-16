@@ -6676,3 +6676,13 @@
 - 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1918 汇总至 1917、#1919 碎片 1913/1911 合入判定、#1920 交付文档三件至 1917；worker-02 #1921 冒烟 eg、#1922 batch1897 与高度合入前置复核、#1923 全套红件分组修复候选。规格复述 #2586/#2587。成员各持 3 件（1923 queued 待领），验收交下一轮。交付清单 deliveries/v352.md。
 - 遗留：#1918-#1923 验收、全套红件（python3/stubs24）定位修复与候选合入、根清理 C 件去向、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
 - 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。
+
+## 2026-12-16 13:09 轮（建造轮，收尾延长：验收1918-1926九件待审清零、预检两处误拦修复、全套退出1、排满1927-1932）
+- 轮初 ensure_tunnel PASS，round_check2 9/10（headSeq 23154、待审 7、claimed 2、总数 1926）；FAIL ⑤ critical usage-line:chovy:93 与 usage-forecast:chovy:100/worker-02:100（属实）。用量 age chovy 0.47/worker-01 0.46/worker-02 0.36 小时，1 小时内；派活守门 live worker-01 32% asof 12:43、worker-02 54% asof 12:49，低于 95% 停派线。交付清单审计：v352 未勾 #1918-#1923 验收、全套转绿、根清理 C 件、收尾汇总，本轮验收九件（含并行路 #1924-#1926）写 v353。tests/test_* 现 304 件（batch1913/1911 已由并行路合入 1996c3e/5cef03b）。
+- 验收并批准 9 件，待审清零（报告取回核 sha 存 incoming/task-N/，A7A 本机 review_task.py 评审 200x9）：#1918 汇总至 1917（2649B 8f274c62…，summary 165855B e73890b2…）；#1919 碎片 1913/1911 两候选条件 GO 判定（9702B 6b4ee6ee…）；#1920 文档三件至 1917（3265B 097a4d2b…）；#1921 冒烟 eg 四格一致（1603B 93581375…，总管 smoke_dual_check 20261216eg 复跑退出 0）；#1922 batch1897 与高度前置复核（5855B 9906e685…）；#1923 python 红首组 batch1875 loader 候选（5774B ae5901cb…）；#1924 E 组 121-160 盘点 40/40 退役 20/活 20（13345B 72407dfa…）；#1925 E 组合并候选退役 20/活 20 真回归 0（8270B 6215c760…）；#1926 batch1866b 永久退役 32/34 候选（4427B 6de7838c…）。
+- 全套初跑退出 2 未启动：batch1913 合入后夹具预检误拦 console-ui-756.html 两处——注释「（.b64）明文」二选一说明、代码候选组 console.html 跨组去重丢组员。总管亲手修（编码纪律已读卡）：run_tests.py _html_token_false_positive 加（.b64）后缀排除、collect 去重保留多组组员身份；回归用例先红后绿，tests/test_fixture_precheck_placeholder_967.py 13/13。
+- 全套重跑退出 1 不报绿（work/suite-20261216-1309c.log，SUITE_EXIT=1，TMPDIR 仓库外）：python 2295/2302 红3跳4（batch1875 loader、batch1883 diag_bundle manifest、batch1913 高度 over_limit）、node-verify 408/408、tests-stubs 1786/1937 红83跳68（较 1249 红24 大幅上升，与 batch1913/1911 合入带入条件退役节恢复有关，未逐项定位不冒充）、probe-console-live 10/10 PASS。套件生成物 tests/test_406_results.json 已还原。
+- 冒烟 eh 源总管双路放置：62B sha 9882dd38…，fleet-ws PUT 与中转 .b64 在位，smoke_source_gate 退出 0。更新日志重新生成部署：150 条，传 A7A ~/fleet-console/changelog.json（先备份 .bak-1309），本机 /api/changelog 核 generatedAt 2026-12-16T13:23:46+09:00 为当轮时间。
+- 本轮排满（正文不要求用量行，含编码纪律与 code-review-skill、报告真实 sha 禁占位符）：worker-01 #1927 汇总至 1926、#1928 碎片 F 组 161-200 盘点、#1929 文档三件至 1926；worker-02 #1930 冒烟 eh、#1931 碎片 1925/1926 合入判定、#1932 全套红余组修复候选。规格复述 #2597/#2598。成员各持 3 件，验收交下一轮。交付清单 deliveries/v353.md。
+- 遗留：#1927-#1932 验收、全套红件（python3/stubs83）定位修复与候选合入、根清理 C 件去向、收尾汇总交主人（24:00 已过，按延长继续，不提前收工）。工作区未提交改动只提交本轮文件。
+- 无需主人决定的事：轮次汇报按主人命令停止，本轮不发完成汇总。

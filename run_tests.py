@@ -346,9 +346,14 @@ def _html_token_false_positive(text, m):
     夹具/基线）；②词前是路径里的一段——词前（允许隔空格）是 "/"
     （如 /tmp/xxx-mut.html、"tools.mjs / board.html" 里的 board.html）；
     ③词前紧跟 "="，它是赋值示例（如 CONSOLE_HTML=baseline.html，
-    #1870 实证两处注释占位、代码不引用）。
+    #1870 实证两处注释占位、代码不引用）；④词后紧跟 "（.b64）"
+    或 "(.b64)"，它是明文/.b64 二选一的候选说明（如 batch1913
+    合入后 console-ui-756.html（.b64）明文，代码候选首项为现行
+    console.html，2026-12-16 13:09 轮全套预检误拦实证）。
     其余注释词（如 #706 头注点名的 console-ui-706.html）照旧认。
     """
+    if text[m.end():].startswith(("（.b64）", "(.b64)")):
+        return True
     if m.end() < len(text) and text[m.end()] == ".":
         return True
     if m.start() > 0 and text[m.start() - 1] == "=":
@@ -568,6 +573,10 @@ def collect_fixture_references(root):
     # .html 引用按 (test_file, "html:"+basename) 去重后的记录，供候选
     # 组去重合并时回填 alt_group（任务 #726）。
     html_ref_by_key = {}
+    # 同一 basename 在多个候选组出现的组员身份（batch1913 实证：
+    # console.html 先入一组、后与 console-ui-756.html 同组，去重
+    # 只留首次会让后一组只剩缺失成员而误拦）。
+    seen_alt_membership = set()
     for pattern in _FIXTURE_SCAN_GLOBS:
         for test_file in sorted(glob.glob(os.path.join(root, pattern))):
             try:
@@ -699,8 +708,19 @@ def collect_fixture_references(root):
                             old = html_ref_by_key.get(key)
                             if old is not None and old.get("alt_group") is None:
                                 old["alt_group"] = alt
+                                seen_alt_membership.add((key, alt))
+                            elif (key, alt) not in seen_alt_membership:
+                                seen_alt_membership.add((key, alt))
+                                refs.append({
+                                    "test_file": rel, "line": lineno,
+                                    "reference": raw,
+                                    "basename": basename,
+                                    "line_text": _ref_line_text(line),
+                                    "alt_group": alt})
                         continue
                     seen.add(key)
+                    if alt is not None:
+                        seen_alt_membership.add((key, alt))
                     ref = {"test_file": rel, "line": lineno,
                            "reference": raw, "basename": basename,
                            "line_text": _ref_line_text(line)}

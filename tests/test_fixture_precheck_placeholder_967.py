@@ -75,6 +75,32 @@ class FixturePrecheckPlaceholder967(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("console-v81.html", problems[0]["message"])
 
+    def test_b64_alternative_comment_passes(self):
+        # batch1913 合入后实证：注释写「console-ui-756.html（.b64）明文」
+        # 是明文/.b64 二选一的候选说明，代码候选首项为现行 console.html，
+        # 预检不得把该注释词当必填夹具；同文件真实缺失仍须拦。
+        problems = self.check(
+            "// 或同目录 / 上级的 console-ui-756.html（.b64）明文。\n"
+            "// 夹具：同目录 console-v80.html\n")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("console-v80.html", problems[0]["message"])
+
+    def test_same_candidate_in_two_alt_groups_passes(self):
+        # batch1913 实证：console.html 先出现在别的候选组、后又与
+        # console-ui-756.html 同组二选一；去重不得把后一组只剩
+        # 缺失成员。console.html 在场时两组都应通过。
+        problems = self.check(
+            "const A = [\n"
+            "  path.join(HERE, 'console-v119.html'),\n"
+            "  path.join(HERE, 'console.html'),\n"
+            "];\n"
+            "const B = [\n"
+            "  path.join(HERE, '..', 'console', 'console.html'),\n"
+            "  path.join(HERE, '..', 'task-756', 'console-ui-756.html'),\n"
+            "];\n",
+            fixtures=("console.html",))
+        self.assertEqual(problems, [])
+
     def test_header_real_fixture_missing_still_blocked(self):
         # 头注点名的真实实名不得一刀切忽略注释。
         problems = self.check(
