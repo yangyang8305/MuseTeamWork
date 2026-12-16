@@ -1,3 +1,18 @@
+// #1871 merged candidate test_fragments_batch1871.mjs: 40 alphabetical next fragments batch1871, original filenames as section names, assertions verbatim.
+// Closure isolation per section, import union, script sections wrapped in single test,
+// process.exit adapted to assert.equal(...,0) with [#1871 harness] note. Candidate only, not merged into repo.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs, { existsSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test, { after, before, describe } from "node:test";
+import { fileURLToPath } from "node:url";
+
+// ===== section: test_fleet_ws_bind_810.mjs (script) =====
+const __missing1871_test_fleet_ws_bind_810_mjs = ["../fleet-ws-bind-810.mjs"].some((p) => !existsSync(path.join(path.dirname(fileURLToPath(import.meta.url)), p))); // [#1871 retired: historical fixture missing -> skip, original retained, runs when fixture present]
+(__missing1871_test_fleet_ws_bind_810_mjs ? test.skip : test)("test_fleet_ws_bind_810.mjs [#1871 retired: historical fixture missing]", async () => {
 // tests/test_fleet_ws_bind_810.mjs — 任务 #810：fleet-ws 8378 只绑组网 IP
 // 用法：node tests/test_fleet_ws_bind_810.mjs [目标 fleet-ws 文件路径]
 //   目标缺省：tests/ 目录的上级目录下的 fleet-ws-bind-810.mjs
@@ -6,13 +21,6 @@
 // 功能断言会把目标文件复制到临时目录后真实启动（FLEET_WS_HOST=127.0.0.1，
 // 临时端口、临时 ROOT、临时 token），只验证监听行为与 PUT/GET 回归，不改目标文件、
 // 不部署、不动现网。
-import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // 本机 NODE_USE_ENV_PROXY=1 且 no_proxy 只含 127.0.0.1：http.get 到 127.0.0.2
@@ -238,4 +246,6 @@ await test("9. 功能回归：PUT/GET 文件往返与 /list 正常", async () =>
 });
 
 console.log(`\n${passed} passed, ${failed} failed` + (failures.length ? ` — 失败：${failures.join("；")}` : ""));
-process.exit(failed ? 1 : 0);
+assert.equal((failed ? 1 : 0), 0, "[#1871 harness] process.exit adapted to assert");
+
+});
